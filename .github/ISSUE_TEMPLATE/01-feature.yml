@@ -1,0 +1,104 @@
+name: "기능 개발"
+description: "새 기능 또는 API 구현"
+title: "[FEAT] "
+labels: ["type:feature"]
+body:
+  - type: markdown
+    attributes:
+      value: "등록 후 `domain:*`, `priority:*`, `area:*` 라벨을 직접 붙여 주세요."
+  - type: dropdown
+    id: domain
+    attributes:
+      label: "도메인"
+      options:
+        - "A"
+        - "B"
+        - "공통"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: "영역"
+      options:
+        - "spring"
+        - "ai"
+        - "infra"
+        - "spring + ai"
+        - "문서"
+    validations:
+      required: true
+  - type: dropdown
+    id: priority
+    attributes:
+      label: "우선순위"
+      description: "P0가 끝나기 전에는 P1에 손대지 않습니다."
+      options:
+        - "P0"
+        - "P1"
+        - "P2"
+    validations:
+      required: true
+  - type: textarea
+    id: background
+    attributes:
+      label: "배경과 목표"
+    validations:
+      required: true
+  - type: dropdown
+    id: context
+    attributes:
+      label: "바운디드 컨텍스트"
+      options:
+        - "task"
+        - "conversation"
+        - "complaint"
+        - "report"
+        - "agentrun"
+        - "A 도메인 컨텍스트"
+        - "shared / 여러 컨텍스트"
+    validations:
+      required: true
+  - type: input
+    id: refs
+    attributes:
+      label: "관련 PRD 기능 · API · 테이블"
+      placeholder: "F-07 / A056, A057 / tasks, task_assignments"
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: "범위"
+      description: "이번 이슈에서 할 것과 하지 않을 것을 나눠 적습니다."
+      value: "### 포함\n- \n\n### 제외\n- "
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: "완료 조건"
+      description: "무엇이 확인되면 이 이슈를 닫을지 체크리스트로 적습니다."
+      value: "- [ ] "
+    validations:
+      required: true
+  - type: checkboxes
+    id: rules
+    attributes:
+      label: "지켜야 할 규칙 (해당하는 것만 체크)"
+      options:
+        - label: "팔로업 질문은 같은 방·같은 사람에게 하루 1회"
+        - label: "규칙 투표 문구에 팀원 이름·닉네임 금지, 고충 접수 직후 호출 금지"
+        - label: "규칙 게시는 검토 통과 기록 필요, 고충발 제안은 제보자 승인까지 (24시간 무응답 시 게시 안 함)"
+        - label: "고충 원문은 제보자 본인만, 에이전트에는 유형과 요약만"
+        - label: "에이전트 한 번 실행에 도구 8회·쓰기 3회 제한"
+        - label: "점수·위험도·기여 집계 등 숫자는 Spring이 계산 (LLM 숫자 저장 금지)"
+        - label: "기여 리포트에 점수·순위·AI 평가·고충·팀원 비교 금지, 전원 확인 후 PDF"
+        - label: "에이전트 동작 재현성 (temperature 0, 10회 동일 행동)"
+  - type: textarea
+    id: test
+    attributes:
+      label: "테스트 계획"
+      placeholder: "단위 / 통합(Testcontainers) / pytest 중 무엇으로 무엇을 확인할지"
+    validations:
+      required: true

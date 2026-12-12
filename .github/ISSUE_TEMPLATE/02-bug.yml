@@ -1,0 +1,104 @@
+name: "버그"
+description: "동작이 기대와 다를 때"
+title: "[BUG] "
+labels: ["type:bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "**고충 원문, 개인정보, 토큰·키 같은 자격증명은 붙여넣지 마세요.**"
+  - type: markdown
+    attributes:
+      value: "등록 후 `domain:*`, `priority:*`, `area:*` 라벨을 직접 붙여 주세요."
+  - type: dropdown
+    id: domain
+    attributes:
+      label: "도메인"
+      options:
+        - "A"
+        - "B"
+        - "공통"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: "영역"
+      options:
+        - "spring"
+        - "ai"
+        - "infra"
+        - "spring + ai"
+        - "문서"
+    validations:
+      required: true
+  - type: dropdown
+    id: priority
+    attributes:
+      label: "우선순위"
+      description: "P0가 끝나기 전에는 P1에 손대지 않습니다."
+      options:
+        - "P0"
+        - "P1"
+        - "P2"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: "재현 절차"
+      value: "1. \n2. \n3. "
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: "기대 결과"
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: "실제 결과"
+    validations:
+      required: true
+  - type: dropdown
+    id: env
+    attributes:
+      label: "환경"
+      options:
+        - "로컬"
+        - "스테이징"
+        - "시연 환경"
+    validations:
+      required: true
+  - type: input
+    id: error
+    attributes:
+      label: "오류 응답"
+      description: "code, requestId 등"
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: "로그"
+      description: "민감 정보는 지우고 붙여 주세요."
+      render: shell
+    validations:
+      required: false
+  - type: textarea
+    id: scope
+    attributes:
+      label: "범위"
+      description: "이번 이슈에서 할 것과 하지 않을 것을 나눠 적습니다."
+      value: "### 포함\n- \n\n### 제외\n- "
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: "완료 조건"
+      description: "무엇이 확인되면 이 이슈를 닫을지 체크리스트로 적습니다."
+      value: "- [ ] "
+    validations:
+      required: true

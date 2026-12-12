@@ -1,0 +1,99 @@
+name: "연동 요청 (A ↔ B)"
+description: "다른 도메인의 포트·API·데이터가 필요할 때"
+title: "[SYNC] "
+labels: ["type:sync"]
+body:
+  - type: markdown
+    attributes:
+      value: "등록 후 `domain:*`, `priority:*`, `area:*` 라벨을 직접 붙여 주세요."
+  - type: dropdown
+    id: domain
+    attributes:
+      label: "도메인"
+      options:
+        - "A"
+        - "B"
+        - "공통"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: "영역"
+      options:
+        - "spring"
+        - "ai"
+        - "infra"
+        - "spring + ai"
+        - "문서"
+    validations:
+      required: true
+  - type: dropdown
+    id: priority
+    attributes:
+      label: "우선순위"
+      description: "P0가 끝나기 전에는 P1에 손대지 않습니다."
+      options:
+        - "P0"
+        - "P1"
+        - "P2"
+    validations:
+      required: true
+  - type: dropdown
+    id: direction
+    attributes:
+      label: "요청 방향"
+      options:
+        - "B → A 에 요청"
+        - "A → B 에 요청"
+    validations:
+      required: true
+  - type: textarea
+    id: need
+    attributes:
+      label: "필요한 것과 이유"
+    validations:
+      required: true
+  - type: textarea
+    id: contract
+    attributes:
+      label: "포트 / API 시그니처"
+      placeholder: "메서드 또는 API 번호, 입력, 출력, 오류"
+    validations:
+      required: true
+  - type: input
+    id: point
+    attributes:
+      label: "연결 지점"
+      description: "도메인 분담안 2절의 연결 지점"
+    validations:
+      required: false
+  - type: input
+    id: when
+    attributes:
+      label: "필요한 시점"
+    validations:
+      required: true
+  - type: textarea
+    id: fallback
+    attributes:
+      label: "준비 전까지의 대안"
+      placeholder: "Fake / mock 사용 등"
+    validations:
+      required: false
+  - type: textarea
+    id: scope
+    attributes:
+      label: "범위"
+      description: "이번 이슈에서 할 것과 하지 않을 것을 나눠 적습니다."
+      value: "### 포함\n- \n\n### 제외\n- "
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: "완료 조건"
+      description: "무엇이 확인되면 이 이슈를 닫을지 체크리스트로 적습니다."
+      value: "- [ ] "
+    validations:
+      required: true
