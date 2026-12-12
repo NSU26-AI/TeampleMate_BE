@@ -57,17 +57,49 @@ ERD의 타입은 이렇게 바꿔 읽습니다.
 ## 3. 저장소 구조
 ```
 spring/src/main/java/com/teamplemate/
-  <context>/
-    domain/           # Aggregate, Entity, VO, Domain Service, Repository 인터페이스
-    application/      # 유스케이스 서비스, port/in, port/out
-    infrastructure/   # JPA 어댑터, 외부 클라이언트
-    presentation/     # REST Controller, 요청·응답 DTO (openapi 스키마명)
-  shared/             # 공통 오류, ID·시간, 멱등, 보안
+  <domain>/            # task, conversation, complaint, report, agentrun (A: auth, room, schedule …)
+    controller/        # REST Controller
+    dto/               # 요청·응답 DTO (openapi 스키마명)
+    service/           # 유스케이스, @Transactional, 계산 정책 클래스 (순수 Java)
+    repository/        # Spring Data JPA
+    entity/            # JPA 엔티티 (상태 전이는 메서드로, public setter 금지)
+    port/              # 다른 도메인·외부 서비스용 인터페이스 + 구현(*Adapter)
+  shared/              # 공통 오류, ID·시간(Clock), 멱등, 보안
 ai/app/
   graphs/ nodes/ tools/ schemas/ prompts/ llm/ eval/
-.github/              # 이슈·PR 템플릿
+.github/               # 이슈·PR 템플릿
 ```
-의존 방향은 `presentation → application → domain ← infrastructure`입니다.
+- 다른 도메인의 repository·entity를 직접 쓰지 않습니다. **그 도메인의 service를 부르거나 내 `port/` 인터페이스를 거칩니다.**
+- 아직 없는 도메인 기능은 `port/` 인터페이스 + 테스트용 Fake로 개발하고, 상대가 완성되면 `*Adapter`가 상대 service를 호출하게 연결합니다.
+- 배분 점수, 위험도 같은 계산 규칙은 별도 정책 클래스로 빼서 DB 없이 단위 테스트합니다.
+
+### port란
+**내 도메인이 바깥에 필요한 기능을 먼저 적어 두는 인터페이스**입니다. 상대 코드가 아직 없어도 개발과 테스트를 할 수 있습니다.
+
+```java
+// task/port/RoomPort.java : 필요한 기능만 적는다
+public interface RoomPort {
+    boolean isMember(long roomId, long memberId);
+}
+
+// 테스트 : 가짜 구현으로 지금 바로 확인한다
+class FakeRoomPort implements RoomPort {
+    public boolean isMember(long roomId, long memberId) { return true; }
+}
+
+// task/port/RoomPortAdapter.java : 상대(A)의 service가 생기면 연결한다
+@Component
+class RoomPortAdapter implements RoomPort {
+    private final RoomService roomService;
+
+    RoomPortAdapter(RoomService roomService) { this.roomService = roomService; }
+
+    public boolean isMember(long roomId, long memberId) {
+        return roomService.isMember(roomId, memberId);
+    }
+}
+```
+`TaskService`는 `RoomPort`만 알기 때문에 구현을 바꿔도 고치지 않습니다.
 
 ## 4. 도메인 분담
 
