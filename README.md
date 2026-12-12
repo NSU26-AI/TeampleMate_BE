@@ -1,1 +1,134 @@
-# TeampleMate_BE
+# 팀플메이트 BE
+
+팀플의 악역(독촉·반대·불만 전달·기여 정리)을 대신 맡아 주는 AI 에이전트의 백엔드 저장소입니다.
+
+- 시연: 2026-12-17 (AI Agent 소프트웨어 경진대회)
+- **기능 동결: 2026-12-14 저녁**
+- 우선순위는 P0 → P1 → P2이며, P0가 끝나기 전에는 P1에 손대지 않습니다.
+
+## 1. 아키텍처
+```
+모바일 PWA → Nginx(HTTPS) → Spring API (@Async 실행기, @Scheduled 트리거)
+                               ├─ PostgreSQL (업무 데이터 · pgvector · LangGraph 체크포인트)
+                               ├─ Cloudflare R2 (파일 원본)
+                               └─ FastAPI + LangGraph (AI 서버)
+                                     ├─ /internal/v1/tools/* 로 Spring 도구 API 호출
+                                     └─ OpenAI, CLOVA Speech, FFmpeg
+```
+
+- **무엇을 할지는 에이전트가 정하고, 계산과 규칙은 Spring 코드가 지킵니다.**
+- 도메인 데이터는 Spring만 변경합니다. AI 서버는 체크포인트와 임베딩 인덱스만 직접 관리합니다.
+- 긴 작업은 `@Async` + 제한된 스레드 풀 + `jobs` 테이블(202 응답 후 2초 폴링)로 처리합니다. 큐, outbox는 V2 범위입니다.
+- 외부에는 Nginx만 노출하고, AI 서버와 DB는 내부 네트워크에 둡니다.
+
+## 2. 기술 스택
+
+| 구분 | 버전·선택 |
+|---|---|
+| Java / Spring Boot | Java 21 (Temurin) / Spring Boot 4.0.10 / Gradle 9.5.1 Wrapper |
+| Python (AI 서버) | Python 3.12.16, FastAPI 0.165.2, Pydantic 2.14.4, LangGraph 1.2.25, openai 3.66.0 |
+| LLM | OpenAI `gpt-6.1-terra` (Responses API), `text-embedding-3-small` |
+| DB | PostgreSQL + pgvector, Flyway |
+| 파일 저장 | Cloudflare R2 (S3 호환) |
+
+### 설계 문서와 다른 확정 사항
+설계 문서는 MySQL 기준으로 쓰여 있습니다. **아래가 확정이며 문서보다 우선합니다.**
+
+| 항목 | 문서 | 확정 |
+|---|---|---|
+| 업무 DB | MySQL 8.4 | PostgreSQL + pgvector |
+| 회의 기억 검색 | Chroma 서버 | pgvector (같은 PostgreSQL) |
+| LangGraph 체크포인트 | SQLite | PostgresSaver (같은 PostgreSQL, `langgraph` 스키마) |
+| 파일 원본 | 비공개 Docker 볼륨 | Cloudflare R2 비공개 버킷 |
+| Spring Boot | 3.x 초안 | 4.0.10 |
+
+Chroma, SQLite, MySQL 관련 코드와 설정은 만들지 않습니다.
+
+ERD의 타입은 이렇게 바꿔 읽습니다.
+
+| ERD (MySQL) | PostgreSQL |
+|---|---|
+| `DATETIME(6)` | `timestamptz` |
+| `JSON` | `jsonb` |
+| `TINYINT` | `smallint` |
+| `BIGINT PK` | `bigint generated always as identity` |
+| `VARCHAR` / `CHAR` | 그대로 (상태값은 enum + `CHECK` 제약) |
+
+## 3. 저장소 구조
+```
+spring/src/main/java/com/teamplemate/
+  <context>/
+    domain/           # Aggregate, Entity, VO, Domain Service, Repository 인터페이스
+    application/      # 유스케이스 서비스, port/in, port/out
+    infrastructure/   # JPA 어댑터, 외부 클라이언트
+    presentation/     # REST Controller, 요청·응답 DTO (openapi 스키마명)
+  shared/             # 공통 오류, ID·시간, 멱등, 보안
+ai/app/
+  graphs/ nodes/ tools/ schemas/ prompts/ llm/ eval/
+.github/              # 이슈·PR 템플릿
+```
+의존 방향은 `presentation → application → domain ← infrastructure`입니다.
+
+## 4. 도메인 분담
+
+| 도메인 | 범위 |
+|---|---|
+| **A** | 인증·사용자·방, 시간표·회의, 회의록·출석, 과제·계획, 파일·작업·투표·푸시 기반 |
+| **B** | 할 일·배분(`task`), 팀 대화·팔로업(`conversation`), 익명 고충·규칙 제안(`complaint`), 기여 리포트(`report`), 에이전트 실행(`agentrun`), AI 공통 |
+
+- 다른 도메인의 Repository를 직접 쓰지 않고 **소유자의 서비스(포트)만 호출합니다.**
+- 상대 도메인의 기능이 필요하면 `[SYNC]` 연동 요청 이슈를 만듭니다.
+- 테이블과 API 소유권은 도메인 분담안을 따릅니다.
+
+## 5. 설계 문서
+설계 문서는 저장소에 올리지 않고 팀 공유 문서로 관리합니다.
+
+| 문서 | 내용 |
+|---|---|
+| 기획서 v3 | 제품 콘셉트, 화면 (기술 부분은 초안) |
+| PRD | 기능 F-01~F-20 수용 기준, 에이전트 요구사항 |
+| 01 기술스택 | 기술·버전 권고 |
+| 02 ERD | 테이블, 제약, 상태 전이 |
+| 03 API 명세서 / `openapi.json` | 공통 계약, API A001~A108 (**필드와 타입은 openapi.json 기준**) |
+| 04 도메인 분담안 | A/B 테이블·API 소유권, 연동 순서 |
+| 05 기술 Tradeoff | 후보 비교, 채택 이유 |
+
+충돌 시 우선순위: **위 확정 사항 > 기술스택·Tradeoff > ERD·API > PRD > 기획서**
+
+## 6. 공통 API 계약 (요약)
+- 외부 API는 `/api/v1`, AI 도구 API는 `/internal/v1`
+- ID는 문자열로 직렬화한 BIGINT
+- 시각은 offset이 포함된 ISO 8601, DB에는 UTC 저장. 계산은 방 timezone 기준
+- 성공은 리소스를 그대로 반환, 목록은 `{items, nextCursor}`
+- 오류는 `{"code","message","requestId","fieldErrors"}`
+- POST 생성·작업·내부 도구는 `Idempotency-Key` 필수
+- `version`이 다르면 409, 타인의 비공개 자원은 404
+- 엔티티를 직접 직렬화하지 않고, 고충 연결 정보·검토 원문·저장 경로는 팀 응답에 넣지 않습니다.
+
+## 7. DB 마이그레이션
+- 위치: `spring/src/main/resources/db/migration/`
+- 파일명: `V<yyyyMMddHHmm>__<a|b>_<설명>.sql` (예: `V202612131030__b_create_tasks.sql`)
+- 자세한 규칙은 [CONTRIBUTING.md](CONTRIBUTING.md#db-마이그레이션)를 봅니다.
+
+## 8. 파일 저장과 비밀값
+- 시간표 이미지, 과제 안내문, 회의 녹음, 리포트 PDF는 R2 비공개 버킷에 둡니다. 로컬에는 처리용 임시 파일만 둡니다.
+- `storage_key`는 서버가 만들고 공개 API에 노출하지 않습니다.
+- 비밀값은 환경변수로만 받습니다: `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, OpenAI·CLOVA 키
+- **비밀값을 코드, 로그, 커밋, 이슈에 넣지 않습니다.**
+
+## 9. 실행 방법
+> 프로젝트 골격을 만들기 전이라 아래는 예정 명령입니다. 골격이 생기면 갱신합니다.
+
+```bash
+docker compose up -d postgres                # pgvector/pgvector 이미지
+
+cd spring && ./gradlew test && ./gradlew bootRun
+cd ai && uv run pytest && uv run uvicorn app.main:app --reload
+```
+
+## 10. 협업 규칙
+**모든 개발은 이슈로 범위를 잡고 시작합니다.**
+
+이슈 → 브랜치(`<type>/<이슈번호>-<설명>-<이름>`) → 커밋(`type(scope): 요약 (#번호)`) → PR(`Closes #번호`) → 리뷰 후 병합
+
+자세한 내용은 [CONTRIBUTING.md](CONTRIBUTING.md)를 봅니다.
