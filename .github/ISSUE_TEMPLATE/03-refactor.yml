@@ -1,0 +1,76 @@
+name: "리팩터링"
+description: "동작을 바꾸지 않는 구조 개선"
+title: "[REFACTOR] "
+labels: ["type:refactor"]
+body:
+  - type: markdown
+    attributes:
+      value: "등록 후 `domain:*`, `priority:*`, `area:*` 라벨을 직접 붙여 주세요."
+  - type: dropdown
+    id: domain
+    attributes:
+      label: "도메인"
+      options:
+        - "A"
+        - "B"
+        - "공통"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: "영역"
+      options:
+        - "spring"
+        - "ai"
+        - "infra"
+        - "spring + ai"
+        - "문서"
+    validations:
+      required: true
+  - type: dropdown
+    id: priority
+    attributes:
+      label: "우선순위"
+      description: "P0가 끝나기 전에는 P1에 손대지 않습니다."
+      options:
+        - "P0"
+        - "P1"
+        - "P2"
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: "현재 문제"
+    validations:
+      required: true
+  - type: textarea
+    id: direction
+    attributes:
+      label: "변경 방향"
+    validations:
+      required: true
+  - type: textarea
+    id: safety
+    attributes:
+      label: "동작이 바뀌지 않음을 확인하는 방법"
+      placeholder: "기존 테스트, 추가할 특성화 테스트 등"
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: "범위"
+      description: "이번 이슈에서 할 것과 하지 않을 것을 나눠 적습니다."
+      value: "### 포함\n- \n\n### 제외\n- "
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: "완료 조건"
+      description: "무엇이 확인되면 이 이슈를 닫을지 체크리스트로 적습니다."
+      value: "- [ ] "
+    validations:
+      required: true
