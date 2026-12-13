@@ -4,8 +4,8 @@ Spring의 @ConfigurationProperties에 해당한다. Settings()를 만들면 환�
 .env 파일에서 값을 읽어 채운다. 필드 이름의 대문자가 환경변수 이름이다.
 (gemini_api_key ↔ GEMINI_API_KEY)
 
-아직 Settings를 만들어 쓰는 곳은 없다. LLMClient, SpringToolClient, 체크포인터를
-조립할 때 여기 값을 넘긴다.
+지금은 app/deps.py가 만들어 검토 API의 인증과 LLMClient 조립에 쓴다. SpringToolClient,
+체크포인터를 조립할 때도 여기 값을 넘긴다.
 """
 
 from pydantic import Field, SecretStr
@@ -30,7 +30,8 @@ class Settings(BaseSettings):
     database_url: str | None = Field(default=None, repr=False)
     # /internal/v1을 뺀 Spring 서버 주소
     spring_internal_base_url: str | None = None
-    # AI 서버가 Spring 도구 API를 부를 때 쓰는 토큰
+    # AI 서버와 Spring이 서로를 부를 때 쓰는 토큰. 도구 API 호출에 싣고,
+    # Spring이 보낸 검토 요청을 확인할 때도 이 값과 비교한다
     spring_service_token: SecretStr | None = None
     # 모델 이름은 이 한 곳에서만 정한다 (ai.md 7절)
     model_id: str = "gemini-3.5-flash-lite"

@@ -2,7 +2,8 @@
 
 app.llm.client.LLMClient가 쓰는 Google SDK 객체(google.genai.Client)를 대신한다. LLMClient는
 생성자로 SDK 객체를 받으므로(생성자 주입) 테스트는 FakeGemini를 넣으면 된다.
-test_llm_generate.py, test_llm_choose_tool.py, test_review_schema.py가 쓴다.
+test_llm_generate.py, test_llm_choose_tool.py, test_review_schema.py, test_reviewer.py,
+test_review_api.py가 쓴다.
 
 테스트는 "모델이 이렇게 답했다면"을 gemini_response()로 정해 두고, LLMClient가 무엇을 넘겨
 호출했는지(calls)와 그 답을 어떻게 처리했는지를 확인한다. 응답은 흉내 객체가 아니라 SDK의
