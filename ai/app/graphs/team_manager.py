@@ -30,6 +30,7 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 
 from app.graphs.thread import belongs_to_room
+from app.llm.client import tool_result_item
 from app.tools.client import ToolError, ToolResultUnknownError
 from app.tools.spec import ToolChoice, ToolSpec
 
@@ -59,7 +60,7 @@ class TeamManagerState(TypedDict):
     run_id: str
     # 팀 방 ID. 도구 호출마다 함께 보낸다
     room_id: str
-    # Responses API의 다음 요청 input에 그대로 넣는 항목
+    # LLM의 다음 요청에 그대로 넣는 항목 (모양은 app/llm/client.py가 정한다)
     # = 이번 실행에서 AI가 말한 것 + 도구 결과의 누적 기록
     input_items: list[dict[str, Any]]
     # 지금까지 시도한 도구 호출 수. step 번호로도 쓴다
@@ -161,15 +162,11 @@ def build_team_manager_graph(
         def finish(output: str, **extra: Any) -> dict[str, Any]:
             """어떤 결과로 끝나든 같은 모양의 상태 변경을 만든다.
 
-            성공이든 거절이든 반드시 같은 call_id의 결과(function_call_output)를
-            붙여야 한다. 빠지면 OpenAI가 다음 요청을 거절한다.
+            성공이든 거절이든 반드시 그 호출의 결과(이름과 call_id가 같은 항목)를
+            붙여야 한다. 빠지면 LLM이 다음 요청을 거절한다.
             **extra는 stop_reason처럼 추가로 덮어쓸 값을 받는다.
             """
-            item = {
-                "type": "function_call_output",
-                "call_id": call["call_id"],
-                "output": output,
-            }
+            item = tool_result_item(call["name"], call["call_id"], output)
             return {
                 "input_items": [*state["input_items"], item],
                 "pending_call": None,  # 처리했으므로 비운다

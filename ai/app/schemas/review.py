@@ -1,6 +1,6 @@
 """검토 에이전트의 출력 스키마. 기준은 openapi.json의 ReviewResult다.
 
-클래스 docstring은 strict 스키마의 description으로 모델에 전송된다.
+클래스 docstring은 응답 JSON Schema의 description으로 모델에 전송된다.
 """
 
 # 검토 에이전트: 고충에서 나온 규칙 초안을 팀에 올리기 전에 "제보자가 티 나지 않는가"

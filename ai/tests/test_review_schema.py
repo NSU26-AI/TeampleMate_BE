@@ -2,7 +2,7 @@
 
 대상 모듈은 app.schemas.review다. 검토 에이전트는 초안을 보고 통과 여부와 실패 사유를
 답한다. 규칙 게시에는 검토 통과 기록이 필요하므로(CLAUDE.md 7절) 애매한 답이 통과로
-읽히면 안 된다. 뒤쪽 테스트는 LLMClient.generate와 FakeOpenAI(tests/fakes.py)를 함께 쓴다.
+읽히면 안 된다. 뒤쪽 테스트는 LLMClient.generate와 FakeGemini(tests/fakes.py)를 함께 쓴다.
 """
 
 import json
@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from tests.fakes import FakeOpenAI, FakeResponse
+from tests.fakes import FakeGemini, text_response
 
 _REASONS = ["REPORTER_INFERENCE", "TARGETING", "EVIDENCE_MISMATCH"]
 # 통과라면서 실패 사유를 단 모순된 답
@@ -30,8 +30,8 @@ def _dump(result: Any) -> dict[str, Any]:
     return result.model_dump(mode="json", by_alias=True)
 
 
-async def _review(fake: FakeOpenAI) -> Any:
-    """FakeOpenAI를 주입한 LLMClient로 ReviewResult를 받아 온다."""
+async def _review(fake: FakeGemini) -> Any:
+    """FakeGemini를 주입한 LLMClient로 ReviewResult를 받아 온다."""
     from app.llm.client import LLMClient
     from app.schemas.review import ReviewResult
 
@@ -125,19 +125,17 @@ def test_passed는_불리언만_받는다(passed: str) -> None:
         _parse(f'{{"passed": {passed}, "failureReasons": []}}')
 
 
-async def test_strict_스키마에_별칭_failureReasons가_실린다() -> None:
-    """generate에 넘기는 strict 스키마는 openapi ReviewResult의 필드와 사유 목록을 그대로 담는다.
+async def test_응답_스키마에_별칭_failureReasons가_실린다() -> None:
+    """generate가 response_json_schema로 넘기는 스키마는 openapi ReviewResult의 필드와 사유 목록을 그대로 담는다.
 
     $ref/$defs는 JSON Schema에서 공통 정의를 따로 두고 참조하는 방식이라 따라가서 확인한다.
     막는 사고: 모델에게 다른 필드명이나 사유 목록을 알려 주어 답이 계속 거절되는 것.
     """
-    fake = FakeOpenAI(FakeResponse('{"passed": true, "failureReasons": []}'))
+    fake = FakeGemini(text_response('{"passed": true, "failureReasons": []}'))
 
     await _review(fake)
 
-    output_format = fake.calls[0]["text"]["format"]
-    assert output_format["strict"] is True
-    schema = output_format["schema"]
+    schema = fake.calls[0]["config"].response_json_schema
     assert set(schema["properties"]) == {"passed", "failureReasons"}
     assert set(schema["required"]) == {"passed", "failureReasons"}
     assert schema["additionalProperties"] is False
@@ -158,7 +156,7 @@ async def test_별칭_JSON_응답을_검증된_결과로_돌려준다() -> None:
     막는 사고: 계약대로 답했는데 파싱에 실패해 재시도하거나 추출 실패가 되는 것.
     """
     payload = {"passed": False, "failureReasons": ["TARGETING", "EVIDENCE_MISMATCH"]}
-    fake = FakeOpenAI(FakeResponse(json.dumps(payload)))
+    fake = FakeGemini(text_response(json.dumps(payload)))
 
     result = await _review(fake)
 
@@ -174,7 +172,7 @@ async def test_모순된_응답이_반복되면_통과가_아니라_추출_실�
     """
     from app.llm.client import ExtractionFailedError
 
-    fake = FakeOpenAI(FakeResponse(_CONTRADICTION), FakeResponse(_CONTRADICTION))
+    fake = FakeGemini(text_response(_CONTRADICTION), text_response(_CONTRADICTION))
 
     with pytest.raises(ExtractionFailedError):
         await _review(fake)

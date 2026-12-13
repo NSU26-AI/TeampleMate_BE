@@ -1,29 +1,35 @@
-"""OpenAI Responses API 클라이언트 (구조화 출력, 도구 선택).
+"""Gemini(google-genai SDK) 클라이언트 (구조화 출력, 도구 선택, 도구 결과 항목).
 
-AI(LLM)를 부르는 코드는 전부 이 파일을 거친다. 하는 일은 두 가지다.
+AI(LLM)를 부르는 코드는 전부 이 파일을 거친다. 하는 일은 세 가지다.
 
-    generate()     "정해진 JSON 모양으로 답해" (검토 결과, 추출, 분류)
-    choose_tool()  "이 도구들 중에서 골라"     (팀 매니저의 판단)
+    generate()          "정해진 JSON 모양으로 답해" (검토 결과, 추출, 분류)
+    choose_tool()       "이 도구들 중에서 골라"     (팀 매니저의 판단)
+    tool_result_item()  도구를 실행한 결과를 모델에게 돌려줄 모양으로 만든다
 
-두 메서드 모두 _request() 하나를 거치므로, 아래 규칙이 한 곳에서 지켜진다.
-    - temperature=0 : 같은 입력에 되도록 같은 답 (시연 재현성)
-    - store=False   : 응답을 OpenAI에 대화 기록으로 저장하지 않음. 제공자 측의 별도 보관
-                      (오남용 모니터링 등)까지 막는 것은 아니므로 고충 원문은 넣지 않는다
-    - 미완료 응답이나 형식에 맞지 않는 답이면 1번 더, 그래도 실패하면
+제공자(Google)마다 다른 요청·응답 모양은 이 파일 밖으로 새지 않게 한다. 그래프
+(app/graphs/team_manager.py)는 SDK를 import하지 않고 여기서 만든 dict만 이어 붙인다.
+
+generate와 choose_tool은 _request() 하나를 거치므로, 아래 규칙이 한 곳에서 지켜진다.
+    - temperature=0 : 같은 입력에 되도록 같은 답 (시연 재현성, ai.md 7절)
+    - 정상 완료(STOP)가 아니거나 형식에 맞지 않는 답이면 1번 더, 그래도 실패하면
       EXTRACTION_FAILED (PRD). 통신 오류는 그대로 올린다
 
+── 입력 데이터 주의 (ai.md 6절) ──
+Gemini generate_content에는 "이 요청을 저장하지 말라"고 지정하는 설정(OpenAI의 store=False
+같은 것)이 없다. 게다가 무료 키로 보낸 입력과 출력은 Google 제품 개선에 쓰일 수 있다.
+그래서 고충 원문은 어떤 경우에도 넣지 않고(유형과 요약만), 무료 키로 시험할 때는 실제
+팀원 개인정보 없이 가짜 데이터만 쓴다.
+
 `async def`는 결과를 기다리는 동안 다른 요청을 처리할 수 있는 함수이고,
-부를 때 `await`를 붙인다.
+부를 때 `await`를 붙인다. SDK의 비동기 API는 client.aio 아래에 있다.
 """
 
-import json
 from collections.abc import Callable
 from typing import Any, TypeVar
 
-import openai
-from openai import AsyncOpenAI
-from openai.types.responses import Response
-from pydantic import BaseModel
+from google import genai
+from google.genai import types
+from pydantic import BaseModel, ValidationError
 
 from app.tools.spec import ToolCall, ToolChoice, ToolSpec
 
@@ -49,8 +55,8 @@ class ExtractionFailedError(Exception):
 class LLMClient:
     """LLM 호출 공통 진입점."""
 
-    def __init__(self, *, client: AsyncOpenAI, model: str) -> None:
-        """OpenAI SDK 객체와 모델 이름을 밖에서 받는다(생성자 주입).
+    def __init__(self, *, client: genai.Client, model: str) -> None:
+        """Google SDK 객체와 모델 이름을 밖에서 받는다(생성자 주입).
 
         안에서 직접 만들지 않으므로 테스트는 가짜 객체를 넣을 수 있다.
         model은 Settings.model_id를 넘긴다. 여기에 모델 이름을 적지 않는다.
@@ -61,7 +67,7 @@ class LLMClient:
     async def generate(
         self, *, instructions: str, input: str, output_type: type[T]
     ) -> T:
-        """strict JSON Schema로 호출해 검증된 모델을 돌려준다. 통신 오류는 그대로 올린다.
+        """JSON Schema를 지정해 호출하고 검증된 모델을 돌려준다. 통신 오류는 그대로 올린다.
 
         Args:
             instructions: 역할과 규칙 (시스템 프롬프트)
@@ -74,21 +80,27 @@ class LLMClient:
         Raises:
             ExtractionFailedError: 2번 모두 형식에 맞는 답을 못 받음
         """
-        # Pydantic 클래스를 "이 모양으로만 답해"라는 JSON Schema로 바꾼다
-        schema = _strict_schema(output_type)
+
+        def parse(content: types.Content) -> T:
+            # 답이 여러 조각(part)으로 나뉠 수 있어 순서대로 잇는다. thought=True는
+            # 모델의 추론 요약이라 답이 아니므로 뺀다
+            text = "".join(
+                part.text for part in content.parts if part.text and not part.thought
+            )
+            # 글자(JSON)를 객체로 바꾸면서 형식을 검사한다. 빈 문자열도 여기서 실패한다
+            return output_type.model_validate_json(text)
+
         return await self._request(
-            # lambda는 익명 함수. 응답 글자(JSON)를 객체로 바꾸면서 형식을 검사한다
-            lambda response: output_type.model_validate_json(response.output_text),
-            instructions=instructions,
-            input=input,
-            text={
-                "format": {
-                    "type": "json_schema",
-                    "name": output_type.__name__,  # 클래스 이름
-                    "strict": True,  # 스키마를 벗어난 답을 만들지 못하게 한다
-                    "schema": schema,
-                }
-            },
+            parse,
+            contents=input,
+            config=types.GenerateContentConfig(
+                system_instruction=instructions,
+                temperature=0,
+                # 아래 두 줄이 "이 모양의 JSON으로만 답해"라는 설정이다. 스키마를 보내도
+                # 내용이 맞는다는 보장은 없어 parse에서 Pydantic으로 다시 검증한다
+                response_mime_type="application/json",
+                response_json_schema=output_type.model_json_schema(),
+            ),
         )
 
     async def choose_tool(
@@ -105,48 +117,69 @@ class LLMClient:
 
         Args:
             instructions: 팀 매니저의 역할과 규칙
-            input_items: 지금까지의 대화와 도구 결과
+            input_items: 지금까지의 대화와 도구 결과 (Gemini의 Content 모양 dict 목록)
             tools: 이번에 허용할 도구들
 
         Raises:
             ExtractionFailedError: 2번 모두 읽을 수 있는 답을 못 받음
         """
+        # ToolSpec을 Gemini의 함수 선언으로 바꾼다 (Java의 stream().map())
+        # is_write는 우리만 쓰는 값이라 보내지 않는다
+        declarations = [
+            types.FunctionDeclaration(
+                name=tool.name,
+                description=tool.description,
+                parameters_json_schema=tool.args_model.model_json_schema(),
+            )
+            for tool in tools
+        ]
         return await self._request(
             _parse_tool_choice,
-            instructions=instructions,
-            input=input_items,
-            # 한 번에 하나만 고르게 한다. 그래야 순서·한도·멱등키가 단순해진다
-            parallel_tool_calls=False,
-            # ToolSpec을 OpenAI가 요구하는 모양으로 바꾼다 (Java의 stream().map())
-            # is_write는 우리만 쓰는 값이라 보내지 않는다
-            tools=[
-                {
-                    "type": "function",
-                    "name": tool.name,
-                    "description": tool.description,
-                    "parameters": _strict_schema(tool.args_model),
-                    "strict": True,
-                }
-                for tool in tools
-            ],
+            contents=input_items,
+            config=types.GenerateContentConfig(
+                system_instruction=instructions,
+                temperature=0,
+                tools=[types.Tool(function_declarations=declarations)],
+                # AUTO: 도구를 부를지 문장으로 답할지(=할 일 없음) 모델이 정한다
+                tool_config=types.ToolConfig(
+                    function_calling_config=types.FunctionCallingConfig(
+                        mode=types.FunctionCallingConfigMode.AUTO
+                    )
+                ),
+                # SDK가 함수를 스스로 실행하는 기능은 끈다. 실행과 도구 8회·쓰기 3회
+                # 한도(CLAUDE.md 7절)는 그래프가 관리한다
+                automatic_function_calling=types.AutomaticFunctionCallingConfig(
+                    disable=True
+                ),
+            ),
         )
 
-    async def _request(self, parse: Callable[[Response], R], **params: Any) -> R:
-        """호출하고 해석한다. 미완료 응답이나 해석 실패(ValueError)는 1회 재시도한다.
+    async def _request(
+        self,
+        parse: Callable[[types.Content], R],
+        *,
+        contents: Any,
+        config: types.GenerateContentConfig,
+    ) -> R:
+        """호출하고 해석한다. 미완료 응답이나 해석 실패는 1회 재시도한다.
 
         Args:
-            parse: 응답을 원하는 객체로 바꾸는 함수. 못 바꾸면 ValueError를 낸다
-            **params: 나머지 이름 붙은 인자를 딕셔너리로 받아 SDK에 그대로 넘긴다
+            parse: 모델의 content를 원하는 객체로 바꾸는 함수. 못 바꾸면 ValueError를 낸다
+            contents: 이번 요청의 입력
+            config: 호출 설정. 첫 호출과 재시도에 같은 것을 쓴다
         """
         for _ in range(_MAX_ATTEMPTS):  # _ 는 "반복 번호는 안 쓴다"는 표시
-            # 통신 오류는 여기서 잡지 않으므로 그대로 호출자에게 올라간다
-            response = await self._client.responses.create(
-                model=self._model, temperature=0, store=False, **params
-            )
-            if response.status != "completed":
-                continue  # 답이 잘렸거나 실패 → 다시 시도
+            # 통신 오류는 잡지 않으므로 그대로 호출자에게 올라간다
             try:
-                return parse(response)
+                response = await self._client.aio.models.generate_content(
+                    model=self._model, contents=contents, config=config
+                )
+            except ValidationError:
+                # SDK가 응답을 자기 타입으로 바꾸다 실패하면 여기로 온다. 예외 메시지에
+                # 모델 원문이 들어 있어 올려 보내지 않고, 잘못된 답과 똑같이 재시도한다
+                continue
+            try:
+                return parse(_completed_content(response))
             except ValueError:
                 # 검증·파싱 오류에는 모델 출력이 들어 있어 보관하거나 연쇄하지 않는다
                 # (Pydantic의 검증 오류도 ValueError의 한 종류다)
@@ -157,33 +190,64 @@ class LLMClient:
         raise ExtractionFailedError()
 
 
-def _strict_schema(model: type[BaseModel]) -> dict[str, Any]:
-    """SDK의 공개 함수로 중첩까지 strict 조건을 맞춘 스키마를 얻는다.
+def tool_result_item(name: str, call_id: str, output: str) -> dict[str, Any]:
+    """도구 실행 결과를 다음 요청의 contents에 실을 항목으로 만든다.
 
-    strict 조건: 모든 필드가 필수이고, 정의하지 않은 필드는 금지.
+    Args:
+        name: 모델이 부른 도구 이름
+        call_id: 모델이 붙인 호출 번호. 없었으면 ""
+        output: 결과 문자열 (성공한 결과나 오류 요약)
+
+    Returns:
+        role="user"인 Content 모양의 dict. 체크포인트에 그대로 저장할 수 있다
     """
-    return openai.pydantic_function_tool(model)["function"]["parameters"]
+    function_response: dict[str, Any] = {"name": name, "response": {"output": output}}
+    # 모델이 id를 주지 않았으면 키 자체를 뺀다. 빈 값을 지어 넣지 않는다
+    if call_id:
+        function_response["id"] = call_id
+    return {"role": "user", "parts": [{"function_response": function_response}]}
 
 
-def _parse_tool_choice(response: Response) -> ToolChoice:
-    """응답에서 도구 호출을 읽는다.
+def _completed_content(response: types.GenerateContentResponse) -> types.Content:
+    """정상 완료된 첫 번째 후보(candidate)의 content를 꺼낸다.
 
-    호출이 2개 이상이거나 인자가 JSON 객체가 아니면 ValueError를 낸다.
+    후보가 없거나, 종료 사유가 STOP이 아니거나(토큰 한도, 안전 차단, 깨진 함수 호출 등),
+    내용이 비어 있으면 ValueError를 낸다. 끊긴 답은 JSON이 맞아 보여도 쓰지 않는다.
     """
-    # 응답에는 여러 종류의 항목(글, 추론, 도구 호출)이 섞여 있어 도구 호출만 거른다
-    calls = [item for item in response.output if item.type == "function_call"]
+    if not response.candidates:  # None과 빈 목록을 함께 거른다
+        raise ValueError("응답 후보가 없습니다")
+    candidate = response.candidates[0]
+    if candidate.finish_reason != types.FinishReason.STOP:
+        raise ValueError("정상 완료된 응답이 아닙니다")
+    if candidate.content is None or not candidate.content.parts:
+        raise ValueError("응답 내용이 없습니다")
+    return candidate.content
+
+
+def _parse_tool_choice(content: types.Content) -> ToolChoice:
+    """모델의 content에서 도구 호출을 읽는다.
+
+    호출이 2개 이상이거나 도구 이름이 없으면 ValueError를 낸다.
+    """
+    # content에는 여러 종류의 part(글, 추론, 도구 호출)가 섞여 있어 도구 호출만 거른다
+    calls = [part.function_call for part in content.parts if part.function_call]
     if len(calls) > 1:
-        # 하나만 처리하면 나머지는 결과 없이 남아 다음 요청이 거절된다
+        # 하나만 처리하면 나머지는 결과 없이 남아 다음 요청이 거절된다.
+        # Gemini에는 병렬 호출을 끄는 설정이 없어 여기서 막는다
         raise ValueError("도구 호출이 2개 이상입니다")
 
     call = None
     for item in calls:  # 0개 아니면 1개
-        args = json.loads(item.arguments)  # 인자는 문자열(JSON)로 온다
-        if not isinstance(args, dict):  # isinstance는 Java의 instanceof
-            raise ValueError("도구 인자가 객체가 아닙니다")
-        call = ToolCall(name=item.name, args=args, call_id=item.call_id)
-    # to_dict는 서버가 주지 않은 필드를 None으로 채우지 않는다
-    return ToolChoice(
-        call=call,
-        output_items=[item.to_dict(mode="json") for item in response.output],
-    )
+        if not item.name:
+            raise ValueError("도구 이름이 없습니다")
+        # 인자 없는 호출은 args가 None으로 온다. 필수 인자 검사는 그래프가 한다
+        call = ToolCall(name=item.name, args=item.args or {}, call_id=item.id or "")
+
+    # Gemini는 대화를 서버에 두지 않아, 받은 content(추론 서명 포함)를 다음 요청에 그대로
+    # 다시 보내야 한다. mode="json"은 서명(bytes)을 base64 문자열로 바꿔 체크포인트에 담게 한다.
+    # exclude_unset은 서버가 주지 않은 필드만 뺀다. exclude_none을 쓰면 도구 인자 안의
+    # null 값까지 지워져 모델이 보낸 것과 달라진다
+    output = content.model_dump(mode="json", exclude_unset=True)
+    if not output.get("role"):
+        output["role"] = "model"
+    return ToolChoice(call=call, output_items=[output])

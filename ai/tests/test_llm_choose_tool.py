@@ -1,38 +1,38 @@
-"""도구 선택(LLMClient.choose_tool) 테스트. 대상 모듈은 app.llm.client와 app.tools.spec이다.
+"""도구 선택(LLMClient.choose_tool)과 도구 결과 항목(tool_result_item) 테스트.
+
+대상 모듈은 app.llm.client와 app.tools.spec이다.
 
 choose_tool은 모델에게 도구 목록(ToolSpec)을 보여 주고 "어떤 도구를 어떤 인자로 부를지"를
 받는 메서드다. 도구를 실행하지는 않는다(실행과 한도 관리는 app.graphs.team_manager).
-OpenAI는 tests/fakes.py의 FakeOpenAI로 대신하고, 응답 항목은 SDK의 실제 타입으로 만들어
+Gemini는 tests/fakes.py의 FakeGemini로 대신하고, 응답은 SDK의 실제 타입으로 만들어
 진짜 응답과 같은 모양을 유지한다.
 
-응답의 output 항목 종류: reasoning(모델의 추론), function_call(도구 호출), message(문장).
+Gemini는 대화를 서버에 두지 않는다. 다음 요청의 contents에 지난 모델 응답(content)과 도구
+결과(function_response)를 우리가 다시 실어 보내야 한다. thought_signature는 추론 상태를 담은
+바이트라서, 빠뜨리거나 망가뜨리면 다음 요청이 거절된다.
 """
 
+import base64
 import json
 import traceback
 from typing import Any
 
-import httpx
-import openai
+import httpx2
 import pytest
-from openai.types.responses import (
-    ResponseFunctionToolCall,
-    ResponseOutputMessage,
-    ResponseReasoningItem,
-)
+from google.genai import errors, types
 from pydantic import BaseModel
 
-from tests.fakes import FakeOpenAI, FakeResponse
+from tests.fakes import FakeGemini, gemini_response
 
 _MODEL = "test-model"
 _INSTRUCTIONS = "다음에 할 일을 고른다"
 _SENTINEL = "SENTINEL-입력-원문"
-_INPUT_ITEMS = [{"role": "user", "content": _SENTINEL}]
+_INPUT_ITEMS = [{"role": "user", "parts": [{"text": _SENTINEL}]}]
 
 
-# 아래 Target·SendArgs·RiskArgs는 도구 인자 모델(args_model)이라 strict 스키마에 실려
+# 아래 Target·SendArgs·RiskArgs는 도구 인자 모델(args_model)이라 스키마에 실려
 # 모델에게 전송된다. 그래서 설명은 docstring을 손대지 않고 # 주석으로 둔다.
-# Target은 중첩 객체의 strict 처리를 확인하려고 둔다.
+# Target은 중첩 객체의 정의가 함께 실리는지 확인하려고 둔다.
 class Target(BaseModel):
     member_id: str
 
@@ -51,55 +51,48 @@ class RiskArgs(BaseModel):
 # 모델이 정상으로 낸 인자
 _ARGS = {"targets": [{"member_id": "7"}], "note": None}
 
+# thought_signature의 원래 바이트와, JSON으로 직렬화했을 때의 글자(URL-safe base64).
+# 일반 base64와 글자가 달라지는 바이트를 골랐다
+_SIGNATURE_BYTES = b"\xfb\xff\x00sig"
+_SIGNATURE = base64.urlsafe_b64encode(_SIGNATURE_BYTES).decode()
+
 # 서버가 주는 원본 모양. 값이 없는 선택 필드는 키 자체가 없다
-_REASONING = {
-    "type": "reasoning",
-    "id": "rs_1",
-    "summary": [],
-    "encrypted_content": "암호화된-추론",
-}
-_MESSAGE = {
-    "type": "message",
-    "id": "msg_1",
-    "role": "assistant",
-    "status": "completed",
-    "content": [{"type": "output_text", "text": "할 일이 없습니다", "annotations": []}],
-}
+_THOUGHT_PART = {"text": "업무량부터 본다", "thought": True}
+_MESSAGE_PART = {"text": "할 일이 없습니다"}
 
 
-def _raw_call(name: str = "send_message", arguments: str | None = None) -> dict[str, Any]:
-    """서버 JSON 모양의 function_call 항목을 만든다. arguments를 주면 깨진 인자를 재현할 수 있다."""
-    return {
-        "type": "function_call",
-        "id": "fc_1",
-        "call_id": "call_1",
-        "name": name,
-        "arguments": json.dumps(_ARGS) if arguments is None else arguments,
-        "status": "completed",
-    }
+def _call_part(
+    name: str = "send_message",
+    *,
+    args: dict[str, Any] | None = _ARGS,
+    call_id: str | None = "call_1",
+) -> dict[str, Any]:
+    """서버 JSON 모양의 function_call part를 만든다. args·call_id에 None을 주면 키를 뺀다."""
+    call: dict[str, Any] = {"name": name}
+    if args is not None:
+        call["args"] = args
+    if call_id is not None:
+        call["id"] = call_id
+    return {"function_call": call, "thought_signature": _SIGNATURE}
 
 
-def _call_response(*, status: str = "completed", **call: Any) -> FakeResponse:
-    """추론 항목 뒤에 function_call이 오는 응답."""
-    return FakeResponse(
-        status=status,
-        output=[
-            ResponseReasoningItem.model_validate(_REASONING),
-            ResponseFunctionToolCall.model_validate(_raw_call(**call)),
-        ],
+def _call_response(
+    *, finish_reason: str | None = "STOP", **call: Any
+) -> types.GenerateContentResponse:
+    """추론 part 뒤에 function_call part가 오는 응답."""
+    return gemini_response(
+        _THOUGHT_PART, _call_part(**call), finish_reason=finish_reason
     )
 
 
-def _message_response(*, status: str = "completed") -> FakeResponse:
+def _message_response(
+    *, finish_reason: str | None = "STOP"
+) -> types.GenerateContentResponse:
     """도구를 고르지 않고 문장만 답한 응답."""
-    return FakeResponse(
-        output_text="할 일이 없습니다",
-        status=status,
-        output=[ResponseOutputMessage.model_validate(_MESSAGE)],
-    )
+    return gemini_response(_MESSAGE_PART, finish_reason=finish_reason)
 
 
-async def _choose(fake: FakeOpenAI) -> Any:
+async def _choose(fake: FakeGemini) -> Any:
     """쓰기 도구 1개와 조회 도구 1개를 넘겨 choose_tool을 한 번 부른다."""
     from app.llm.client import LLMClient
     from app.tools.spec import ToolSpec
@@ -128,20 +121,28 @@ async def _choose(fake: FakeOpenAI) -> Any:
 def _assert_common_args(call: dict[str, Any]) -> None:
     """첫 호출과 재시도가 똑같이 지켜야 하는 호출 인자를 확인한다."""
     assert call["model"] == _MODEL
-    assert call["instructions"] == _INSTRUCTIONS
-    assert call["input"] == _INPUT_ITEMS
-    assert call["temperature"] == 0
-    assert call["store"] is False
-    assert call["parallel_tool_calls"] is False
+    assert call["contents"] == _INPUT_ITEMS
+    config = call["config"]
+    assert isinstance(config, types.GenerateContentConfig)
+    assert config.temperature == 0
+    assert config.system_instruction == _INSTRUCTIONS
+    # SDK가 함수를 스스로 실행하는 기능은 꺼야 한다. 실행과 한도 계산은 그래프의 몫이다
+    assert config.automatic_function_calling.disable is True
+    # AUTO: 도구를 부를지 문장으로 답할지 모델이 정한다
+    assert (
+        config.tool_config.function_calling_config.mode
+        == types.FunctionCallingConfigMode.AUTO
+    )
+    assert config.cached_content is None
 
 
-async def test_호출_인자가_재현성과_비저장_규칙을_지킨다() -> None:
-    """설정한 모델, temperature 0, store=False, parallel_tool_calls=False, input_items로 호출한다.
+async def test_호출_인자가_재현성과_실행_통제_규칙을_지킨다() -> None:
+    """설정한 모델, temperature 0, system_instruction, input_items, AUTO 모드, 자동 함수 실행 끔으로 호출한다.
 
-    parallel_tool_calls=False는 한 번에 도구를 1개만 고르게 한다.
-    막는 사고: 도구 한도 계산이 어긋나거나, 같은 입력에 다른 행동이 나오거나, 응답이 OpenAI에 대화 기록으로 저장되는 것.
+    막는 사고: 같은 입력에 다른 행동이 나오거나, SDK가 도구를 스스로 실행해 도구 8회·쓰기 3회
+    한도(CLAUDE.md 7절)를 벗어나는 것, "할 일 없음"인데도 도구를 억지로 고르게 하는 것.
     """
-    fake = FakeOpenAI(_call_response())
+    fake = FakeGemini(_call_response())
 
     await _choose(fake)
 
@@ -149,42 +150,49 @@ async def test_호출_인자가_재현성과_비저장_규칙을_지킨다() -> 
     _assert_common_args(fake.calls[0])
 
 
-async def test_넘긴_도구만_strict_function으로_노출한다() -> None:
-    """tools에는 넘긴 도구만 있고, 각 항목은 strict function이며 중첩 객체까지 strict 조건을 만족한다.
+async def test_넘긴_도구만_function_declaration으로_노출한다() -> None:
+    """tools에는 넘긴 도구만 있고, 각 선언은 이름·설명·인자 JSON Schema만 담는다(중첩 정의 포함).
 
-    막는 사고: 이번 트리거에 허용하지 않은 도구나 내부 정보가 모델에게 보이는 것,
-    strict 조건 위반으로 API가 요청을 거절하는 것.
+    막는 사고: 이번 트리거에 허용하지 않은 도구나 is_write 같은 내부 정보가 모델에게 보이는 것,
+    중첩 객체의 모양이 빠져 모델이 인자를 잘못 채우는 것.
     """
-    fake = FakeOpenAI(_call_response())
+    fake = FakeGemini(_call_response())
 
     await _choose(fake)
 
-    tools = fake.calls[0]["tools"]
-    assert [tool["name"] for tool in tools] == ["send_message", "get_risk"]
-    for tool in tools:
-        # is_write 같은 내부 정보는 모델에 보내지 않는다
-        assert set(tool) == {"type", "name", "description", "parameters", "strict"}
-        assert tool["type"] == "function"
-        assert tool["strict"] is True
-    assert tools[0]["description"] == "팀원에게 메시지를 보낸다"
-    assert tools[1]["description"] == "위험도를 조회한다"
-    assert set(tools[1]["parameters"]["properties"]) == {"task_id"}
+    tools = fake.calls[0]["config"].tools
+    # Tool 1개 안에 함수 선언 목록을 담는다. 검색·코드 실행 같은 내장 도구는 켜지 않는다
+    assert len(tools) == 1
+    assert isinstance(tools[0], types.Tool)
+    assert set(tools[0].model_dump(exclude_none=True)) == {"function_declarations"}
 
-    parameters = tools[0]["parameters"]
-    assert set(parameters["properties"]) == {"targets", "note"}
-    nested = parameters["$defs"]["Target"]
-    for node in (parameters, nested, tools[1]["parameters"]):
-        assert node["additionalProperties"] is False
-        assert set(node["required"]) == set(node["properties"])
+    declarations = tools[0].function_declarations
+    assert [item.name for item in declarations] == ["send_message", "get_risk"]
+    for item in declarations:
+        # is_write 같은 내부 정보는 모델에 보내지 않는다
+        assert set(item.model_dump(exclude_none=True)) == {
+            "name",
+            "description",
+            "parameters_json_schema",
+        }
+    assert declarations[0].description == "팀원에게 메시지를 보낸다"
+    assert declarations[1].description == "위험도를 조회한다"
+
+    send, risk = (item.parameters_json_schema for item in declarations)
+    assert send == SendArgs.model_json_schema()
+    assert risk == RiskArgs.model_json_schema()
+    assert set(send["properties"]) == {"targets", "note"}
+    assert set(send["$defs"]["Target"]["properties"]) == {"member_id"}
+    assert set(risk["properties"]) == {"task_id"}
 
 
 async def test_function_call_응답은_ToolCall이_된다() -> None:
-    """function_call의 이름, 파싱한 인자, call_id를 ToolCall로 돌려준다.
+    """function_call의 이름, 인자, id를 ToolCall의 name, args, call_id로 돌려준다.
 
     call_id는 도구 호출과 그 실행 결과를 짝짓는 값이다.
-    막는 사고: 이름·인자·call_id를 잘못 옮겨 다른 호출이 실행되거나 결과를 연결하지 못하는 것.
+    막는 사고: 이름·인자·id를 잘못 옮겨 다른 호출이 실행되거나 결과를 연결하지 못하는 것.
     """
-    fake = FakeOpenAI(_call_response())
+    fake = FakeGemini(_call_response())
 
     choice = await _choose(fake)
 
@@ -194,32 +202,81 @@ async def test_function_call_응답은_ToolCall이_된다() -> None:
     assert choice.call.call_id == "call_1"
 
 
-async def test_output_items는_다음_input에_이어_붙일_수_있다() -> None:
-    """output_items는 받은 항목(추론 포함)을 순서대로 담은 dict이고, 서버가 주지 않은 키를 더하지 않는다.
+async def test_args가_없는_function_call은_빈_인자다() -> None:
+    """args가 None이면 {}로 돌려준다. 재시도하지 않는다.
 
-    store=False라 서버가 대화를 기억하지 않으므로 받은 항목을 다음 요청에 그대로 다시 보내야 한다.
-    막는 사고: 추론 항목이 빠지거나 None 필드가 더해져 다음 요청이 거절되는 것.
+    필수 인자가 빠진 것인지는 그래프가 args_model로 검증한다.
+    막는 사고: 인자 없는 호출이 None으로 넘어가 그래프가 죽는 것.
     """
-    fake = FakeOpenAI(_call_response())
+    fake = FakeGemini(_call_response(args=None))
 
     choice = await _choose(fake)
 
-    assert choice.output_items == [_REASONING, _raw_call()]
+    assert choice.call is not None
+    assert choice.call.args == {}
+    assert len(fake.calls) == 1
+
+
+async def test_id가_없는_function_call은_call_id가_빈_문자열이다() -> None:
+    """function_call.id가 None이면 call_id는 ""이고, 이력의 content에도 id를 지어 넣지 않는다.
+
+    막는 사고: "None" 같은 가짜 id가 생겨 다음 요청의 호출과 결과가 어긋나는 것.
+    """
+    fake = FakeGemini(_call_response(call_id=None))
+
+    choice = await _choose(fake)
+
+    assert choice.call is not None
+    assert choice.call.call_id == ""
+    assert "id" not in choice.output_items[0]["parts"][1]["function_call"]
+
+
+async def test_output_items는_model_content_1개이고_다음_요청에_실을_수_있다() -> None:
+    """output_items는 받은 content(추론 part 포함)를 그대로 담은 dict 1개이고, 서버가 주지 않은 키를 더하지 않는다.
+
+    서버가 대화를 기억하지 않으므로 받은 content를 다음 요청에 그대로 다시 보내야 한다.
+    thought_signature는 바이트라서 체크포인트·JSON에 실으려면 base64 문자열이어야 하고,
+    다시 types.Content로 읽었을 때 원래 바이트가 되어야 한다.
+    막는 사고: 추론 part나 서명이 빠지거나 바뀌어 다음 요청이 거절되는 것.
+    """
+    fake = FakeGemini(_call_response())
+
+    choice = await _choose(fake)
+
+    assert choice.output_items == [
+        {"role": "model", "parts": [_THOUGHT_PART, _call_part()]}
+    ]
     # 체크포인트와 다음 요청에 실을 수 있게 JSON으로 직렬화된다
-    json.dumps(choice.output_items)
+    restored = types.Content.model_validate(
+        json.loads(json.dumps(choice.output_items[0]))
+    )
+    assert restored.parts[1].thought_signature == _SIGNATURE_BYTES
+    assert restored.parts[1].function_call.args == _ARGS
+
+
+async def test_content에_role이_없으면_model로_채운다() -> None:
+    """role 없이 온 content는 output_items에 role="model"로 담는다.
+
+    막는 사고: role 없는 항목이 이력에 남아 다음 요청에서 사용자 발화로 읽히거나 거절되는 것.
+    """
+    fake = FakeGemini(gemini_response(_MESSAGE_PART, role=None))
+
+    choice = await _choose(fake)
+
+    assert choice.output_items == [{"role": "model", "parts": [_MESSAGE_PART]}]
 
 
 async def test_도구_호출이_없으면_call은_None() -> None:
-    """function_call이 없는 응답은 재시도 없이 call=None이고 메시지 항목은 남긴다.
+    """function_call이 없는 응답은 재시도 없이 call=None이고 모델의 content는 남긴다.
 
     막는 사고: "할 일 없음"을 실패로 보고 재시도해 억지로 도구를 고르게 하는 것.
     """
-    fake = FakeOpenAI(_message_response())
+    fake = FakeGemini(_message_response())
 
     choice = await _choose(fake)
 
     assert choice.call is None
-    assert choice.output_items == [_MESSAGE]
+    assert choice.output_items == [{"role": "model", "parts": [_MESSAGE_PART]}]
     assert len(fake.calls) == 1
 
 
@@ -228,7 +285,7 @@ async def test_넘기지_않은_도구_이름도_그대로_돌려준다() -> Non
 
     막는 사고: 클라이언트가 조용히 버려서 그래프의 거절 기록과 한도 계산에서 빠지는 것.
     """
-    fake = FakeOpenAI(_call_response(name="create_rule_vote"))
+    fake = FakeGemini(_call_response(name="create_rule_vote"))
 
     choice = await _choose(fake)
 
@@ -239,52 +296,64 @@ async def test_넘기지_않은_도구_이름도_그대로_돌려준다() -> Non
 
 # 재시도 대상이 되는 응답 모음. 아래 두 테스트가 같은 목록을 쓰며 dict의 키가 테스트 ID가 된다
 _FAILURES = {
-    "인자_JSON_깨짐": _call_response(arguments='{"targets": ['),
-    "인자_빈_문자열": _call_response(arguments=""),
-    "인자_객체_아님": _call_response(arguments='["7"]'),
-    "incomplete": _call_response(status="incomplete"),
-    "failed": _call_response(status="failed"),
-    "도구_없는_incomplete": _message_response(status="incomplete"),
-    # parallel_tool_calls=False를 어긴 응답. 하나만 고르면 나머지 호출은 짝 없이 남는다
-    "function_call_2개": FakeResponse(
-        output=[
-            ResponseFunctionToolCall.model_validate(_raw_call()),
-            ResponseFunctionToolCall.model_validate(
-                {**_raw_call(), "id": "fc_2", "call_id": "call_2"}
-            ),
+    # 모델이 함수 호출 형식을 깨뜨리면 Gemini는 이 finish_reason으로 알린다
+    "MALFORMED_FUNCTION_CALL": _call_response(finish_reason="MALFORMED_FUNCTION_CALL"),
+    "MAX_TOKENS": _call_response(finish_reason="MAX_TOKENS"),
+    "SAFETY": _call_response(finish_reason="SAFETY"),
+    "finish_reason_없음": _call_response(finish_reason=None),
+    "도구_없는_MAX_TOKENS": _message_response(finish_reason="MAX_TOKENS"),
+    # 하나만 고르면 나머지 호출은 결과 없이 남는다. Gemini에는 병렬 호출을 끄는 설정이 없다
+    "function_call_2개": gemini_response(
+        _call_part(), _call_part(call_id="call_2")
+    ),
+    "candidates_없음": types.GenerateContentResponse(),
+    "candidates_빈_목록": types.GenerateContentResponse(candidates=[]),
+    "content_없음": types.GenerateContentResponse(
+        candidates=[types.Candidate(finish_reason="STOP")]
+    ),
+    "parts_없음": types.GenerateContentResponse(
+        candidates=[
+            types.Candidate(content=types.Content(role="model"), finish_reason="STOP")
         ]
     ),
+    "parts_빈_목록": gemini_response(),
 }
 
 
 @pytest.mark.parametrize("first", _FAILURES.values(), ids=_FAILURES.keys())
-async def test_한_번_실패하면_한_번_재시도해_성공한다(first: FakeResponse) -> None:
-    """깨진 인자나 completed가 아닌 status는 1회 재시도하고, 실패한 응답의 항목은 결과에 섞지 않는다.
+async def test_한_번_실패하면_한_번_재시도해_성공한다(
+    first: types.GenerateContentResponse,
+) -> None:
+    """읽을 수 없는 응답은 1회 재시도하고, 실패한 응답의 content는 결과에 섞지 않는다.
 
     막는 사고: 일시적인 오류로 실행이 끝나거나, 실패한 응답의 항목이 이력에 섞여 짝 없는
     function_call이 남는 것.
     """
-    fake = FakeOpenAI(first, _call_response())
+    fake = FakeGemini(first, _call_response())
 
     choice = await _choose(fake)
 
     assert choice.call is not None
     assert choice.call.args == _ARGS
-    assert choice.output_items == [_REASONING, _raw_call()]
+    assert choice.output_items == [
+        {"role": "model", "parts": [_THOUGHT_PART, _call_part()]}
+    ]
     assert len(fake.calls) == 2
     _assert_common_args(fake.calls[1])
-    assert fake.calls[1]["tools"] == fake.calls[0]["tools"]
+    assert fake.calls[1]["config"].tools == fake.calls[0]["config"].tools
 
 
 @pytest.mark.parametrize("failure", _FAILURES.values(), ids=_FAILURES.keys())
-async def test_두_번_실패하면_EXTRACTION_FAILED(failure: FakeResponse) -> None:
+async def test_두_번_실패하면_EXTRACTION_FAILED(
+    failure: types.GenerateContentResponse,
+) -> None:
     """두 번 모두 실패하면 세 번째 호출 없이 ExtractionFailedError를 낸다.
 
-    막는 사고: 무한 재시도, 또는 깨진 인자로 도구를 실행하는 것.
+    막는 사고: 무한 재시도, 또는 잘못된 응답의 도구를 실행하는 것.
     """
     from app.llm.client import ExtractionFailedError
 
-    fake = FakeOpenAI(failure, failure)
+    fake = FakeGemini(failure, failure)
 
     with pytest.raises(ExtractionFailedError) as error:
         await _choose(fake)
@@ -293,15 +362,29 @@ async def test_두_번_실패하면_EXTRACTION_FAILED(failure: FakeResponse) -> 
     assert len(fake.calls) == 2
 
 
-async def test_예외에_입력과_출력_원문이_없다() -> None:
+@pytest.mark.parametrize(
+    "echoed",
+    [
+        _call_response(
+            args={"note": _SENTINEL}, finish_reason="MALFORMED_FUNCTION_CALL"
+        ),
+        gemini_response(
+            _call_part(args={"note": _SENTINEL}),
+            _call_part(args={"note": _SENTINEL}, call_id="call_2"),
+        ),
+    ],
+    ids=["MALFORMED_FUNCTION_CALL", "function_call_2개"],
+)
+async def test_예외에_입력과_출력_원문이_없다(
+    echoed: types.GenerateContentResponse,
+) -> None:
     """예외 문자열, traceback, 예외 연쇄에 입력 원문(모델이 인자에 되풀이한 것 포함)이 없다.
 
     막는 사고: 고충 같은 민감한 내용이 모델 인자를 거쳐 오류 로그에 남는 것.
     """
     from app.llm.client import ExtractionFailedError
 
-    echoed = _call_response(arguments=f'{{"note": "{_SENTINEL}"')
-    fake = FakeOpenAI(echoed, echoed)
+    fake = FakeGemini(echoed, echoed)
 
     with pytest.raises(ExtractionFailedError) as error:
         await _choose(fake)
@@ -314,17 +397,56 @@ async def test_예외에_입력과_출력_원문이_없다() -> None:
     assert error.value.__context__ is None
 
 
-async def test_통신_오류는_재시도하지_않고_그대로_올린다() -> None:
+@pytest.mark.parametrize(
+    "failure",
+    [
+        errors.ServerError(503, {"error": {"code": 503, "status": "UNAVAILABLE"}}),
+        errors.ClientError(429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED"}}),
+        httpx2.ConnectError("연결 실패"),
+    ],
+    ids=["서버_503", "한도_429", "연결_실패"],
+)
+async def test_통신_오류는_재시도하지_않고_그대로_올린다(failure: Exception) -> None:
     """통신 오류는 EXTRACTION_FAILED로 바꾸지 않고 이 계층에서는 다시 부르지 않고 그대로 올린다.
 
-    막는 사고: 네트워크 장애를 추출 실패로 바꿔 원인을 숨기는 것.
+    막는 사고: 네트워크 장애나 하루 한도 초과를 추출 실패로 바꿔 원인을 숨기는 것.
     """
-    request = httpx.Request("POST", "https://example.invalid/v1/responses")
-    failure = openai.APIConnectionError(request=request)
-    fake = FakeOpenAI(failure)
+    fake = FakeGemini(failure)
 
-    with pytest.raises(openai.APIConnectionError) as error:
+    with pytest.raises(type(failure)) as error:
         await _choose(fake)
 
     assert error.value is failure
     assert len(fake.calls) == 1
+
+
+# --- 도구 결과 항목 ---
+
+
+@pytest.mark.parametrize(
+    ("call_id", "expected_response"),
+    [
+        pytest.param(
+            "call_1",
+            {"name": "get_risk", "id": "call_1", "response": {"output": "결과"}},
+            id="id_있음",
+        ),
+        pytest.param(
+            "", {"name": "get_risk", "response": {"output": "결과"}}, id="id_없음"
+        ),
+    ],
+)
+def test_도구_결과는_user_role의_function_response다(
+    call_id: str, expected_response: dict[str, Any]
+) -> None:
+    """tool_result_item은 Gemini가 받는 function_response 항목을 만든다. call_id가 ""이면 id 키가 없다.
+
+    막는 사고: 결과의 모양이 틀려 다음 요청이 거절되거나, 빈 id가 실려 호출과 어긋나는 것.
+    """
+    from app.llm.client import tool_result_item
+
+    item = tool_result_item("get_risk", call_id, "결과")
+
+    assert item == {"role": "user", "parts": [{"function_response": expected_response}]}
+    # SDK의 Content로 읽을 수 있어야 contents에 실을 수 있다
+    types.Content.model_validate(item)
