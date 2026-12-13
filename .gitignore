@@ -1,0 +1,20 @@
+# 설계 문서는 저장소에 올리지 않고 팀 공유 문서로 관리한다
+docs/
+
+# OS, IDE
+.DS_Store
+.idea/
+*.iml
+.vscode/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# 환경변수, 비밀값
+.env
+.env.*
+!.env.example
