@@ -1,0 +1,54 @@
+/* 테스트용 RoomClockPort. 방별 시각과 timezone을 미리 넣고, 조회된 roomId를 기록한다. */
+package com.teamplemate.shared.port;
+
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+public final class FakeRoomClockPort implements RoomClockPort {
+
+    private final Map<Long, Instant> nows = new HashMap<>();
+    private final Map<Long, ZoneId> zones = new HashMap<>();
+    private final List<Long> nowCalls = new ArrayList<>();
+    private final List<Long> zoneCalls = new ArrayList<>();
+
+    public void setRoomNow(long roomId, Instant now) {
+        nows.put(roomId, now);
+    }
+
+    public void setRoomZone(long roomId, ZoneId zone) {
+        zones.put(roomId, zone);
+    }
+
+    @Override
+    public Instant roomNow(long roomId) {
+        nowCalls.add(roomId);
+        return required(nows, roomId);
+    }
+
+    @Override
+    public ZoneId roomZone(long roomId) {
+        zoneCalls.add(roomId);
+        return required(zones, roomId);
+    }
+
+    public List<Long> nowCalls() {
+        return nowCalls;
+    }
+
+    public List<Long> zoneCalls() {
+        return zoneCalls;
+    }
+
+    // 값을 넣지 않은 방을 조회하면 null 로 조용히 넘어가지 않고 테스트 준비 실수를 바로 알린다.
+    private static <T> T required(Map<Long, T> values, long roomId) {
+        T value = values.get(roomId);
+        if (value == null) {
+            throw new IllegalStateException("Fake에 값을 넣지 않은 방입니다: " + roomId);
+        }
+        return value;
+    }
+}

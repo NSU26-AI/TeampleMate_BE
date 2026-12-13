@@ -1,0 +1,32 @@
+/* 테스트용 PushPort. 실제로 보내지 않고 누구에게 알리려 했는지만 기록한다. */
+package com.teamplemate.conversation.port;
+
+import java.util.ArrayList;
+import java.util.List;
+
+public final class FakePushPort implements PushPort {
+
+    /** 개인 알림 호출 한 번의 인자. */
+    public record MemberCall(long roomId, long memberId) {}
+
+    private final List<Long> teamCalls = new ArrayList<>();
+    private final List<MemberCall> memberCalls = new ArrayList<>();
+
+    @Override
+    public void notifyTeam(long roomId) {
+        teamCalls.add(roomId);
+    }
+
+    @Override
+    public void notifyMember(long roomId, long memberId) {
+        memberCalls.add(new MemberCall(roomId, memberId));
+    }
+
+    public List<Long> teamCalls() {
+        return teamCalls;
+    }
+
+    public List<MemberCall> memberCalls() {
+        return memberCalls;
+    }
+}

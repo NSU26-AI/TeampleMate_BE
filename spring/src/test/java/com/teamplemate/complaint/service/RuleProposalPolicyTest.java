@@ -23,6 +23,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class RuleProposalPolicyTest {
 
@@ -140,6 +141,94 @@ class RuleProposalPolicyTest {
         List<String> texts = List.of("민영 님은 미리 알려 주기");
 
         assertThat(policy.containsMemberName(texts, names)).isTrue();
+    }
+
+    @Test
+    @DisplayName("문장부호를 닉네임 글자 사이에 넣어도 걸러낸다")
+    void 문장부호_우회() {
+        assertThat(policy.containsMemberName(List.of("민.영 님은 미리"), List.of("민영"))).isTrue();
+    }
+
+    @Test
+    @DisplayName("기호를 닉네임 글자 사이에 넣어도 걸러낸다")
+    void 기호_우회() {
+        assertThat(policy.containsMemberName(List.of("민♥영 님은 미리"), List.of("민영"))).isTrue();
+    }
+
+    @Test
+    @DisplayName("닉네임 글자 사이에 전각 마침표를 넣어도 걸러낸다")
+    void 전각_마침표() {
+        // 전각 마침표(U+FF0E)는 반각 마침표와 코드값이 다르다.
+        assertThat(policy.containsMemberName(List.of("민．영"), List.of("민영"))).isTrue();
+    }
+
+    @Test
+    @DisplayName("닉네임의 영문을 전각 문자로 바꿔도 걸러낸다")
+    void 전각_영문() {
+        // 전각 영문(U+FF21~)은 화면에서 반각과 비슷하게 읽히지만 코드값이 다르다.
+        assertThat(policy.containsMemberName(List.of("Ｓｏｈｙｅｏｎ 님"), List.of("Sohyeon"))).isTrue();
+    }
+
+    @Test
+    @DisplayName("닉네임에 들어 있는 기호를 빼고 적어도 걸러낸다")
+    void 이름에_기호() {
+        assertThat(policy.containsMemberName(List.of("김 민수 님"), List.of("김_민수"))).isTrue();
+    }
+
+    @Test
+    @DisplayName("기호로만 된 닉네임도 그대로 적으면 걸러낸다")
+    void 기호뿐인_닉네임() {
+        // 기호를 지우는 비교만 하면 이름이 빈 문자열이 되어 놓치므로, 원래 형태 비교가 남아 있어야 한다.
+        assertThat(policy.containsMemberName(List.of("^^ 님"), List.of("^^"))).isTrue();
+    }
+
+    @Test
+    @DisplayName("기호를 빼면 한 글자만 남는 닉네임은 그 한 글자로 거절하지 않는다")
+    void 한글자_남는_닉네임() {
+        // "곰" 한 글자로 비교하면 관계없는 문구까지 거절된다.
+        assertThat(policy.containsMemberName(List.of("곰 인형 가져오기"), List.of("곰!"))).isFalse();
+    }
+
+    @Test
+    @DisplayName("아래아를 가운뎃점처럼 닉네임 글자 사이에 넣어도 걸러낸다")
+    void 아래아_우회() {
+        // U+318D 는 가운뎃점처럼 쓰이지만 분류상 글자(Lo)라서 문장부호·기호 규칙으로는 지워지지 않는다.
+        assertThat(policy.containsMemberName(List.of("민ㆍ영 님은 미리"), List.of("민영"))).isTrue();
+    }
+
+    @Test
+    @DisplayName("쌍아래아를 닉네임 글자 사이에 넣어도 걸러낸다")
+    void 쌍아래아_우회() {
+        assertThat(policy.containsMemberName(List.of("민ᆢ영 님은 미리"), List.of("민영"))).isTrue();
+    }
+
+    @Test
+    @DisplayName("기호로만 된 닉네임을 전각 문자로 적어도 걸러낸다")
+    void 기호뿐인_닉네임_전각() {
+        // 느슨한 비교에서는 이름이 빈 문자열이 되므로, 기호를 남긴 채 전각만 반각으로 바꾸는 비교가 필요하다.
+        assertThat(policy.containsMemberName(List.of("＾＾ 님"), List.of("^^"))).isTrue();
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
+        "민´영", // 양음 부호: NFKC 를 하면 공백과 결합 문자로 바뀐다.
+        "민™영", // 상표 기호: NFKC 를 하면 영문 "TM"(글자)으로 바뀌어 기호 규칙에 걸리지 않는다.
+        "민̣영", // 아래 점(결합 문자)
+        "민⃣영" // 키캡 테두리(결합 문자)
+    })
+    @DisplayName("NFKC로 모양이 바뀌는 기호나 결합 문자를 닉네임 글자 사이에 넣어도 걸러낸다")
+    void 기호와_결합_문자_우회(String text) {
+        assertThat(policy.containsMemberName(List.of(text), List.of("민영"))).isTrue();
+    }
+
+    @Test
+    @DisplayName("풀어쓴 한글(NFD)의 자모 사이에 문장부호를 넣어도 걸러낸다")
+    void 자모_사이_문장부호_우회() {
+        // 기호를 지운 뒤에 다시 합치지(NFC) 않으면 자모가 떨어진 채로 남아 이름과 달라진다.
+        String decomposed = Normalizer.normalize("민영", Normalizer.Form.NFD);
+        String text = String.join(".", decomposed.split(""));
+
+        assertThat(policy.containsMemberName(List.of(text), List.of("민영"))).isTrue();
     }
 
     // --- 호출 시점 ---
