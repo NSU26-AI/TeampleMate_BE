@@ -163,8 +163,9 @@ class SendMessageApiTest {
         assertThat(saved.get("task_id")).isEqualTo(taskId);
         assertThat(saved.get("local_date").toString()).isEqualTo(LocalDate.of(2026, 12, 14).toString());
         assertThat(String.valueOf(saved.get("question_message_id"))).isEqualTo(JsonPath.<String>read(body, "$.id"));
-        // 팀 알림인지 개인 알림인지는 문서가 정하지 않아 호출 합계만 본다
-        assertThat(pushCount()).isOne();
+        // 팔로업은 질문받는 사람에게만 알린다. 팀 전체 알림은 가지 않는다
+        assertThat(push.memberCalls()).containsExactly(new FakePushPort.MemberCall(ROOM, MATE));
+        assertThat(push.teamCalls()).isEmpty();
         assertThat(count("agent_steps where tool_name = 'send_message' and is_write and result_code = 'OK'"))
                 .isOne();
     }
@@ -297,7 +298,9 @@ class SendMessageApiTest {
         send(message(OTHER_ROOM, "SUMMARY")).andExpect(jsonPath("$.sequence").value("1"));
 
         assertThat(count("followups")).isZero();
-        assertThat(pushCount()).isEqualTo(3);
+        // SUMMARY는 팀 전체에만 알린다
+        assertThat(push.teamCalls()).containsExactly(ROOM, ROOM, OTHER_ROOM);
+        assertThat(push.memberCalls()).isEmpty();
     }
 
     @Test

@@ -47,6 +47,23 @@ class TaskEditGuard {
         return task;
     }
 
+    /**
+     * 담당자 본인만 할 수 있는 변경을 위해 업무 행을 잠근다. 방장이어도 담당자가 아니면 거절한다.
+     * lockForEdit처럼 호출자의 트랜잭션 안에서 부른다.
+     *
+     * @throws ApiException 이 방에 없는 업무면 RESOURCE_NOT_FOUND, 현재 담당자가 아니거나 취소된 업무면
+     *                      INVALID_STATE
+     */
+    Task lockForAssignee(long roomId, long taskId, long memberId) {
+        Task task = tasks.findForUpdate(taskId, roomId)
+                .orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
+        if (!isAssignee(task, memberId)) {
+            throw new ApiException(ErrorCode.INVALID_STATE, "지금 이 할 일의 담당자가 아닙니다.");
+        }
+        task.requireOpen();
+        return task;
+    }
+
     private boolean isAssignee(Task task, long memberId) {
         Long assignmentId = task.getCurrentAssignmentId();
         return assignmentId != null && assignments.findById(assignmentId)

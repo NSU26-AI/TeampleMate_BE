@@ -234,6 +234,20 @@ public class TaskAssignmentService {
         return AssignmentOfferResponse.of(offer);
     }
 
+    /**
+     * 이 팀원이 방의 활성 멤버인지 확인한다. 답장 BLOCKED에서 도움을 요청할 상대를 검사할 때 쓴다(A100).
+     * 활성 멤버 목록은 담당 후보 포트(AssigneeCandidatePort)가 알려 준다. 그 계약이 가용 시간의
+     * 끝 시각을 받으므로 관련 할 일의 마감을 넘긴다.
+     *
+     * @throws ApiException 이 방에 없는 업무면 RESOURCE_NOT_FOUND
+     */
+    @Transactional(readOnly = true)
+    public boolean isActiveMember(long roomId, long taskId, long memberId) {
+        Task task = tasks.findByIdAndRoomId(taskId, roomId)
+                .orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
+        return profiles(task).stream().anyMatch(profile -> profile.memberId() == memberId);
+    }
+
     // 거절한 사람과 현재 담당자를 뺀 순위
     private List<AssignmentScorePolicy.Ranked> ranked(Task task) {
         Set<Long> excluded = assignments.findByTaskIdOrderById(task.getId()).stream()

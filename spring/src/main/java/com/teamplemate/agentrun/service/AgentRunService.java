@@ -75,6 +75,19 @@ public class AgentRunService {
     }
 
     /**
+     * 팀에 영향을 주는 도구(send_message, save_reply_class)를 부를 수 있는 실행인지 확인한다.
+     * 비공개 실행은 고충 내용을 다루므로, 그 실행이 팀 대화나 할 일을 바꾸면 제보 사실이 새어 나갈 수 있다.
+     *
+     * @throws ApiException 팀 공개(TEAM) 실행이 아니면 INVALID_RUN_CAPABILITY
+     */
+    @Transactional(readOnly = true)
+    public void requireTeamRun(long runId) {
+        if (teamRunIds(Set.of(runId)).isEmpty()) {
+            throw new ApiException(ErrorCode.INVALID_RUN_CAPABILITY);
+        }
+    }
+
+    /**
      * 도구를 실행하기 전에 호출 자리를 예약한다.
      *
      * REQUIRES_NEW: 도구의 트랜잭션과 별개로 커밋한다. 도구가 실패해 롤백돼도 호출 기록은 남는다.

@@ -1,7 +1,7 @@
 /*
- * 체크리스트 유스케이스(F-10, A061 구성 수정, A062 단계 완료·취소, 설계 §5).
+ * 체크리스트 유스케이스(F-10, A061 구성 수정, A062 단계 완료·취소, 설계 §5)와 답장 DONE의 전체 완료(A100).
  *
- * 누가 부르나: TaskController.
+ * 누가 부르나: TaskController, conversation의 DoneReplyEffect(completeAll).
  * 무엇을 부르나: TaskEditGuard(잠금·권한·version), TaskStepRepository, TaskProgressPolicy(상태 계산),
  *               TaskEventRecorder, RoomClockPort, TaskQueryService(응답 만들기).
  * 상태는 요청에서 받지 않고 항상 단계 수로 계산한다(CLAUDE.md 7절). 단계만 바뀌어도 업무 version은 1 오른다.
@@ -107,7 +107,7 @@ public class TaskChecklistService {
             TaskStatus previous = applyProgress(task, result, at);
             recorder.record(taskId, actor.memberId(), TaskEventKind.EDITED,
                     Map.of("before", before, "after", after), at);
-            recordTransition(task, previous, actor, at);
+            recordTransition(task, previous, actor.memberId(), at);
             tasks.flush();
         }
         return queries.get(roomId, taskId);
@@ -142,7 +142,36 @@ public class TaskChecklistService {
             recorder.record(taskId, actor.memberId(),
                     completed ? TaskEventKind.STEP_CHECKED : TaskEventKind.STEP_UNCHECKED,
                     Map.of("stepId", String.valueOf(stepId), "text", step.getText()), at);
-            recordTransition(task, previous, actor, at);
+            recordTransition(task, previous, actor.memberId(), at);
+            tasks.flush();
+        }
+        return queries.get(roomId, taskId);
+    }
+
+    /**
+     * 담당자가 "다 했어요"라고 답했을 때 남은 단계를 모두 완료한다(A100 DONE, API 명세 A071).
+     * 화면에서 고치는 것이 아니라서 version은 받지 않는다. 대신 업무 행을 잠근다.
+     * 이미 확인한 단계는 처음 확인한 사람과 시각을 그대로 둔다(기여 리포트의 근거).
+     * 남은 단계가 없으면 아무것도 바꾸지 않는다.
+     *
+     * @param memberId 답장한 팀원. 이 업무의 현재 담당자여야 한다
+     * @return 바꾼 뒤의 업무
+     * @throws ApiException 이 방에 없는 업무면 RESOURCE_NOT_FOUND, 담당자가 아니거나 취소된 업무면 INVALID_STATE
+     */
+    @Transactional
+    public TaskResponse completeAll(long roomId, long taskId, long memberId) {
+        Task task = guard.lockForAssignee(roomId, taskId, memberId);
+        List<TaskStep> current = stepsOf(taskId);
+        List<TaskStep> remaining = current.stream().filter(step -> step.getCompletedAt() == null).toList();
+        if (!remaining.isEmpty()) {
+            Instant at = clock.roomNow(roomId);
+            remaining.forEach(step -> step.check(memberId, at));
+            TaskStatus previous = applyProgress(task, current, at);
+            for (TaskStep step : remaining) {
+                recorder.record(taskId, memberId, TaskEventKind.STEP_CHECKED,
+                        Map.of("stepId", String.valueOf(step.getId()), "text", step.getText()), at);
+            }
+            recordTransition(task, previous, memberId, at);
             tasks.flush();
         }
         return queries.get(roomId, taskId);
@@ -163,12 +192,12 @@ public class TaskChecklistService {
     }
 
     // DONE에 들어가면 COMPLETED, DONE에서 나오면 REOPENED를 남긴다
-    private void recordTransition(Task task, TaskStatus previous, CurrentMember actor, Instant at) {
+    private void recordTransition(Task task, TaskStatus previous, long actorMemberId, Instant at) {
         TaskStatus now = task.getStatus();
         if ((previous == TaskStatus.DONE) == (now == TaskStatus.DONE)) {
             return;
         }
-        recorder.record(task.getId(), actor.memberId(),
+        recorder.record(task.getId(), actorMemberId,
                 now == TaskStatus.DONE ? TaskEventKind.COMPLETED : TaskEventKind.REOPENED,
                 Map.of("before", previous.name(), "after", now.name()), at);
     }

@@ -5,6 +5,7 @@
  */
 package com.teamplemate;
 
+import com.teamplemate.conversation.port.FakeMemberDisplayNamePort;
 import com.teamplemate.conversation.port.FakeMilestonePort;
 import com.teamplemate.conversation.port.FakePushPort;
 import com.teamplemate.shared.port.FakeCurrentMemberPort;
@@ -46,5 +47,11 @@ public class BFakePortConfig {
     @Primary
     FakePushPort fakePushPort() {
         return new FakePushPort();
+    }
+
+    @Bean
+    @Primary
+    FakeMemberDisplayNamePort fakeMemberDisplayNamePort() {
+        return new FakeMemberDisplayNamePort();
     }
 }

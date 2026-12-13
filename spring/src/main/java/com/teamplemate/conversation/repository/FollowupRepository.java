@@ -2,11 +2,25 @@
 package com.teamplemate.conversation.repository;
 
 import com.teamplemate.conversation.entity.Followup;
+import jakarta.persistence.LockModeType;
 import java.util.List;
+import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 
 public interface FollowupRepository extends JpaRepository<Followup, Long> {
 
     /** 이 방에서 이 사람에게 질문한 기록 전부. 하루 1건이라 많지 않다. */
     List<Followup> findByRoomIdAndMemberId(long roomId, long memberId);
+
+    /**
+     * 이 질문 메시지의 팔로업 행을 잠그고 읽는다(SELECT ... FOR UPDATE). 동시에 온 답장 중 하나만
+     * "첫 답장"이 되게 한다. 트랜잭션의 첫 조회여야 앞 요청이 커밋한 값을 본다.
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<Followup> findForUpdateByRoomIdAndQuestionMessageId(long roomId, long questionMessageId);
+
+    /** 이 답장 메시지가 첫 답장으로 기록된 팔로업 행을 잠그고 읽는다. 분류를 두 번 적용하지 않기 위해서다. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<Followup> findForUpdateByRoomIdAndReplyMessageId(long roomId, long replyMessageId);
 }
