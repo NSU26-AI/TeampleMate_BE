@@ -37,7 +37,9 @@ create table tasks (
     created_at            timestamptz  not null,
     updated_at            timestamptz  not null,
     -- NULL끼리는 서로 다른 값으로 보므로, 작업에서 나오지 않은 업무(둘 다 NULL)는 몇 개든 만들 수 있다
-    constraint uq_tasks_origin unique (origin_job_id, origin_candidate_key)
+    constraint uq_tasks_origin unique (origin_job_id, origin_candidate_key),
+    -- 한쪽만 NULL이면 위 UNIQUE가 중복을 막지 못하므로 둘 다 있거나 둘 다 없게 한다
+    constraint ck_tasks_origin_pair check ((origin_job_id is null) = (origin_candidate_key is null))
 );
 
 -- 방의 할 일 목록을 상태·마감으로 거른다

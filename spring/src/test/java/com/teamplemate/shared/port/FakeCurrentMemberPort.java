@@ -47,4 +47,11 @@ public final class FakeCurrentMemberPort implements CurrentMemberPort {
     public List<Long> calls() {
         return calls;
     }
+
+    /** 넣은 값과 호출 기록을 모두 지운다. 컨텍스트를 함께 쓰는 테스트가 앞 테스트의 영향을 받지 않게 한다. */
+    public void clear() {
+        members.clear();
+        calls.clear();
+        signedOut = false;
+    }
 }

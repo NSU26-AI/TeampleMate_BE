@@ -112,6 +112,16 @@ class TaskSchemaTest {
         assertThat(second).isNotEqualTo(first);
     }
 
+    // 한쪽만 있으면 UNIQUE가 중복을 막지 못한다(NULL이 섞인 조합은 서로 다른 값)
+    @Test
+    @DisplayName("작업 ID와 후보 키는 둘 다 있거나 둘 다 없어야 한다")
+    void originColumnsMustBePaired() {
+        assertThatThrownBy(() -> insertTask("TODO", "MEETING", 40L, null))
+                .isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> insertTask("TODO", "MEETING", null, "c1"))
+                .isInstanceOf(DataIntegrityViolationException.class);
+    }
+
     @Test
     @DisplayName("상태값은 CHECK: 할 일 상태")
     void taskStatusIsChecked() {
