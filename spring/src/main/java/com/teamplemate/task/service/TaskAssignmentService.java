@@ -1,0 +1,271 @@
+/*
+ * 담당 제안·응답·순위 유스케이스(F-10, 설계 §5 제안·응답, A063·A064).
+ *
+ * 누가 부르나: TaskController(A063 제안 이력, A064 수락·거절), TaskCreationService(직접 지정·자원자 제안),
+ *              내부 도구 API(A094 순위, A101 에이전트 제안. 컨트롤러는 다음 작업).
+ * 무엇을 부르나: task 도메인의 저장소, AssigneeCandidatePort(후보 정보, A 도메인),
+ *               AssignmentScorePolicy(점수·순위), TaskEventRecorder, RoomClockPort(방 기준 시각).
+ *
+ * 동시성: 제안을 만들거나 응답하는 트랜잭션은 가장 먼저 업무 행을 잠근다(SELECT ... FOR UPDATE, ERD 4절).
+ * 같은 업무의 요청은 줄을 서므로, 잠근 뒤에 읽은 제안 상태는 트랜잭션이 끝날 때까지 다른 요청이 바꾸지 못한다.
+ * 요청자가 방 구성원인지는 호출자가 먼저 확인한다.
+ */
+package com.teamplemate.task.service;
+
+import com.teamplemate.shared.error.ApiException;
+import com.teamplemate.shared.error.ErrorCode;
+import com.teamplemate.shared.port.RoomClockPort;
+import com.teamplemate.task.dto.AssignmentOfferResponse;
+import com.teamplemate.task.entity.AssignmentStatus;
+import com.teamplemate.task.entity.ScoreSnapshot;
+import com.teamplemate.task.entity.Task;
+import com.teamplemate.task.entity.TaskAssignment;
+import com.teamplemate.task.entity.TaskEventKind;
+import com.teamplemate.task.entity.TaskStatus;
+import com.teamplemate.task.port.AssigneeCandidatePort;
+import com.teamplemate.task.port.AssigneeCandidatePort.AssigneeProfile;
+import com.teamplemate.task.repository.TaskAssignmentRepository;
+import com.teamplemate.task.repository.TaskRepository;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class TaskAssignmentService {
+
+    // 끝난 업무. 업무량에 넣지 않고 새 담당 제안도 받지 않는다
+    private static final List<TaskStatus> CLOSED = List.of(TaskStatus.DONE, TaskStatus.CANCELLED);
+
+    private final TaskRepository tasks;
+    private final TaskAssignmentRepository assignments;
+    private final AssigneeCandidatePort candidates;
+    private final AssignmentScorePolicy scorePolicy;
+    private final TaskEventRecorder recorder;
+    private final RoomClockPort clock;
+
+    public TaskAssignmentService(TaskRepository tasks, TaskAssignmentRepository assignments,
+            AssigneeCandidatePort candidates, AssignmentScorePolicy scorePolicy, TaskEventRecorder recorder,
+            RoomClockPort clock) {
+        this.tasks = tasks;
+        this.assignments = assignments;
+        this.candidates = candidates;
+        this.scorePolicy = scorePolicy;
+        this.recorder = recorder;
+        this.clock = clock;
+    }
+
+    /**
+     * 이 업무를 맡길 후보를 순위대로 돌려준다(A094). 이 업무를 거절한 사람과 지금 수락한 담당자는 뺀다.
+     * 회의 자원은 생성할 때 바로 제안하는 데만 쓰므로 여기서는 모두 volunteered=false다.
+     *
+     * @return 후보가 없으면 빈 목록
+     * @throws ApiException 이 방에 없는 업무면 RESOURCE_NOT_FOUND
+     */
+    @Transactional(readOnly = true)
+    public List<AssignmentScorePolicy.Ranked> rank(long roomId, long taskId) {
+        Task task = tasks.findByIdAndRoomId(taskId, roomId)
+                .orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
+        return ranked(task);
+    }
+
+    /**
+     * 에이전트가 고른 후보에게 제안한다(A101). 서버가 순위를 다시 계산해 1위만 받는다.
+     * 거절했던 사람과 현재 담당자는 순위에 없으므로 함께 거절된다.
+     *
+     * @param reason 후보에게 보여 줄 제안 이유. 점수는 에이전트에게서 받지 않고 코드가 계산한다(CLAUDE.md 7절)
+     * @throws ApiException 이 방에 없는 업무면 RESOURCE_NOT_FOUND.
+     *                      끝난 업무, 열린 제안이 있음, 1위가 아니면 INVALID_STATE
+     */
+    @Transactional
+    public AssignmentOfferResponse proposeByAgent(long roomId, long taskId, long memberId, String reason) {
+        Task task = lockForProposal(roomId, taskId);
+        AssignmentScorePolicy.Ranked top = ranked(task).stream()
+                .findFirst()
+                .filter(first -> first.memberId() == memberId)
+                .orElseThrow(() -> new ApiException(ErrorCode.INVALID_STATE, "1순위 담당 후보가 아닙니다."));
+        return save(task, top, reason, false);
+    }
+
+    /**
+     * 순위와 관계없이 지정한 사람에게 제안한다(직접 지정, 회의 자원자).
+     *
+     * @param volunteered 회의에서 자원한 후보인지
+     * @throws ApiException 이 방에 없는 업무면 RESOURCE_NOT_FOUND.
+     *                      끝난 업무, 열린 제안이 있음, 이미 담당자이거나 방의 후보가 아니면 INVALID_STATE
+     */
+    @Transactional
+    public AssignmentOfferResponse proposeDirect(long roomId, long taskId, long memberId, String reason,
+            boolean volunteered) {
+        Task task = lockForProposal(roomId, taskId);
+        if (Objects.equals(currentAssigneeId(task), memberId)) {
+            throw new ApiException(ErrorCode.INVALID_STATE, "이미 이 할 일의 담당자입니다.");
+        }
+        AssignmentScorePolicy.Ranked candidate = score(task, profiles(task), Set.of()).stream()
+                .filter(ranked -> ranked.memberId() == memberId)
+                .findFirst()
+                .orElseThrow(() -> new ApiException(ErrorCode.INVALID_STATE, "이 방의 담당 후보가 아닙니다."));
+        return save(task, candidate, reason, volunteered);
+    }
+
+    /**
+     * 회의에서 자원한 사람에게 제안한다. 그 사이 방을 나갔으면 아무것도 하지 않는다(업무는 남는다).
+     * proposeDirect의 예외를 잡아 넘기면 트랜잭션이 롤백 전용이 되므로, 구성원 여부를 먼저 확인한다.
+     */
+    @Transactional
+    public void proposeToVolunteer(long roomId, long taskId, long memberId, String reason) {
+        Task task = lockForProposal(roomId, taskId);
+        score(task, profiles(task), Set.of()).stream()
+                .filter(ranked -> ranked.memberId() == memberId)
+                .findFirst()
+                .ifPresent(candidate -> save(task, candidate, reason, true));
+    }
+
+    /**
+     * 제안 대상이 수락하거나 거절한다(A064). 거절은 제안 행에만 남기고 다음 후보에게 자동으로 제안하지 않는다.
+     * 수락하면 기존 담당은 SUPERSEDED가 되고 업무가 새 제안을 가리킨다.
+     *
+     * @param actorMemberId 응답하는 팀원
+     * @param reason        거절 사유. 없으면 null. 수락이면 저장하지 않는다
+     * @throws ApiException 이 방·업무의 제안이 아니면 RESOURCE_NOT_FOUND, 제안 대상이 아니면 FORBIDDEN,
+     *                      이미 응답했거나 취소된 업무를 수락하면 INVALID_STATE
+     */
+    @Transactional
+    public AssignmentOfferResponse respond(long roomId, long taskId, long offerId, long actorMemberId,
+            boolean accept, String reason) {
+        // 반드시 잠금이 첫 조회다. 제안을 먼저 읽으면 잠금을 기다리는 동안 바뀐 상태를 못 본다
+        Task task = lock(roomId, taskId);
+        TaskAssignment offer = assignments.findById(offerId)
+                .filter(found -> found.getTaskId() == taskId)
+                .orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
+        if (offer.getMemberId() != actorMemberId) {
+            throw new ApiException(ErrorCode.FORBIDDEN);
+        }
+        if (offer.getStatus() != AssignmentStatus.PROPOSED) {
+            throw new ApiException(ErrorCode.INVALID_STATE, "이미 응답한 제안입니다.");
+        }
+
+        Instant at = clock.roomNow(roomId);
+        if (accept) {
+            accept(task, offer, at);
+        } else {
+            offer.reject(reason, at);
+        }
+        return AssignmentOfferResponse.of(offer);
+    }
+
+    /**
+     * 업무의 제안 이력(A063, 오래된 순).
+     *
+     * @throws ApiException 이 방에 없는 업무면 RESOURCE_NOT_FOUND
+     */
+    @Transactional(readOnly = true)
+    public List<AssignmentOfferResponse> offers(long roomId, long taskId) {
+        tasks.findByIdAndRoomId(taskId, roomId)
+                .orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
+        return assignments.findByTaskIdOrderById(taskId).stream().map(AssignmentOfferResponse::of).toList();
+    }
+
+    // 담당 교체까지 포함한 수락 처리. 업무 행을 잠근 상태에서만 부른다
+    private void accept(Task task, TaskAssignment offer, Instant at) {
+        task.requireOpen();
+        Long previousMemberId = null;
+        if (task.getCurrentAssignmentId() != null) {
+            TaskAssignment previous = assignments.findById(task.getCurrentAssignmentId()).orElseThrow();
+            previous.supersede(at);
+            previousMemberId = previous.getMemberId();
+            // 기존 행의 UPDATE를 먼저 보낸다. 순서가 바뀌면 "업무당 수락 1개" 부분 유니크 인덱스에 걸린다
+            assignments.flush();
+        }
+        offer.accept(at);
+        task.assign(offer.getId());
+
+        // 이력에는 당시의 담당·마감과 변경 전후를 남긴다(ERD 4절)
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("previousAssigneeMemberId", previousMemberId);
+        payload.put("assigneeMemberId", offer.getMemberId());
+        payload.put("dueAt", task.getDueAt().toString());
+        recorder.record(task.getId(), offer.getMemberId(),
+                previousMemberId == null ? TaskEventKind.ASSIGNED : TaskEventKind.HANDED_OVER, payload, at);
+    }
+
+    private Task lock(long roomId, long taskId) {
+        return tasks.findForUpdate(taskId, roomId)
+                .orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
+    }
+
+    // 새 제안을 만들 수 있는 업무를 잠그고 돌려준다. 잠근 뒤에 확인해야 열린 제안이 두 개 생기지 않는다
+    private Task lockForProposal(long roomId, long taskId) {
+        Task task = lock(roomId, taskId);
+        if (CLOSED.contains(task.getStatus())) {
+            throw new ApiException(ErrorCode.INVALID_STATE, "끝난 할 일에는 담당을 제안할 수 없습니다.");
+        }
+        if (assignments.existsByTaskIdAndStatus(taskId, AssignmentStatus.PROPOSED)) {
+            throw new ApiException(ErrorCode.INVALID_STATE, "응답을 기다리는 제안이 이미 있습니다.");
+        }
+        return task;
+    }
+
+    private AssignmentOfferResponse save(Task task, AssignmentScorePolicy.Ranked candidate, String reason,
+            boolean volunteered) {
+        ScoreSnapshot snapshot = new ScoreSnapshot(candidate.score(), candidate.ruleVersion(),
+                candidate.skillMatch(), candidate.availableMinutes(), candidate.assignedMinutes());
+        // ID가 IDENTITY라 save하는 순간 INSERT가 나간다. 같은 트랜잭션의 앞선 변경을 먼저 보낸다
+        assignments.flush();
+        TaskAssignment offer = assignments.save(TaskAssignment.propose(task.getId(), candidate.memberId(), reason,
+                snapshot, volunteered, clock.roomNow(task.getRoomId())));
+        return AssignmentOfferResponse.of(offer);
+    }
+
+    // 거절한 사람과 현재 담당자를 뺀 순위
+    private List<AssignmentScorePolicy.Ranked> ranked(Task task) {
+        Set<Long> excluded = assignments.findByTaskIdOrderById(task.getId()).stream()
+                .filter(offer -> offer.getStatus() == AssignmentStatus.REJECTED
+                        || offer.getStatus() == AssignmentStatus.ACCEPTED)
+                .map(TaskAssignment::getMemberId)
+                .collect(Collectors.toSet());
+        return score(task, profiles(task), excluded);
+    }
+
+    // 가용 시간은 할 일 마감까지 센다(설계 §5)
+    private List<AssigneeProfile> profiles(Task task) {
+        return candidates.findActiveProfiles(task.getRoomId(), task.getDueAt());
+    }
+
+    // 후보 정보에 현재 업무량을 합쳐 점수 정책에 넘긴다
+    private List<AssignmentScorePolicy.Ranked> score(Task task, List<AssigneeProfile> profiles,
+            Set<Long> excludedMemberIds) {
+        Map<Long, Long> workload = workload(task.getRoomId());
+        List<AssignmentScorePolicy.Candidate> inputs = profiles.stream()
+                .map(profile -> new AssignmentScorePolicy.Candidate(profile.memberId(), profile.skills(),
+                        profile.availableMinutes(),
+                        (int) Math.min(workload.getOrDefault(profile.memberId(), 0L), Integer.MAX_VALUE),
+                        profile.examWeek(), false))
+                .toList();
+        return scorePolicy.rank(Set.copyOf(task.getRequiredSkills()), inputs, excludedMemberIds);
+    }
+
+    // 팀원별 업무량(분): 수락해 맡고 있는 활성 업무 중 끝나지 않은 것의 추정 시간 합
+    private Map<Long, Long> workload(long roomId) {
+        Map<Long, Integer> minutesByAssignment = tasks
+                .findByRoomIdAndActiveTrueAndStatusNotInOrderById(roomId, CLOSED).stream()
+                .filter(open -> open.getCurrentAssignmentId() != null)
+                .collect(Collectors.toMap(Task::getCurrentAssignmentId, Task::getEstimatedMinutes));
+        return assignments.findAllById(minutesByAssignment.keySet()).stream()
+                .collect(Collectors.groupingBy(TaskAssignment::getMemberId,
+                        Collectors.summingLong(held -> minutesByAssignment.get(held.getId()))));
+    }
+
+    // 담당자가 없으면 null
+    private Long currentAssigneeId(Task task) {
+        Long assignmentId = task.getCurrentAssignmentId();
+        return assignmentId == null
+                ? null
+                : assignments.findById(assignmentId).map(TaskAssignment::getMemberId).orElse(null);
+    }
+}

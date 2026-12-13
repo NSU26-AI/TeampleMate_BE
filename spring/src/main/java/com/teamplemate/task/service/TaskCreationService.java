@@ -2,8 +2,8 @@
  * 할 일을 만드는 유스케이스(F-10, 설계 §5 생성).
  *
  * 누가 부르나: TaskController(A057 직접 추가), A 도메인의 회의록 확정 서비스(A051).
- * 무엇을 부르나: task 도메인의 저장소, TaskEventRecorder, RoomClockPort(방 기준 시각).
- * 담당 제안(proposeToMemberId, 자원자)은 다음 작업에서 연결한다. 지금은 업무만 만든다.
+ * 무엇을 부르나: task 도메인의 저장소, TaskEventRecorder, RoomClockPort(방 기준 시각),
+ *               TaskAssignmentService(직접 지정·자원자에게 담당 제안). 제안만으로는 담당자가 생기지 않는다.
  */
 package com.teamplemate.task.service;
 
@@ -27,6 +27,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.hibernate.exception.ConstraintViolationException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -38,18 +40,28 @@ public class TaskCreationService {
     public static final int MAX_STEP_TEXT_LENGTH = 500;
     private static final int MAX_CANDIDATE_KEY_LENGTH = 100;
 
+    // 코드가 만드는 담당 제안 이유(설계 §5)
+    private static final String DIRECT_REASON = "직접 지정한 담당 제안";
+    private static final String VOLUNTEER_REASON = "회의에서 자원";
+
+    // 마이그레이션의 "작업 ID + 후보 키" UNIQUE 제약 이름
+    private static final String ORIGIN_CONSTRAINT = "uq_tasks_origin";
+
     private final TaskRepository tasks;
     private final TaskStepRepository steps;
     private final TaskRubricLinkRepository rubricLinks;
     private final TaskEventRecorder recorder;
+    private final TaskAssignmentService assignments;
     private final RoomClockPort clock;
 
     public TaskCreationService(TaskRepository tasks, TaskStepRepository steps,
-            TaskRubricLinkRepository rubricLinks, TaskEventRecorder recorder, RoomClockPort clock) {
+            TaskRubricLinkRepository rubricLinks, TaskEventRecorder recorder,
+            TaskAssignmentService assignments, RoomClockPort clock) {
         this.tasks = tasks;
         this.steps = steps;
         this.rubricLinks = rubricLinks;
         this.recorder = recorder;
+        this.assignments = assignments;
         this.clock = clock;
     }
 
@@ -59,7 +71,7 @@ public class TaskCreationService {
      * @param description       없으면 null
      * @param milestoneId       없으면 null
      * @param rubricItemIds     없으면 null 또는 빈 목록. 같은 ID가 겹치면 한 번만 연결한다
-     * @param proposeToMemberId 직접 지정한 담당 후보. 아직 사용하지 않는다(담당 제안 작업에서 연결)
+     * @param proposeToMemberId 직접 지정한 담당 후보. 없으면 null. 직접 추가(createManual)에서만 사용한다
      * @throws ApiException 제목·단계·스킬·추정 시간·마감이 규칙에 맞지 않으면 VALIDATION_ERROR
      */
     public record NewTaskCommand(String title, String description, Instant dueAt, Long milestoneId,
@@ -85,7 +97,7 @@ public class TaskCreationService {
      * 회의록에서 사람이 확인한 업무 후보. A051이 만든다. 값 검증은 업무로 만들 때 NewTaskCommand가 한다.
      *
      * @param candidateKey      회의록 작업 안에서 후보를 구분하는 키(1~100자)
-     * @param volunteerMemberId 회의에서 자원한 사람. 없으면 null. 담당 제안 작업에서 사용한다
+     * @param volunteerMemberId 회의에서 자원한 사람. 없으면 null. 업무를 새로 만들 때 바로 제안한다
      */
     public record MinutesCandidate(String candidateKey, String title, String description, Long volunteerMemberId,
             Instant dueAt, List<String> requiredSkills, int estimatedMinutes, List<String> stepTexts,
@@ -101,10 +113,16 @@ public class TaskCreationService {
      *
      * @param actorMemberId 추가한 팀원. 호출자가 이 방의 구성원인지 확인한 뒤 넘긴다
      * @return 새 업무 ID
+     * @throws ApiException 지정한 담당 후보가 이 방의 후보가 아니면 INVALID_STATE(업무도 만들지 않는다)
      */
     @Transactional
     public long createManual(long roomId, long actorMemberId, NewTaskCommand command) {
-        return create(roomId, null, TaskSource.MANUAL, null, null, actorMemberId, command, clock.roomNow(roomId));
+        long taskId = create(roomId, null, TaskSource.MANUAL, null, null, actorMemberId, command,
+                clock.roomNow(roomId));
+        if (command.proposeToMemberId() != null) {
+            assignments.proposeDirect(roomId, taskId, command.proposeToMemberId(), DIRECT_REASON, false);
+        }
+        return taskId;
     }
 
     /**
@@ -115,7 +133,8 @@ public class TaskCreationService {
      * @param links    기존 업무에 연결한 후보. 여기 있는 후보는 만들지 않는다
      * @return 연결하지 않은 후보의 업무 ID(accepted 순서). 이미 만들어져 있던 것은 기존 ID
      * @throws ApiException 연결한 업무가 이 방에 없으면 RESOURCE_NOT_FOUND,
-     *                      후보의 값이 규칙에 맞지 않거나 키가 겹치면 VALIDATION_ERROR. 어느 쪽이든 전부 취소된다
+     *                      후보의 값이 규칙에 맞지 않거나 키가 겹치면 VALIDATION_ERROR,
+     *                      같은 작업을 동시에 확정해 뒤처진 요청이면 INVALID_STATE. 어느 쪽이든 전부 취소된다
      */
     @Transactional
     public List<Long> createFromMinutes(long roomId, long meetingId, long jobId, long actorMemberId,
@@ -149,7 +168,11 @@ public class TaskCreationService {
             NewTaskCommand command = new NewTaskCommand(candidate.title(), candidate.description(),
                     candidate.dueAt(), null, candidate.requiredSkills(), candidate.estimatedMinutes(),
                     candidate.stepTexts(), candidate.rubricItemIds(), null);
-            ids.add(create(roomId, meetingId, TaskSource.MEETING, jobId, key, actorMemberId, command, at));
+            long taskId = create(roomId, meetingId, TaskSource.MEETING, jobId, key, actorMemberId, command, at);
+            if (candidate.volunteerMemberId() != null) {
+                assignments.proposeToVolunteer(roomId, taskId, candidate.volunteerMemberId(), VOLUNTEER_REASON);
+            }
+            ids.add(taskId);
         }
         return ids;
     }
@@ -159,7 +182,7 @@ public class TaskCreationService {
             long actorMemberId, NewTaskCommand command, Instant at) {
         // ID가 IDENTITY라 save하는 순간 INSERT가 나간다. 같은 트랜잭션의 앞선 변경을 먼저 보낸다
         tasks.flush();
-        Task task = tasks.save(Task.create(roomId, meetingId, command.milestoneId(), command.title(),
+        Task task = save(Task.create(roomId, meetingId, command.milestoneId(), command.title(),
                 command.description(), command.requiredSkills(), command.estimatedMinutes(), command.dueAt(),
                 source, true, originJobId, originKey));
         long taskId = task.getId();
@@ -177,6 +200,19 @@ public class TaskCreationService {
         payload.put("dueAt", command.dueAt().toString());
         recorder.record(taskId, actorMemberId, TaskEventKind.CREATED, payload, at);
         return taskId;
+    }
+
+    // 같은 작업을 두 요청이 동시에 확정하면 앞의 조회로는 막지 못하고 UNIQUE 제약에 걸린다. 500 대신 409로 알린다
+    private Task save(Task task) {
+        try {
+            return tasks.save(task);
+        } catch (DataIntegrityViolationException e) {
+            if (e.getCause() instanceof ConstraintViolationException violation
+                    && ORIGIN_CONSTRAINT.equals(violation.getConstraintName())) {
+                throw new ApiException(ErrorCode.INVALID_STATE, "같은 회의록 작업을 이미 처리하고 있습니다.");
+            }
+            throw e;
+        }
     }
 
     private static boolean hasLength(String value, int max) {

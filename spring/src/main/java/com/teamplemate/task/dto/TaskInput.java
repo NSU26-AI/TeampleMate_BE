@@ -14,16 +14,17 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.time.OffsetDateTime;
 import java.util.List;
+import tools.jackson.databind.annotation.JsonDeserialize;
 
 public record TaskInput(
         @NotNull @Size(min = 1, max = TaskCreationService.MAX_TITLE_LENGTH) String title,
         String description,
-        // OffsetDateTime: offset이 없는 값은 JSON을 읽는 단계에서 400이 된다
-        @NotNull OffsetDateTime dueAt,
+        // offset이 없는 문자열이나 숫자는 JSON을 읽는 단계에서 400이 된다
+        @NotNull @JsonDeserialize(using = StrictJson.IsoDateTime.class) OffsetDateTime dueAt,
         @Pattern(regexp = ID) String milestoneId,
         List<@NotNull @Pattern(regexp = ID) String> rubricItemIds,
         @NotNull List<@NotNull String> requiredSkills,
-        @NotNull @Min(1) Integer estimatedMinutes,
+        @NotNull @Min(1) @JsonDeserialize(using = StrictJson.WholeNumber.class) Integer estimatedMinutes,
         @NotEmpty List<@NotNull @Size(min = 1, max = TaskCreationService.MAX_STEP_TEXT_LENGTH) String> stepTexts,
         @Pattern(regexp = ID) String proposeToMemberId) {
 

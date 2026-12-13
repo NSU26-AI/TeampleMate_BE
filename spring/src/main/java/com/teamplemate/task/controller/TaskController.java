@@ -1,5 +1,6 @@
 /*
- * 할 일 외부 API(A056 보드, A057 직접 추가, A058 상세, A065 변경 근거). 권한은 모두 MEMBER다.
+ * 할 일 외부 API(A056 보드, A057 직접 추가, A058 상세, A065 변경 근거, A063 담당 제안 이력,
+ * A064 제안 수락·거절). 권한은 MEMBER이고, A064만 제안 대상 본인(OFFER_TARGET)이다.
  *
  * 누가 부르나: 모바일 PWA.
  * 무엇을 부르나: CurrentMemberPort로 요청자가 방 구성원인지 먼저 확인한 뒤 task 서비스를 부른다.
@@ -8,16 +9,20 @@
 package com.teamplemate.task.controller;
 
 import com.teamplemate.shared.port.CurrentMemberPort;
+import com.teamplemate.task.dto.AssignmentOfferResponse;
+import com.teamplemate.task.dto.OfferResponseRequest;
 import com.teamplemate.task.dto.TaskEventPage;
 import com.teamplemate.task.dto.TaskInput;
 import com.teamplemate.task.dto.TaskPage;
 import com.teamplemate.task.dto.TaskResponse;
 import com.teamplemate.task.entity.TaskStatus;
+import com.teamplemate.task.service.TaskAssignmentService;
 import com.teamplemate.task.service.TaskCreationService;
 import com.teamplemate.task.service.TaskQueryService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Positive;
+import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -36,11 +41,14 @@ public class TaskController {
     private final CurrentMemberPort currentMember;
     private final TaskCreationService creation;
     private final TaskQueryService queries;
+    private final TaskAssignmentService assignments;
 
-    public TaskController(CurrentMemberPort currentMember, TaskCreationService creation, TaskQueryService queries) {
+    public TaskController(CurrentMemberPort currentMember, TaskCreationService creation, TaskQueryService queries,
+            TaskAssignmentService assignments) {
         this.currentMember = currentMember;
         this.creation = creation;
         this.queries = queries;
+        this.assignments = assignments;
     }
 
     /** A056. 조건 값이 정의에 없으면 400이다. */
@@ -84,5 +92,22 @@ public class TaskController {
             @RequestParam(required = false) Integer limit) {
         currentMember.require(roomId);
         return queries.events(roomId, taskId, cursor, limit);
+    }
+
+    /** A063. */
+    @GetMapping("/{taskId}/assignment-offers")
+    public List<AssignmentOfferResponse> offers(@PathVariable long roomId, @PathVariable long taskId) {
+        currentMember.require(roomId);
+        return assignments.offers(roomId, taskId);
+    }
+
+    /** A064. 제안 대상 본인인지는 서비스가 확인한다. Idempotency-Key는 받기만 한다(#23). */
+    @PostMapping("/{taskId}/assignment-offers/{offerId}/response")
+    public AssignmentOfferResponse respond(@PathVariable long roomId, @PathVariable long taskId,
+            @PathVariable long offerId,
+            @RequestHeader("Idempotency-Key") @NotBlank String idempotencyKey,
+            @RequestBody @Valid OfferResponseRequest request) {
+        long actor = currentMember.require(roomId).memberId();
+        return assignments.respond(roomId, taskId, offerId, actor, request.accept(), request.reason());
     }
 }

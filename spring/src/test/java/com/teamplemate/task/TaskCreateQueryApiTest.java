@@ -250,6 +250,37 @@ class TaskCreateQueryApiTest {
         assertRejected(create(ROOM, body));
     }
 
+    @Test
+    @DisplayName("dueAt에 숫자를 넣으면 400")
+    void numericDueAtRejected() throws Exception {
+        Map<String, Object> body = input("숫자 마감");
+        body.put("dueAt", 1797757200);
+
+        assertRejected(create(ROOM, body));
+    }
+
+    @Test
+    @DisplayName("estimatedMinutes가 문자열 \"30\"이나 소수 1.5면 400")
+    void nonIntegerEstimatedMinutesRejected() throws Exception {
+        for (Object wrong : new Object[] {"30", 1.5}) {
+            Map<String, Object> body = input("정수가 아닌 추정 시간");
+            body.put("estimatedMinutes", wrong);
+
+            assertRejected(create(ROOM, body));
+        }
+    }
+
+    @Test
+    @DisplayName("Idempotency-Key가 공백이면 400")
+    void blankIdempotencyKeyRejected() throws Exception {
+        ResultActions result = mvc.perform(post("/api/v1/rooms/{r}/tasks", ROOM)
+                .header("Idempotency-Key", "   ")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(input("공백 키"))));
+
+        assertRejected(result);
+    }
+
     // DB 컬럼 길이(title 200, 단계 500)를 넘는 값이 500 오류로 새지 않게 막는 테스트
     @Test
     @DisplayName("제목이 200자, 단계 문구가 500자를 넘으면 400")
@@ -419,6 +450,18 @@ class TaskCreateQueryApiTest {
     void invalidQueryRejected() throws Exception {
         for (String[] query : new String[][] {{"limit", "0"}, {"limit", "101"}, {"status", "LATE"}}) {
             mvc.perform(get("/api/v1/rooms/{r}/tasks", ROOM).param(query[0], query[1]))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+        }
+    }
+
+    @Test
+    @DisplayName("cursor=abc는 목록과 변경 근거 모두 400")
+    void invalidCursorRejected() throws Exception {
+        long taskId = createTask("커서 확인");
+
+        for (String path : new String[] {"/api/v1/rooms/{r}/tasks", "/api/v1/rooms/{r}/tasks/" + taskId + "/events"}) {
+            mvc.perform(get(path, ROOM).param("cursor", "abc"))
                     .andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
         }
