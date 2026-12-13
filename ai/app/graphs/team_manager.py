@@ -1,0 +1,320 @@
+"""팀 매니저 그래프: 판단(decide) → 실행(execute) 반복.
+
+한도(도구 8회·쓰기 3회)는 모델이 아니라 그래프 상태로 센다. 판단과 실행을 다른 노드로
+나누고 durability="sync"로 저장해, 실행 도중 끊겨도 저장된 선택을 같은 step으로 재개한다.
+
+── LangGraph를 처음 본다면 ──
+"그래프"는 작업 순서도다. 상자 하나가 "노드"(함수), 화살표가 "엣지"(다음에 갈 곳)다.
+모든 노드는 "상태(state)"라는 공용 딕셔너리를 읽고, 바꿀 칸만 돌려준다.
+
+    START → [decide: AI가 도구를 고름] ──고른 게 있으면──→ [execute: 도구 실행]
+                  ↑            │                                 │
+                  │            └─고른 게 없으면→ END             │
+                  └──────────── 계속할 수 있으면 ─────────────────┘
+                                             (한도 초과·결과 불명이면 END)
+
+"체크포인트"는 노드 하나가 끝날 때마다 상태를 저장해 두는 것이다. 서버가 죽어도
+마지막 저장 지점부터 이어 할 수 있다. 저장 단위를 구분하는 키가 thread_id(방 단위)다.
+
+── 누가 부르나 ──
+아직 부르는 곳이 없다(골격). 나중에 트리거(정기 점검, 답장 등)가
+build_team_manager_graph()로 그래프를 만들고 start_run()으로 실행한다.
+decide에는 LLMClient.choose_tool을 감싼 함수, execute에는 SpringToolClient.call_tool을 넣는다.
+"""
+
+import json
+from collections.abc import Awaitable, Callable
+from typing import Any, Literal, Protocol, TypedDict
+
+from langgraph.graph import END, START, StateGraph
+from pydantic import ValidationError
+
+from app.graphs.thread import belongs_to_room
+from app.tools.client import ToolError, ToolResultUnknownError
+from app.tools.spec import ToolChoice, ToolSpec
+
+# 한 번 실행의 한도 (PRD "코드가 지키는 규칙", CLAUDE.md 7절)
+# AI가 같은 일을 무한히 반복하거나 팀에 메시지를 쏟아내는 것을 코드로 막는다
+MAX_TOOL_CALLS = 8
+MAX_WRITE_CALLS = 3
+
+# 실행이 끝난 이유. Literal은 "이 문자열 중 하나만 된다"는 뜻 (Java의 enum과 비슷)
+#   COMPLETED             AI가 더 할 일이 없다고 판단
+#   TOOL_BUDGET_EXCEEDED  8회/3회 한도 초과
+#   TOOL_RESULT_UNKNOWN   쓰기가 반영됐는지 알 수 없어 안전하게 중단
+StopReason = Literal["COMPLETED", "TOOL_BUDGET_EXCEEDED", "TOOL_RESULT_UNKNOWN"]
+
+# 노드 이름. 앞의 밑줄(_)은 "이 파일 안에서만 쓴다"는 Python 관례다
+_DECIDE = "decide"
+_EXECUTE = "execute"
+
+
+class TeamManagerState(TypedDict):
+    """한 번 실행하는 동안 노드들이 함께 보는 상태. 체크포인트에 그대로 저장된다.
+
+    TypedDict는 "정해진 키만 가진 딕셔너리"다. 객체가 아니라서 state["run_id"]처럼 읽는다.
+    """
+
+    # 이번 실행의 ID (Spring의 agent_runs). 멱등키를 만드는 재료다
+    run_id: str
+    # 팀 방 ID. 도구 호출마다 함께 보낸다
+    room_id: str
+    # Responses API의 다음 요청 input에 그대로 넣는 항목
+    # = 이번 실행에서 AI가 말한 것 + 도구 결과의 누적 기록
+    input_items: list[dict[str, Any]]
+    # 지금까지 시도한 도구 호출 수. step 번호로도 쓴다
+    tool_call_count: int
+    # 그중 데이터를 바꾸는 호출 수
+    write_call_count: int
+    # 판단 노드가 고르고 아직 실행 노드가 처리하지 않은 호출 {name, args, call_id}
+    # 두 노드 사이에서 "할 일"을 건네주는 칸이다
+    pending_call: dict[str, Any] | None
+    # None이면 계속, 값이 있으면 종료
+    stop_reason: StopReason | None
+    # 이 thread에서 시작한 run_id. 같은 run_id로 다시 시작하면 step과 멱등키가 겹친다
+    started_run_ids: list[str]
+
+
+class Execute(Protocol):
+    """SpringToolClient.call_tool과 같은 시그니처.
+
+    Protocol은 Java의 interface와 비슷하다. 다만 implements를 쓰지 않아도
+    모양(인자와 반환)이 같으면 통과한다. 테스트는 같은 모양의 가짜 객체를 넣는다.
+    """
+
+    def __call__(
+        self,
+        name: str,
+        payload: dict[str, Any],
+        *,  # 이 뒤의 인자는 반드시 이름을 붙여 넘긴다: run_id=..., step=...
+        run_id: str,
+        room_id: str,
+        step: int,
+        is_write: bool,
+    ) -> Awaitable[Any]: ...
+
+
+# 판단 함수의 모양: 상태를 받아 AI의 선택(ToolChoice)을 돌려주는 async 함수
+# Java로 치면 Function<TeamManagerState, CompletableFuture<ToolChoice>>
+Decide = Callable[[TeamManagerState], Awaitable[ToolChoice]]
+
+
+def build_team_manager_graph(
+    *,
+    decide: Decide,
+    tools: list[ToolSpec],
+    execute: Execute,
+    checkpointer: Any = None,
+) -> Any:
+    """트리거에 허용된 도구(tools)만 실행하는 그래프를 만든다.
+
+    Args:
+        decide: AI에게 다음 도구를 묻는 함수. 밖에서 넣어 주므로(DI) 테스트는 가짜를 쓴다
+        tools: 이번 트리거에서 허용할 도구만. 16개를 전부 넘기지 않는다 (ai.md 3절)
+        execute: 도구를 실제로 호출하는 함수
+        checkpointer: 상태 저장소. 운영은 PostgreSQL, 테스트는 메모리
+
+    Returns:
+        실행할 수 있게 조립(compile)된 그래프
+    """
+    # 이름으로 빠르게 찾기 위한 Map<String, ToolSpec>
+    allowed = {tool.name: tool for tool in tools}
+
+    # 아래 함수들은 이 함수 안에 정의돼 있어 decide, allowed, execute를 그대로 쓸 수 있다
+    # (Java의 람다가 바깥 지역 변수를 쓰는 것과 같은 "클로저")
+
+    async def decide_node(state: TeamManagerState) -> dict[str, Any]:
+        """AI에게 다음에 쓸 도구를 묻고, 그 답을 상태에 적는다. 실행은 하지 않는다.
+
+        돌려준 딕셔너리의 키만 상태에 덮어쓰이고 나머지는 그대로다.
+        """
+        choice = await decide(state)
+        update: dict[str, Any] = {
+            # [*a, *b]는 두 리스트를 이어 붙인 새 리스트. 원본은 바꾸지 않는다
+            "input_items": [*state["input_items"], *choice.output_items],
+        }
+        if choice.call is None:
+            # AI가 도구를 고르지 않았다 = 할 일이 끝났다
+            update["pending_call"] = None
+            update["stop_reason"] = "COMPLETED"
+        else:
+            # 여기서는 적어 두기만 한다. 이 노드가 끝나면 선택이 저장되므로, 도구 실행 중에
+            # 서버가 죽어도 resume_run으로 재개하면 AI에게 다시 묻지 않고 같은 도구를 실행한다
+            update["pending_call"] = {
+                "name": choice.call.name,
+                "args": choice.call.args,
+                "call_id": choice.call.call_id,
+            }
+        return update
+
+    async def execute_node(state: TeamManagerState) -> dict[str, Any]:
+        """판단 노드가 적어 둔 도구를 검사한 뒤 실행하고, 결과를 기록에 붙인다.
+
+        검사 순서: 한도 → 허용된 도구인가 → 인자 형식이 맞는가 → 실행
+        """
+        call = state["pending_call"]
+        assert call is not None  # decide가 고른 게 있을 때만 여기로 온다
+        tool = allowed.get(call["name"])  # 허용 목록에 없으면 None
+        tool_count = state["tool_call_count"]
+        write_count = state["write_call_count"]
+
+        def finish(output: str, **extra: Any) -> dict[str, Any]:
+            """어떤 결과로 끝나든 같은 모양의 상태 변경을 만든다.
+
+            성공이든 거절이든 반드시 같은 call_id의 결과(function_call_output)를
+            붙여야 한다. 빠지면 OpenAI가 다음 요청을 거절한다.
+            **extra는 stop_reason처럼 추가로 덮어쓸 값을 받는다.
+            """
+            item = {
+                "type": "function_call_output",
+                "call_id": call["call_id"],
+                "output": output,
+            }
+            return {
+                "input_items": [*state["input_items"], item],
+                "pending_call": None,  # 처리했으므로 비운다
+                "tool_call_count": tool_count,
+                "write_call_count": write_count,
+                **extra,
+            }
+
+        # 한도를 넘는 호출은 실행하지 않고 루프를 끝낸다
+        # (9번째 도구, 또는 4번째 쓰기)
+        if tool_count >= MAX_TOOL_CALLS or (
+            tool is not None and tool.is_write and write_count >= MAX_WRITE_CALLS
+        ):
+            return finish(
+                _error_output("TOOL_BUDGET_EXCEEDED", "도구 호출 한도를 넘었습니다"),
+                stop_reason="TOOL_BUDGET_EXCEEDED",
+            )
+
+        # 실행 전에 거절한 호출도 한도에 센다. 카운터는 step이기도 하다
+        # (안 세면 AI가 잘못된 호출을 끝없이 반복할 수 있다)
+        tool_count += 1
+        if tool is None:
+            return finish(
+                _error_output("TOOL_NOT_ALLOWED", "이 실행에서 쓸 수 없는 도구입니다")
+            )
+        if tool.is_write:
+            write_count += 1
+
+        try:
+            # AI가 채운 값을 형식 클래스로 검사·변환한다 (Spring의 @Valid와 비슷)
+            args = tool.args_model.model_validate(call["args"])
+        except ValidationError:
+            # 검증 오류 원문에는 모델 출력이 들어 있어 돌려주지 않는다
+            return finish(_error_output("TOOL_ARGS_INVALID", "도구 인자가 올바르지 않습니다"))
+
+        try:
+            result = await execute(
+                tool.name,
+                # 객체 → JSON으로 보낼 딕셔너리. by_alias는 필드에 지정한 alias(openapi 이름,
+                # 예: memberId)를 키로 쓴다. 자동으로 camelCase로 바꿔 주지는 않는다
+                # openapi 도구 입력에는 nullable 필드가 없어 값이 없으면 키를 뺀다
+                args.model_dump(mode="json", by_alias=True, exclude_none=True),
+                run_id=state["run_id"],
+                room_id=state["room_id"],
+                step=tool_count,  # run_id + step으로 멱등키가 정해진다
+                is_write=tool.is_write,
+            )
+        except ToolResultUnknownError:
+            # 쓰기가 됐는지 모른다. AI가 다시 시도하면 중복될 수 있으므로 여기서 끝낸다
+            return finish(
+                _error_output("TOOL_RESULT_UNKNOWN", "반영 여부를 알 수 없습니다"),
+                stop_reason="TOOL_RESULT_UNKNOWN",
+            )
+        except ToolError as error:
+            # 반영되지 않았다고 볼 수 있는 실패다. 쓰기는 Spring의 거절(예: 하루 1회 초과),
+            # 조회는 통신 오류·5xx도 여기로 온다. AI에게 알려 주고 다음 판단을 하게 한다
+            output = _error_output(error.code, error.message)
+            if error.code == "TOOL_BUDGET_EXCEEDED":
+                # Spring도 한도를 따로 센다(이중 방어). 이때는 계속할 이유가 없다
+                return finish(output, stop_reason="TOOL_BUDGET_EXCEEDED")
+            return finish(output)
+
+        # 성공. ensure_ascii=False는 한글을 \uXXXX로 바꾸지 말라는 뜻
+        return finish(json.dumps(result, ensure_ascii=False))
+
+    # 아래 두 함수는 "다음에 어느 노드로 갈지" 정하는 갈림길이다
+    def after_decide(state: TeamManagerState) -> str:
+        return END if state["stop_reason"] is not None else _EXECUTE
+
+    def after_execute(state: TeamManagerState) -> str:
+        return END if state["stop_reason"] is not None else _DECIDE
+
+    # 순서도 조립: 노드를 등록하고 화살표를 잇는다
+    builder = StateGraph(TeamManagerState)
+    builder.add_node(_DECIDE, decide_node)
+    builder.add_node(_EXECUTE, execute_node)
+    builder.add_edge(START, _DECIDE)  # 시작하면 무조건 판단부터
+    # 세 번째 인자는 갈 수 있는 목적지 목록
+    builder.add_conditional_edges(_DECIDE, after_decide, [_EXECUTE, END])
+    builder.add_conditional_edges(_EXECUTE, after_execute, [_DECIDE, END])
+    return builder.compile(checkpointer=checkpointer)
+
+
+def _error_output(code: str, message: str) -> str:
+    """도구 오류를 모델에게 돌려줄 요약 문자열로 만든다."""
+    return json.dumps({"error": {"code": code, "message": message}}, ensure_ascii=False)
+
+
+def _config(thread_id: str) -> dict[str, Any]:
+    """LangGraph에게 어느 thread의 체크포인트를 쓸지 알려 주는 설정 모양."""
+    return {"configurable": {"thread_id": thread_id}}
+
+
+async def start_run(
+    graph: Any, *, run_id: str, room_id: str, thread_id: str
+) -> dict[str, Any]:
+    """새 실행을 시작한다. 카운터와 input_items는 0에서 시작한다.
+
+    그 thread에서 이미 쓴 run_id는 거절한다. 끊긴 실행은 resume_run으로만 잇는다.
+
+    Returns:
+        실행이 끝난 뒤의 상태 (stop_reason으로 왜 끝났는지 확인)
+
+    Raises:
+        ValueError: run_id가 비었거나, thread가 그 방 것이 아니거나, 이미 쓴 run_id
+    """
+    if not run_id:
+        raise ValueError("run_id가 비었습니다")
+    # 다른 방의 thread에 이 방의 실행을 섞는 것을 막는다
+    if not room_id or not belongs_to_room(thread_id, room_id):
+        raise ValueError("thread_id가 그 방의 thread가 아닙니다")
+
+    config = _config(thread_id)
+    # 이 thread에 저장돼 있는 마지막 상태를 읽는다
+    snapshot = await graph.aget_state(config)
+    started = list(snapshot.values.get("started_run_ids", []))
+    if run_id in started:
+        raise ValueError("이 thread에서 이미 시작한 run_id입니다")
+
+    # started_run_ids를 뺀 모든 칸을 새 값으로 채우므로 이전 실행의 값이 남지 않는다
+    initial: TeamManagerState = {
+        "run_id": run_id,
+        "room_id": room_id,
+        # 지금은 빈 목록으로 시작한다. "왜 깨어났는지"(트리거 입력)를 넣는 것은 다음 작업이다
+        "input_items": [],
+        "tool_call_count": 0,
+        "write_call_count": 0,
+        "pending_call": None,
+        "stop_reason": None,
+        "started_run_ids": [*started, run_id],
+    }
+    # durability="sync": 다음 노드로 가기 전에 저장을 끝낸다. 조금 느리지만, 끊겨도
+    # 실행 중이던 노드만 다시 실행하면 된다
+    return await graph.ainvoke(initial, config, durability="sync")
+
+
+async def resume_run(graph: Any, *, run_id: str, thread_id: str) -> dict[str, Any]:
+    """체크포인트에서 그 실행을 잇는다. 끝난 실행이면 다시 실행하지 않고 값을 돌려준다.
+
+    Raises:
+        ValueError: 그 thread에 저장된 실행이 run_id와 다를 때
+    """
+    config = _config(thread_id)
+    snapshot = await graph.aget_state(config)
+    if not run_id or snapshot.values.get("run_id") != run_id:
+        raise ValueError("이 thread에 재개할 그 실행이 없습니다")
+    # 입력 대신 None을 주면 "새로 시작하지 말고 멈춘 곳부터"라는 뜻이다
+    return await graph.ainvoke(None, config, durability="sync")
