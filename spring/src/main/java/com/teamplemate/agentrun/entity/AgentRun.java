@@ -77,6 +77,11 @@ public class AgentRun extends BaseEntity {
         return run;
     }
 
+    /** 도구를 부를 수 있는 상태인지. 끝났거나 승인을 기다리며 멈춘(INTERRUPTED) 실행은 부를 수 없다(API 명세 6절). */
+    public boolean acceptsToolCalls() {
+        return status == RunStatus.QUEUED || status == RunStatus.RUNNING;
+    }
+
     /**
      * 실행을 시작한다(QUEUED → RUNNING).
      *
@@ -97,7 +102,7 @@ public class AgentRun extends BaseEntity {
      * @throws ApiException 이미 끝났거나 멈춘 실행이면 INVALID_STATE
      */
     public void markLimited(Instant at) {
-        if (status != RunStatus.QUEUED && status != RunStatus.RUNNING) {
+        if (!acceptsToolCalls()) {
             throw new ApiException(ErrorCode.INVALID_STATE);
         }
         this.status = RunStatus.LIMITED;

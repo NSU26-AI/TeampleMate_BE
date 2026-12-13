@@ -8,7 +8,7 @@
  *              필터는 컨트롤러 밖이라 BApiExceptionHandler가 처리해 주지 않는다.
  *
  * 토큰 값은 로그, 예외 메시지, 응답 어디에도 남기지 않는다.
- * 실행별 권한(run capability)은 agent_runs를 만드는 작업에서 더한다.
+ * 실행별 권한(run capability)은 도구 호출마다 agentrun의 ToolCallAspect가 확인한다.
  */
 package com.teamplemate.shared.security;
 

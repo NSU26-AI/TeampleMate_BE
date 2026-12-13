@@ -5,6 +5,8 @@
 package com.teamplemate.agentrun.entity;
 
 import com.teamplemate.shared.entity.BaseEntity;
+import com.teamplemate.shared.error.ApiException;
+import com.teamplemate.shared.error.ErrorCode;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
@@ -57,8 +59,15 @@ public class AgentStep extends BaseEntity {
         return step;
     }
 
-    /** 도구가 끝난 뒤 성공 또는 거절 코드를 적는다. */
+    /**
+     * 도구가 끝난 뒤 성공 또는 거절 코드를 적는다. 한 번 적은 감사 기록은 덮어쓰지 않는다.
+     *
+     * @throws ApiException 이미 끝난 기록이면 INVALID_STATE
+     */
     public void complete(String resultCode) {
+        if (!IN_PROGRESS.equals(this.resultCode)) {
+            throw new ApiException(ErrorCode.INVALID_STATE);
+        }
         this.resultCode = resultCode;
     }
 

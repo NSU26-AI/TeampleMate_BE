@@ -1,0 +1,98 @@
+/*
+ * 에이전트 실행(agent_runs)의 시작과 도구 호출 기록(agent_steps)을 맡는 서비스.
+ *
+ * 누가 부르나: 트리거를 만드는 쪽(start), ToolCallAspect(reserveStep, completeStep, isComplaintBatch).
+ * 무엇을 부르나: agentrun의 repository, 방 시계(RoomClockPort).
+ *
+ * 지키는 규칙: 실행 한 번에 도구 8회·쓰기 3회(PRD, CLAUDE.md 7절).
+ * serviceToken만으로는 다른 방에 접근할 수 없다(API 명세 6절).
+ */
+package com.teamplemate.agentrun.service;
+
+import com.teamplemate.agentrun.entity.AgentRun;
+import com.teamplemate.agentrun.entity.AgentStep;
+import com.teamplemate.agentrun.entity.RunVisibility;
+import com.teamplemate.agentrun.repository.AgentRunRepository;
+import com.teamplemate.agentrun.repository.AgentStepRepository;
+import com.teamplemate.shared.error.ApiException;
+import com.teamplemate.shared.error.ErrorCode;
+import com.teamplemate.shared.port.RoomClockPort;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class AgentRunService {
+
+    private static final int MAX_TOOL_CALLS = 8;
+    private static final int MAX_WRITE_CALLS = 3;
+
+    private final AgentRunRepository runs;
+    private final AgentStepRepository steps;
+    private final RoomClockPort clock;
+
+    public AgentRunService(AgentRunRepository runs, AgentStepRepository steps, RoomClockPort clock) {
+        this.runs = runs;
+        this.steps = steps;
+        this.clock = clock;
+    }
+
+    /**
+     * 트리거에 대한 실행을 만든다. 같은 방·트리거·키의 실행이 있으면 그 ID를 돌려준다.
+     * 동시에 처음 만드는 두 호출 중 하나는 DB의 UNIQUE(uq_agent_runs_trigger)에 걸려 예외가 난다(중복 실행은 없다).
+     * 여기서 만드는 실행은 항상 TEAM이다. 제보자 소유의 PRIVATE 실행이 필요한 고충 처리(COMPLAINT_BATCH)는
+     * 아직 이 메서드로 만들지 않는다.
+     */
+    @Transactional
+    public long start(long roomId, TriggerType trigger, String triggerKey) {
+        return runs.findByRoomIdAndTriggerKindAndTriggerKey(roomId, trigger, triggerKey)
+                .orElseGet(() -> runs.save(AgentRun.queue(roomId, trigger, triggerKey, RunVisibility.TEAM, null)))
+                .getId();
+    }
+
+    /** 고충 처리 실행인지. 이 실행에서는 AI가 쓴 문장을 판단 기록에 남기지 않는다. 없는 실행이면 false. */
+    @Transactional(readOnly = true)
+    public boolean isComplaintBatch(long runId) {
+        return runs.findById(runId)
+                .map(run -> run.getTriggerKind() == TriggerType.COMPLAINT_BATCH)
+                .orElse(false);
+    }
+
+    /**
+     * 도구를 실행하기 전에 호출 자리를 예약한다.
+     *
+     * REQUIRES_NEW: 도구의 트랜잭션과 별개로 커밋한다. 도구가 실패해 롤백돼도 호출 기록은 남는다.
+     * noRollbackFor: 한도 초과는 실행을 LIMITED로 바꾼 뒤 예외를 던진다. 그 표시가 롤백되면 안 된다.
+     * (이 메서드의 다른 ApiException은 아무것도 바꾸기 전에 던진다.)
+     *
+     * @return 실행 안의 호출 순번(1부터)
+     * @throws ApiException 그 방의 살아 있는 실행이 아니면 INVALID_RUN_CAPABILITY,
+     *                      한도를 넘으면 TOOL_BUDGET_EXCEEDED(이 호출은 기록하지 않는다)
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW, noRollbackFor = ApiException.class)
+    public int reserveStep(long roomId, long runId, String tool, String reason, boolean write) {
+        // 실행 행을 잠가, 동시에 온 호출이 같은 개수를 읽고 함께 통과하는 일을 막는다
+        AgentRun run = runs.findForUpdate(runId, roomId)
+                .filter(AgentRun::acceptsToolCalls)
+                .orElseThrow(() -> new ApiException(ErrorCode.INVALID_RUN_CAPABILITY));
+
+        // 거절된 호출도 기록에 남아 있으므로 8회와 쓰기 3회에 함께 센다
+        int used = steps.countByRunId(runId);
+        if (used >= MAX_TOOL_CALLS || (write && steps.countByRunIdAndWriteTrue(runId) >= MAX_WRITE_CALLS)) {
+            run.markLimited(clock.roomNow(roomId));
+            throw new ApiException(ErrorCode.TOOL_BUDGET_EXCEEDED);
+        }
+
+        int sequence = used + 1;
+        steps.save(AgentStep.reserve(runId, sequence, tool, reason, write));
+        return sequence;
+    }
+
+    /** 예약한 호출에 결과 코드를 적는다. 도구 트랜잭션과 별개로 커밋한다. */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void completeStep(long runId, int sequence, String resultCode) {
+        steps.findByRunIdAndSequence(runId, sequence)
+                .orElseThrow(() -> new IllegalStateException("예약한 도구 호출 기록이 없습니다."))
+                .complete(resultCode);
+    }
+}

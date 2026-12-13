@@ -5,14 +5,17 @@
 package com.teamplemate.task.dto;
 
 import com.fasterxml.jackson.annotation.JsonAnySetter;
+import com.teamplemate.shared.agent.ToolRequest;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
 
-/** runId는 아직 검증에 쓰지 않는다(agent_runs가 없다). 형식만 확인한다. */
+/** runId가 그 방의 살아 있는 실행인지는 ToolCallAspect가 확인한다. reasonSummary는 선택 항목이다. */
 public record TaskToolRequest(
         @NotNull @Pattern(regexp = ID) String runId,
         @NotNull @Pattern(regexp = ID) String roomId,
-        @NotNull @Pattern(regexp = ID) String taskId) {
+        @NotNull @Pattern(regexp = ID) String taskId,
+        @Size(max = 500) String reasonSummary) implements ToolRequest {
 
     // 문자열 BIGINT ID. 18자리까지면 long 범위를 넘지 않는다
     private static final String ID = "[1-9][0-9]{0,17}";
