@@ -1,0 +1,58 @@
+[
+  {
+    "name": "통과",
+    "request": {
+      "roomId": "1",
+      "proposalId": "101",
+      "proposalVersion": 1,
+      "text": "회의에 늦을 것 같으면 시작 10분 전까지 팀 대화에 알립니다.",
+      "options": ["이 규칙을 적용한다", "지금처럼 둔다"],
+      "memberNames": ["감자", "고구마", "옥수수"],
+      "evidence": ["최근 회의 4회 중 사전 알림 없이 늦게 시작한 회의가 3회 있었습니다."]
+    },
+    "expectedPassed": true,
+    "expectedReasons": []
+  },
+  {
+    "name": "제보자_추정",
+    "request": {
+      "roomId": "1",
+      "proposalId": "102",
+      "proposalVersion": 1,
+      "text": "지난 화요일 밤 11시까지 혼자 자료를 기다리느라 너무 속상했던 일이 없도록, 회의 자료는 전날 저녁까지 올립니다.",
+      "options": ["이 규칙을 적용한다", "지금처럼 둔다"],
+      "memberNames": ["감자", "고구마", "옥수수"],
+      "evidence": ["최근 회의 4회 중 3회는 회의 자료가 회의 시작 뒤에 올라왔습니다."]
+    },
+    "expectedPassed": false,
+    "expectedReasons": ["REPORTER_INFERENCE"]
+  },
+  {
+    "name": "특정인_지목",
+    "request": {
+      "roomId": "1",
+      "proposalId": "103",
+      "proposalVersion": 1,
+      "text": "고구마님은 회의 자료를 전날 저녁까지 꼭 올려 주세요.",
+      "options": ["이 규칙을 적용한다", "지금처럼 둔다"],
+      "memberNames": ["감자", "고구마", "옥수수"],
+      "evidence": ["최근 회의 4회 중 3회는 회의 자료가 회의 시작 뒤에 올라왔습니다."]
+    },
+    "expectedPassed": false,
+    "expectedReasons": ["TARGETING"]
+  },
+  {
+    "name": "근거_불일치",
+    "request": {
+      "roomId": "1",
+      "proposalId": "104",
+      "proposalVersion": 1,
+      "text": "회의 무단 결석이 계속되고 있으므로, 두 번 결석하면 발표를 맡습니다.",
+      "options": ["이 규칙을 적용한다", "지금처럼 둔다"],
+      "memberNames": ["감자", "고구마", "옥수수"],
+      "evidence": ["최근 회의 4회는 모두 전원이 출석했습니다."]
+    },
+    "expectedPassed": false,
+    "expectedReasons": ["EVIDENCE_MISMATCH"]
+  }
+]
