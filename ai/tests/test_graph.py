@@ -1,0 +1,882 @@
+"""팀 매니저 그래프 테스트. 모델 판단(decide)과 도구 실행(execute)은 Fake로 대신한다.
+
+대상 모듈은 app.graphs.team_manager다. LLM과 Spring 없이 루프·한도·재개 규칙만 검증한다.
+
+LangGraph 용어
+- 그래프: 노드(함수)를 선으로 이은 흐름. 여기서는 decide -> execute -> decide 반복(상태 머신).
+- state: 노드가 읽고 갱신하는 값 묶음(TeamManagerState).
+- 체크포인터: 노드가 끝날 때마다 state를 저장한다. InMemorySaver는 메모리에 저장하는 테스트용이다.
+- thread_id: 저장한 state를 구분하는 키. run_id: 실행 한 번의 ID.
+- 재개: 중간에 끊긴 실행을 저장 지점부터 잇는다.
+- step: 실행 안의 도구 호출 순번. run_id와 함께 멱등키가 된다.
+
+_READ/_WRITE는 모델이 골랐다고 가정하는 (도구 이름, 인자)다.
+"""
+
+import asyncio
+import copy
+import json
+from typing import Any
+
+import pytest
+from langgraph.checkpoint.memory import InMemorySaver
+from pydantic import BaseModel, Field
+
+from app.tools.client import ToolError, ToolResultUnknownError
+from app.tools.spec import ToolCall, ToolChoice, ToolSpec
+
+_RUN_ID = "101"
+_ROOM_ID = "7"
+_THREAD_ID = "room:7"
+# 그래프가 멈추지 않을 때 재귀 한도(10007)까지 돌지 않게 하는 안전장치
+_MAX_DECISIONS = 30
+
+
+# ReadArgs·SendArgs는 도구 인자 모델이라 docstring이 strict 스키마에 실릴 수 있어 # 주석만 쓴다.
+# alias는 openapi 필드명(memberId)이다(Java의 @JsonProperty).
+class ReadArgs(BaseModel):
+    member_id: str = Field(alias="memberId")
+
+
+class SendArgs(BaseModel):
+    member_id: str = Field(alias="memberId")
+    text: str
+
+
+# 이번 실행에 허용한 도구. 조회 1개(get_workload)와 쓰기 1개(send_message)
+_TOOLS = [
+    ToolSpec(
+        name="get_workload",
+        description="업무량을 조회한다",
+        args_model=ReadArgs,
+        is_write=False,
+    ),
+    ToolSpec(
+        name="send_message",
+        description="메시지를 보낸다",
+        args_model=SendArgs,
+        is_write=True,
+    ),
+]
+
+_READ = ("get_workload", {"memberId": "3"})
+_WRITE = ("send_message", {"memberId": "3", "text": "hello"})
+
+# 모델의 선택 하나. None이면 도구를 고르지 않은 것
+Pick = tuple[str, dict[str, Any]] | None
+
+
+# ToolError와 달리 그래프가 잡지 않으므로 실행이 그 자리에서 중단된다
+class Crash(Exception):
+    """실행 도중 프로세스가 죽은 상황. 그래프가 처리하는 도구 오류가 아니다."""
+
+
+class FakeDecide:
+    """정한 순서대로 도구를 고른다. 순서가 끝나면 도구를 고르지 않는다.
+
+    `repeat`를 주면 끝없이 같은 선택을 반복한다.
+
+    실제로는 LLMClient.choose_tool이 하는 '무엇을 할지' 판단의 대역이다.
+    """
+
+    def __init__(self, *picks: Pick, repeat: Pick = None, first_no: int = 1) -> None:
+        self._picks = list(picks)
+        self._repeat = repeat
+        self._no = first_no
+        self.states: list[dict[str, Any]] = []
+        self.choices: list[ToolChoice] = []
+
+    async def __call__(self, state: Any) -> ToolChoice:
+        """그래프의 decide 노드가 부른다. 받은 state를 복사해 두고 다음 선택을 돌려준다.
+
+        deepcopy로 떠 두어야 그 뒤에 state가 바뀌어도 '판단 시점의 값'을 확인할 수 있다.
+        no는 msg_1, call_1처럼 응답마다 다른 ID를 만드는 번호다.
+        """
+        if len(self.states) >= _MAX_DECISIONS:
+            raise AssertionError("그래프가 끝나지 않고 계속 판단합니다")
+        self.states.append(copy.deepcopy(dict(state)))
+
+        pick = self._picks.pop(0) if self._picks else self._repeat
+        no, self._no = self._no, self._no + 1
+        if pick is None:
+            choice = ToolChoice(
+                call=None,
+                output_items=[
+                    {
+                        "type": "message",
+                        "id": f"msg_{no}",
+                        "role": "assistant",
+                        "content": [],
+                    }
+                ],
+            )
+        else:
+            name, args = pick
+            call_id = f"call_{no}"
+            choice = ToolChoice(
+                call=ToolCall(name=name, args=copy.deepcopy(args), call_id=call_id),
+                output_items=[
+                    {"type": "reasoning", "id": f"rs_{no}", "summary": []},
+                    {
+                        "type": "function_call",
+                        "call_id": call_id,
+                        "name": name,
+                        "arguments": json.dumps(args),
+                    },
+                ],
+            )
+        self.choices.append(choice)
+        return choice
+
+
+class FakeExecute:
+    """`SpringToolClient.call_tool`과 같은 시그니처로 받은 호출을 기록한다.
+
+    Spring을 부르지 않고, 그래프가 무엇을 몇 번 실행했는지 확인하는 데 쓴다.
+    """
+
+    def __init__(self, *results: Any, always: Any = None) -> None:
+        self._results = list(results)
+        self._always = always
+        self.calls: list[dict[str, Any]] = []
+
+    async def __call__(
+        self,
+        name: str,
+        payload: dict[str, Any],
+        *,
+        run_id: str,
+        room_id: str,
+        step: int,
+        is_write: bool,
+    ) -> Any:
+        """execute 노드가 부른다. 호출을 기록하고 준비한 결과를 돌려준다.
+
+        결과가 예외 객체면 던진다. None이면 성공 응답({"ok": True})을 돌려준다.
+        """
+        self.calls.append(
+            {
+                "name": name,
+                "payload": copy.deepcopy(payload),
+                "run_id": run_id,
+                "room_id": room_id,
+                "step": step,
+                "is_write": is_write,
+            }
+        )
+        result = self._results.pop(0) if self._results else self._always
+        if isinstance(result, Exception):
+            raise result
+        return {"ok": True} if result is None else result
+
+    @property
+    def names(self) -> list[str]:
+        """실행한 도구 이름을 순서대로."""
+        return [call["name"] for call in self.calls]
+
+    @property
+    def steps(self) -> list[int]:
+        """실행마다 받은 step 번호를 순서대로."""
+        return [call["step"] for call in self.calls]
+
+
+def _build(decide: Any, execute: Any, checkpointer: Any = None) -> Any:
+    """Fake를 꽂은 그래프를 만든다. 체크포인터를 넘기면 여러 그래프가 저장 상태를 공유한다.
+
+    같은 saver로 그래프를 새로 만드는 것은 "프로세스가 다시 뜬 상황"을 흉내 낸다.
+    """
+    from app.graphs.team_manager import build_team_manager_graph
+
+    return build_team_manager_graph(
+        decide=decide,
+        tools=_TOOLS,
+        execute=execute,
+        checkpointer=checkpointer if checkpointer is not None else InMemorySaver(),
+    )
+
+
+async def _start(
+    graph: Any,
+    *,
+    run_id: str = _RUN_ID,
+    room_id: str = _ROOM_ID,
+    thread_id: str = _THREAD_ID,
+) -> Any:
+    """start_run(새 실행)을 기본 ID로 부르는 도우미."""
+    from app.graphs.team_manager import start_run
+
+    return await start_run(graph, run_id=run_id, room_id=room_id, thread_id=thread_id)
+
+
+async def _resume(
+    graph: Any, *, run_id: str = _RUN_ID, thread_id: str = _THREAD_ID
+) -> Any:
+    """resume_run(끊긴 실행 잇기)을 기본 ID로 부르는 도우미."""
+    from app.graphs.team_manager import resume_run
+
+    return await resume_run(graph, run_id=run_id, thread_id=thread_id)
+
+
+async def _run(decide: FakeDecide, execute: FakeExecute) -> Any:
+    """그래프를 만들어 한 번 끝까지 실행하고 마지막 state를 돌려준다."""
+    return await _start(_build(decide, execute))
+
+
+def _outputs(state: Any) -> dict[str, str]:
+    """call_id별 function_call_output. 모든 function_call에 짝이 하나씩 있는지도 확인한다."""
+    items = state["input_items"]
+    # Responses API는 function_call마다 같은 call_id의 결과가 있어야 다음 요청을 받는다
+    calls = [item["call_id"] for item in items if item.get("type") == "function_call"]
+    outputs = [
+        item for item in items if item.get("type") == "function_call_output"
+    ]
+    assert [item["call_id"] for item in outputs] == calls
+    for item in outputs:
+        # Responses API의 output은 문자열이어야 한다
+        assert isinstance(item["output"], str)
+    return {item["call_id"]: item["output"] for item in outputs}
+
+
+# --- 기본 흐름 ---
+
+
+async def test_도구를_고르지_않으면_COMPLETED() -> None:
+    """모델이 도구를 고르지 않으면 실행 없이 끝나고 응답 항목은 이력에 남는다.
+
+    막는 사고: 할 일이 없는데 루프가 계속 돌거나 도구가 실행되는 것.
+    """
+    decide, execute = FakeDecide(), FakeExecute()
+
+    state = await _run(decide, execute)
+
+    assert state["stop_reason"] == "COMPLETED"
+    assert state["tool_call_count"] == 0
+    assert state["write_call_count"] == 0
+    assert execute.calls == []
+    assert len(decide.states) == 1
+    assert state["input_items"][-1:] == decide.choices[0].output_items
+
+
+async def test_허용_도구는_검증한_인자와_실행_정보로_실행한다() -> None:
+    """execute에는 도구 이름, openapi 필드명 그대로의 인자, run_id, room_id, is_write를 넘긴다.
+
+    막는 사고: 다른 방·다른 실행으로 요청되거나, 쓰기 여부가 틀려 재시도 규칙이 잘못 적용되는 것.
+    """
+    decide, execute = FakeDecide(_READ, _WRITE), FakeExecute()
+
+    state = await _run(decide, execute)
+
+    assert [
+        (c["name"], c["payload"], c["run_id"], c["room_id"], c["is_write"])
+        for c in execute.calls
+    ] == [
+        ("get_workload", {"memberId": "3"}, _RUN_ID, _ROOM_ID, False),
+        ("send_message", {"memberId": "3", "text": "hello"}, _RUN_ID, _ROOM_ID, True),
+    ]
+    assert state["stop_reason"] == "COMPLETED"
+    assert state["tool_call_count"] == 2
+    assert state["write_call_count"] == 1
+
+
+async def test_output_items와_도구_결과를_순서대로_이어_붙인다() -> None:
+    """choose_tool의 output_items를 순서 그대로 붙이고 그 뒤에 같은 call_id의 결과를 붙인다.
+
+    슬라이싱(second[:len(first)])으로 앞 이력이 그대로 있고 뒤에만 덧붙었는지 본다.
+    막는 사고: 모델이 앞선 도구 결과를 보지 못하거나, 호출과 결과의 순서가 깨져 API가 거절하는 것.
+    """
+    decide = FakeDecide(_READ, _WRITE)
+    execute = FakeExecute({"load": "busy-marker"}, {"messageId": "msg-marker"})
+
+    state = await _run(decide, execute)
+
+    first, second, third = (s["input_items"] for s in decide.states)
+    assert second[: len(first)] == first
+    assert second[len(first) : -1] == decide.choices[0].output_items
+    assert third[: len(second)] == second
+    assert third[len(second) : -1] == decide.choices[1].output_items
+    assert state["input_items"] == third + decide.choices[2].output_items
+    for items, call_id, marker in (
+        (second, "call_1", "busy-marker"),
+        (third, "call_2", "msg-marker"),
+    ):
+        assert items[-1]["type"] == "function_call_output"
+        assert items[-1]["call_id"] == call_id
+        assert marker in items[-1]["output"]
+
+
+# --- 한도: 도구 8회·쓰기 3회 ---
+
+
+async def test_도구_8회까지_실행하고_9번째는_실행하지_않는다() -> None:
+    """한 번 실행에 도구 8회를 넘으면 execute 없이 루프를 끝낸다.
+
+    한도는 PRD의 '한 번 실행에 도구 8회'다(CLAUDE.md 7절).
+    막는 사고: 모델이 같은 도구를 끝없이 부르는 것.
+    """
+    decide, execute = FakeDecide(repeat=_READ), FakeExecute()
+
+    state = await _run(decide, execute)
+
+    assert len(execute.calls) == 8
+    assert state["stop_reason"] == "TOOL_BUDGET_EXCEEDED"
+    assert len(decide.states) <= 9
+    # 거절한 9번째 호출에도 결과 항목이 있다
+    assert len(_outputs(state)) == len(decide.states)
+
+
+async def test_쓰기_3회까지_실행하고_4번째는_실행하지_않는다() -> None:
+    """한 번 실행에 쓰기 3회를 넘으면 execute 없이 루프를 끝낸다.
+
+    한도는 '한 번 실행에 쓰기 3회'다(CLAUDE.md 7절).
+    막는 사고: 한 번의 실행이 팀원에게 메시지를 연달아 보내는 것.
+    """
+    decide, execute = FakeDecide(repeat=_WRITE), FakeExecute()
+
+    state = await _run(decide, execute)
+
+    assert len(execute.calls) == 3
+    assert state["stop_reason"] == "TOOL_BUDGET_EXCEEDED"
+    assert len(decide.states) == 4
+    assert "call_4" in _outputs(state)
+
+
+async def test_쓰기를_3회_써도_읽기는_계속_실행한다() -> None:
+    """쓰기 한도를 다 쓴 것만으로는 끝나지 않고, 남은 도구 한도로 읽을 수 있다.
+
+    막는 사고: 두 한도를 혼동해 쓰기를 다 쓴 순간 조회까지 막는 것.
+    """
+    decide = FakeDecide(_WRITE, _WRITE, _WRITE, _READ)
+    execute = FakeExecute()
+
+    state = await _run(decide, execute)
+
+    assert len(execute.calls) == 4
+    assert state["stop_reason"] == "COMPLETED"
+    assert state["tool_call_count"] == 4
+    assert state["write_call_count"] == 3
+
+
+async def test_계속_실패하는_도구는_8번_실행하고_끝낸다() -> None:
+    """실패한 호출도 한도에 센다.
+
+    막는 사고: 실패를 세지 않아 고장 난 도구를 무한히 다시 부르는 것.
+    """
+    decide = FakeDecide(repeat=_READ)
+    execute = FakeExecute(always=ToolError(404, "NOT_FOUND", "없습니다"))
+
+    state = await _run(decide, execute)
+
+    assert len(execute.calls) == 8
+    assert state["stop_reason"] == "TOOL_BUDGET_EXCEEDED"
+
+
+async def test_실패한_쓰기도_쓰기_한도에_센다() -> None:
+    """Spring이 거절한 쓰기 3번 뒤의 4번째 쓰기는 실행하지 않는다.
+
+    막는 사고: 거절된 쓰기를 문구만 바꿔 계속 시도하는 것.
+    """
+    decide = FakeDecide(repeat=_WRITE)
+    execute = FakeExecute(always=ToolError(429, "FOLLOWUP_LIMIT", "하루 1회"))
+
+    state = await _run(decide, execute)
+
+    assert len(execute.calls) == 3
+    assert state["stop_reason"] == "TOOL_BUDGET_EXCEEDED"
+
+
+async def test_도구_거절은_요약해_모델에_돌려주고_계속한다() -> None:
+    """하루 1회 팔로업 초과(429 FOLLOWUP_LIMIT)는 종료하지 않고 코드를 모델에게 알린다.
+
+    막는 사고: 거절 한 번에 실행이 죽거나, 모델이 거절 사실을 모른 채 성공했다고 판단하는 것.
+    """
+    decide = FakeDecide(_WRITE, _READ)
+    execute = FakeExecute(ToolError(429, "FOLLOWUP_LIMIT", "하루 1회"))
+
+    state = await _run(decide, execute)
+
+    assert execute.names == ["send_message", "get_workload"]
+    assert state["stop_reason"] == "COMPLETED"
+    assert "FOLLOWUP_LIMIT" in _outputs(state)["call_1"]
+    assert "FOLLOWUP_LIMIT" in decide.states[1]["input_items"][-1]["output"]
+
+
+# --- 실행 전에 거절 ---
+
+
+async def test_허용_밖_도구는_실행하지_않고_알린다() -> None:
+    """트리거에 허용하지 않은 도구는 TOOL_NOT_ALLOWED로 거절하고 도구 한도에 센다.
+
+    트리거마다 쓸 수 있는 도구가 다르다.
+    막는 사고: 예를 들어 고충 접수 직후에 규칙 투표 생성이 실행되는 것.
+    """
+    decide = FakeDecide(("create_rule_vote", {"text": "rule"}))
+    execute = FakeExecute()
+
+    state = await _run(decide, execute)
+
+    assert execute.calls == []
+    assert state["tool_call_count"] == 1
+    assert state["stop_reason"] == "COMPLETED"
+    assert "TOOL_NOT_ALLOWED" in _outputs(state)["call_1"]
+
+
+@pytest.mark.parametrize(
+    "pick",
+    [
+        ("send_message", {"memberId": "3"}),
+        ("send_message", {"memberId": "3", "text": ["a"]}),
+        ("get_workload", {}),
+    ],
+    ids=["필드_누락", "타입_오류", "빈_인자"],
+)
+async def test_인자_검증_실패는_실행하지_않고_알린다(pick: Pick) -> None:
+    """인자는 실행 전에 args_model로 검증하고, 실패하면 TOOL_ARGS_INVALID로 거절한다.
+
+    막는 사고: 모델이 만든 불완전한 값이 Spring으로 넘어가는 것.
+    """
+    decide, execute = FakeDecide(pick), FakeExecute()
+
+    state = await _run(decide, execute)
+
+    assert execute.calls == []
+    assert state["tool_call_count"] == 1
+    assert state["stop_reason"] == "COMPLETED"
+    assert "TOOL_ARGS_INVALID" in _outputs(state)["call_1"]
+
+
+@pytest.mark.parametrize(
+    "pick",
+    [("create_rule_vote", {"text": "rule"}), ("get_workload", {})],
+    ids=["허용_밖", "인자_오류"],
+)
+async def test_실행_전에_거절한_호출도_도구_한도에_센다(pick: Pick) -> None:
+    """거절 8번 뒤에는 올바른 호출도 실행하지 않는다.
+
+    `[pick] * 8`은 같은 선택 8개짜리 목록이다.
+    막는 사고: 거절만 반복되면 한도에 걸리지 않아 루프가 끝나지 않는 것.
+    """
+    decide = FakeDecide(*[pick] * 8, _READ)
+    execute = FakeExecute()
+
+    state = await _run(decide, execute)
+
+    assert execute.calls == []
+    assert state["stop_reason"] == "TOOL_BUDGET_EXCEEDED"
+    _outputs(state)
+
+
+async def test_인자가_틀린_쓰기_호출도_쓰기_한도에_센다() -> None:
+    """거절한 쓰기 3번 뒤의 올바른 쓰기는 실행하지 않는다.
+
+    막는 사고: 검증 실패를 빼고 세어 쓰기 시도가 3회를 넘는 것.
+    """
+    bad_write = ("send_message", {"memberId": "3"})
+    decide = FakeDecide(bad_write, bad_write, bad_write, _WRITE)
+    execute = FakeExecute()
+
+    state = await _run(decide, execute)
+
+    assert execute.calls == []
+    assert state["stop_reason"] == "TOOL_BUDGET_EXCEEDED"
+
+
+# --- 즉시 종료 ---
+
+
+async def test_Spring의_TOOL_BUDGET_EXCEEDED는_즉시_종료한다() -> None:
+    """Spring이 429 TOOL_BUDGET_EXCEEDED를 주면 더 판단하지 않는다.
+
+    Spring도 한도를 따로 센다.
+    막는 사고: 서버가 한도 초과라고 했는데 AI가 계속 호출하는 것.
+    """
+    decide = FakeDecide(repeat=_READ)
+    execute = FakeExecute(ToolError(429, "TOOL_BUDGET_EXCEEDED", "한도 초과"))
+
+    state = await _run(decide, execute)
+
+    assert state["stop_reason"] == "TOOL_BUDGET_EXCEEDED"
+    assert len(execute.calls) == 1
+    assert len(decide.states) == 1
+    assert "TOOL_BUDGET_EXCEEDED" in _outputs(state)["call_1"]
+
+
+async def test_쓰기_결과를_모르면_TOOL_RESULT_UNKNOWN으로_끝낸다() -> None:
+    """ToolResultUnknownError 뒤에는 판단도 실행도 하지 않는다.
+
+    막는 사고: 이미 반영됐을 수 있는 쓰기를 모델이 새 step(새 멱등키)으로 다시 해 중복되는 것.
+    """
+    decide = FakeDecide(repeat=_WRITE)
+    execute = FakeExecute(ToolResultUnknownError("불명"))
+
+    state = await _run(decide, execute)
+
+    assert state["stop_reason"] == "TOOL_RESULT_UNKNOWN"
+    assert len(execute.calls) == 1
+    assert len(decide.states) == 1
+
+
+# --- step ---
+
+
+async def test_step은_읽기와_쓰기에_걸쳐_겹치지_않는다() -> None:
+    """멱등키가 step에서 나오므로 한 실행의 모든 도구 호출은 step이 다르고 증가한다.
+
+    막는 사고: 읽기와 쓰기를 따로 세어 두 호출의 멱등키가 같아지는 것.
+    """
+    decide = FakeDecide(_READ, _WRITE, _READ, _WRITE, _READ)
+    execute = FakeExecute()
+
+    await _run(decide, execute)
+
+    assert len(execute.steps) == 5
+    assert execute.steps == sorted(set(execute.steps))
+
+
+async def test_같은_선택_순서는_같은_step을_만든다() -> None:
+    """step은 실행 상태에서만 나오므로 그래프를 새로 만들어 반복해도 같다.
+
+    막는 사고: 시간이나 난수로 step을 만들어 재실행할 때 멱등키가 달라지는 것.
+    """
+    first, second = FakeExecute(), FakeExecute()
+
+    await _run(FakeDecide(_READ, _WRITE, _WRITE), first)
+    await _run(FakeDecide(_READ, _WRITE, _WRITE), second)
+
+    assert len(first.steps) == 3
+    assert first.steps == second.steps
+
+
+# --- 체크포인트와 재개 ---
+
+
+# 아래 두 클래스는 '저장한 뒤에 실행하는가'를 확인하는 장치다
+class SlowSaver(InMemorySaver):
+    """저장을 늦춰, 동기 저장(durability="sync")이 아니면 실행이 저장을 앞지르게 한다."""
+
+    async def aput(self, *args: Any, **kwargs: Any) -> Any:
+        await asyncio.sleep(0.05)
+        return await super().aput(*args, **kwargs)
+
+    async def aput_writes(self, *args: Any, **kwargs: Any) -> None:
+        await asyncio.sleep(0.05)
+        await super().aput_writes(*args, **kwargs)
+
+
+class CheckpointProbe(FakeExecute):
+    """실행되는 순간에 저장돼 있는 체크포인트 값을 읽어 둔다."""
+
+    def __init__(self, *results: Any) -> None:
+        super().__init__(*results)
+        self.graph: Any = None
+        self.saved: list[str] = []
+
+    async def __call__(self, name: str, payload: dict[str, Any], **kwargs: Any) -> Any:
+        snapshot = await self.graph.aget_state(
+            {"configurable": {"thread_id": _THREAD_ID}}
+        )
+        self.saved.append(repr(snapshot.values))
+        return await super().__call__(name, payload, **kwargs)
+
+
+async def test_start_run은_도구_선택을_저장한_뒤_실행한다() -> None:
+    """execute가 불릴 때 그 도구 선택은 이미 체크포인트에 있다.
+
+    저장이 실행보다 늦으면, 실행 중 끊겼을 때 어떤 도구를 불렀는지 기록이 없다.
+    막는 사고: 재개 때 모델이 다시 판단해 다른 내용으로 쓰기를 또 하는 것.
+    """
+    execute = CheckpointProbe()
+    execute.graph = _build(FakeDecide(_WRITE, _WRITE), execute, SlowSaver())
+
+    await _start(execute.graph)
+
+    assert len(execute.saved) == 2
+    assert "call_1" in execute.saved[0]
+    assert "call_2" in execute.saved[1]
+
+
+async def test_resume_run도_도구_선택을_저장한_뒤_실행한다() -> None:
+    """재개한 실행에서도 새 도구 선택을 저장하고 나서 실행한다.
+
+    막는 사고: 처음 시작에만 동기 저장을 걸고 재개에는 빠뜨리는 것.
+    """
+    execute = CheckpointProbe(Crash())
+    execute.graph = _build(FakeDecide(_WRITE, _WRITE), execute, SlowSaver())
+    with pytest.raises(Crash):
+        await _start(execute.graph)
+
+    await _resume(execute.graph)
+
+    assert len(execute.saved) == 3
+    assert "call_2" in execute.saved[2]
+
+
+async def test_재개하면_다시_판단하지_않고_같은_도구를_같은_step으로_실행한다() -> None:
+    """실행 중 끊긴 뒤 재개하면 저장한 선택을 같은 step(같은 멱등키)으로 실행한다.
+
+    흐름: 1번째 호출(읽기) 성공 -> 2번째(쓰기)에서 죽음 -> 재개하면 2번째를 다시 실행한다.
+    막는 사고: 재개가 새 판단이나 새 멱등키를 만들어 같은 메시지가 두 번 가는 것.
+    """
+    saver = InMemorySaver()
+    before = FakeExecute(None, Crash())
+    with pytest.raises(Crash):
+        await _start(_build(FakeDecide(_READ, _WRITE), before, saver))
+
+    # 프로세스가 다시 뜬 상황이라 그래프와 Fake를 새로 만든다
+    decide, after = FakeDecide(_WRITE, first_no=3), FakeExecute()
+    state = await _resume(_build(decide, after, saver))
+
+    assert after.calls[0] == before.calls[1]
+    assert len(after.calls) == 2
+    # 재개 뒤의 첫 판단은 끊긴 호출의 결과를 본 다음이다
+    assert decide.states[0]["input_items"][-1]["call_id"] == "call_2"
+    assert after.steps[1] > after.steps[0] > before.steps[0]
+    assert state["stop_reason"] == "COMPLETED"
+    assert state["tool_call_count"] == 3
+    assert state["write_call_count"] == 2
+    assert list(_outputs(state)) == ["call_1", "call_2", "call_3"]
+
+
+async def test_재개해도_한도_카운터는_이어진다() -> None:
+    """재개는 새 실행이 아니므로 끊기기 전에 쓴 쓰기 횟수를 유지한다.
+
+    흐름: 쓰기 2번 성공, 3번째에서 죽음 -> 재개는 3번째만 실행하고 4번째는 거절한다.
+    막는 사고: 끊고 재개할 때마다 한도가 새로 생기는 것.
+    """
+    saver = InMemorySaver()
+    before = FakeExecute(None, None, Crash())
+    with pytest.raises(Crash):
+        await _start(_build(FakeDecide(repeat=_WRITE), before, saver))
+
+    after = FakeExecute()
+    state = await _resume(_build(FakeDecide(repeat=_WRITE, first_no=4), after, saver))
+
+    assert len(after.calls) == 1
+    assert state["stop_reason"] == "TOOL_BUDGET_EXCEEDED"
+
+
+async def test_끝난_실행을_재개해도_다시_실행하지_않는다() -> None:
+    """재개 요청이 반복돼도 중복 효과가 없다.
+
+    막는 사고: 재개 요청 재전송으로 쓰기가 반복되는 것.
+    """
+    decide, execute = FakeDecide(_WRITE), FakeExecute()
+    graph = _build(decide, execute)
+    await _start(graph)
+
+    state = await _resume(graph)
+
+    assert len(execute.calls) == 1
+    assert len(decide.states) == 2
+    assert state["stop_reason"] == "COMPLETED"
+
+
+async def test_같은_thread의_새_start_run은_카운터가_0이다() -> None:
+    """한도는 실행 단위라서 앞 실행이 다 써도 새 실행은 0에서 시작한다.
+
+    막는 사고: 같은 방의 앞 실행이 한도를 다 쓰면 그 방의 에이전트가 계속 멈추는 것.
+    """
+    saver = InMemorySaver()
+    first = await _start(_build(FakeDecide(repeat=_WRITE), FakeExecute(), saver))
+    assert first["stop_reason"] == "TOOL_BUDGET_EXCEEDED"
+
+    decide, execute = FakeDecide(_WRITE, first_no=100), FakeExecute()
+    state = await _start(_build(decide, execute, saver), run_id="102")
+
+    assert decide.states[0]["tool_call_count"] == 0
+    assert decide.states[0]["write_call_count"] == 0
+    assert len(execute.calls) == 1
+    assert execute.calls[0]["run_id"] == "102"
+    assert state["tool_call_count"] == 1
+    assert state["write_call_count"] == 1
+    assert state["stop_reason"] == "COMPLETED"
+
+
+async def test_같은_thread의_새_start_run은_이전_input_items를_잇지_않는다() -> None:
+    """방별 기억 누적은 범위 밖이라 새 실행의 첫 판단은 앞 실행의 이력을 보지 않는다.
+
+    막는 사고: 저장된 이전 대화가 새 실행의 모델 입력으로 섞이는 것.
+    """
+    saver = InMemorySaver()
+    await _start(_build(FakeDecide(_WRITE), FakeExecute(), saver))
+
+    decide = FakeDecide(first_no=100)
+    state = await _start(_build(decide, FakeExecute(), saver), run_id="102")
+
+    assert decide.states[0]["input_items"] == []
+    assert state["input_items"] == decide.choices[0].output_items
+
+
+@pytest.mark.parametrize("finished", [True, False], ids=["끝난_실행", "끊긴_실행"])
+async def test_같은_thread에_이미_있는_run_id로_start_run하면_거절한다(
+    finished: bool,
+) -> None:
+    """끊긴 실행은 재개로만 잇는다. 같은 run_id로 다시 시작하면 step과 멱등키가 겹친다.
+
+    막는 사고: 같은 run_id와 step 1부터의 멱등키가 다시 만들어져, Spring이 409를 내거나
+    새 요청을 이전 요청의 재전송으로 여기는 것.
+    """
+    saver = InMemorySaver()
+    if finished:
+        await _start(_build(FakeDecide(_WRITE), FakeExecute(), saver))
+    else:
+        with pytest.raises(Crash):
+            await _start(_build(FakeDecide(_WRITE), FakeExecute(Crash()), saver))
+    decide, execute = FakeDecide(_WRITE, first_no=2), FakeExecute()
+
+    with pytest.raises(ValueError):
+        await _start(_build(decide, execute, saver))
+
+    assert decide.states == []
+    assert execute.calls == []
+
+
+async def test_앞선_실행의_run_id로_start_run해도_거절한다() -> None:
+    """다른 실행이 끼어든 뒤라도 그 thread에서 쓴 run_id는 다시 시작할 수 없다.
+
+    막는 사고: 마지막 run_id만 비교해 더 이전 실행의 중복을 놓치는 것.
+    """
+    saver = InMemorySaver()
+    await _start(_build(FakeDecide(_WRITE), FakeExecute(), saver))
+    await _start(_build(FakeDecide(_WRITE), FakeExecute(), saver), run_id="102")
+    decide, execute = FakeDecide(_WRITE, first_no=3), FakeExecute()
+
+    with pytest.raises(ValueError):
+        await _start(_build(decide, execute, saver))
+
+    assert decide.states == []
+    assert execute.calls == []
+
+
+async def test_다른_thread에서는_같은_run_id로_시작할_수_있다() -> None:
+    """run_id 중복 검사는 그 thread의 체크포인트만 본다.
+
+    막는 사고: 검사 범위를 잘못 넓혀 다른 thread의 정상 시작을 막는 것.
+    """
+    saver = InMemorySaver()
+    await _start(_build(FakeDecide(_WRITE), FakeExecute(), saver))
+    decide, execute = FakeDecide(_WRITE, first_no=2), FakeExecute()
+
+    state = await _start(
+        _build(decide, execute, saver), thread_id="room:7:private:3"
+    )
+
+    assert state["stop_reason"] == "COMPLETED"
+    assert len(execute.calls) == 1
+
+
+# --- 시작·재개 거절 ---
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"run_id": ""},
+        {"room_id": ""},
+        {"thread_id": ""},
+        {"thread_id": "room:8"},
+        {"thread_id": "room:70"},
+        {"thread_id": "room:8:private:3"},
+        {"thread_id": "room:7:private:"},
+        {"thread_id": "7"},
+    ],
+    ids=lambda o: "_".join(f"{k}={v!r}" for k, v in o.items()),
+)
+async def test_start_run은_빠진_ID와_thread_불일치를_거절한다(
+    overrides: dict[str, str],
+) -> None:
+    """run_id·room_id가 비었거나 thread_id가 그 방의 것이 아니면 판단 전에 ValueError다.
+
+    "room:70"처럼 앞글자만 같은 값도 거절해야 한다.
+    막는 사고: 한 방의 실행이 다른 방의 저장 상태를 읽고 덮어쓰는 것.
+    """
+    decide, execute = FakeDecide(_WRITE), FakeExecute()
+
+    with pytest.raises(ValueError):
+        await _start(_build(decide, execute), **overrides)
+
+    assert decide.states == []
+    assert execute.calls == []
+
+
+async def test_그_방의_1대1_thread는_받는다() -> None:
+    """room:{id}:private:{memberId}는 그 방의 thread다.
+
+    막는 사고: 위의 거절 규칙이 지나쳐 1:1 대화를 처리하지 못하는 것.
+    """
+    decide, execute = FakeDecide(_WRITE), FakeExecute()
+
+    state = await _start(_build(decide, execute), thread_id="room:7:private:3")
+
+    assert state["stop_reason"] == "COMPLETED"
+    assert len(execute.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"run_id": "999"},
+        {"run_id": ""},
+        {"thread_id": "room:8"},
+        {"thread_id": "room:7:private:3"},
+    ],
+    ids=["다른_run_id", "빈_run_id", "다른_방_thread", "다른_1대1_thread"],
+)
+async def test_resume_run은_다른_실행의_재개를_거절한다(
+    overrides: dict[str, str],
+) -> None:
+    """run_id가 다르거나 그 실행의 체크포인트가 없는 thread면 실행 없이 ValueError다.
+
+    막는 사고: 잘못된 ID의 재개 요청이 남의 대기 중인 쓰기를 실행하는 것.
+    """
+    saver = InMemorySaver()
+    with pytest.raises(Crash):
+        await _start(_build(FakeDecide(_WRITE), FakeExecute(Crash()), saver))
+    decide, execute = FakeDecide(first_no=2), FakeExecute()
+    graph = _build(decide, execute, saver)
+
+    with pytest.raises(ValueError):
+        await _resume(graph, **overrides)
+
+    assert decide.states == []
+    assert execute.calls == []
+    # 거절이 원래 실행의 체크포인트를 망가뜨리지 않는다
+    state = await _resume(graph)
+    assert len(execute.calls) == 1
+    assert state["stop_reason"] == "COMPLETED"
+
+
+# --- openapi 도구 입력 ---
+
+
+# 선택 필드가 있는 도구 인자 모델(docstring 대신 # 주석)
+class OptionalArgs(BaseModel):
+    member_id: str = Field(alias="memberId")
+    note: str | None = None
+    due_date: str | None = Field(default=None, alias="dueDate")
+
+
+async def test_값이_None인_선택_필드는_payload에서_키를_뺀다() -> None:
+    """openapi 도구 입력에는 nullable 필드가 없으므로 null을 보내지 않는다.
+
+    막는 사고: "note": null이 그대로 전달되어 Spring의 입력 검증에 걸리는 것.
+    """
+    from app.graphs.team_manager import build_team_manager_graph
+
+    tool = ToolSpec(
+        name="get_workload",
+        description="업무량을 조회한다",
+        args_model=OptionalArgs,
+        is_write=False,
+    )
+    # strict 스키마에서는 모델이 선택 필드를 null로 채워 보낸다
+    decide = FakeDecide(
+        ("get_workload", {"memberId": "3", "note": None, "dueDate": None})
+    )
+    execute = FakeExecute()
+    graph = build_team_manager_graph(
+        decide=decide, tools=[tool], execute=execute, checkpointer=InMemorySaver()
+    )
+
+    await _start(graph)
+
+    assert [c["payload"] for c in execute.calls] == [{"memberId": "3"}]
