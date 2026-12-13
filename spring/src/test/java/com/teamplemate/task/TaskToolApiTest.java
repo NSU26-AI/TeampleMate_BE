@@ -493,6 +493,20 @@ class TaskToolApiTest {
         assertThat(count("task_assignments")).isZero();
     }
 
+    // 담당 교체는 재배분 투표(F-11)를 거쳐야 하므로 도구로는 만들 수 없다
+    @Test
+    @DisplayName("propose_assignee는 담당자가 수락한 업무면 409")
+    void proposalRejectedForAssignedTask() throws Exception {
+        long taskId = createTask(ROOM, FAR);
+        accept(taskId, MATE);
+
+        call("propose_assignee", proposal(ROOM, taskId, THIRD))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("INVALID_STATE"));
+
+        assertThat(count("task_assignments")).isEqualTo(1);
+    }
+
     @Test
     @DisplayName("propose_assignee 본문의 score 필드는 400")
     void scoreFromLlmRejected() throws Exception {

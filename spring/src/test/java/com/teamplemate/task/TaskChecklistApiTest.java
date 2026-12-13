@@ -542,7 +542,7 @@ class TaskChecklistApiTest {
         long taskId = assignedTask("목차");
         long stepId = stepIds(taskId).get(0);
         // MATE가 담당인 채로 THIRD에게 교체 제안만 해 둔다
-        assignments.proposeByAgent(ROOM, taskId, THIRD, "교체 제안");
+        assignments.proposeDirect(ROOM, taskId, THIRD, "교체 제안", false);
 
         for (long memberId : new long[] {ME, THIRD}) {
             currentMember.signIn(ROOM, memberId, false);
@@ -563,7 +563,7 @@ class TaskChecklistApiTest {
     void previousAssigneeForbidden() throws Exception {
         long taskId = assignedTask("목차");
         long stepId = stepIds(taskId).get(0);
-        assignments.proposeByAgent(ROOM, taskId, THIRD, "담당 교체");
+        assignments.proposeDirect(ROOM, taskId, THIRD, "담당 교체", false);
         acceptOpenOffer(taskId, THIRD);
 
         signInMate();

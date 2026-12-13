@@ -76,15 +76,22 @@ public class TaskAssignmentService {
 
     /**
      * 에이전트가 고른 후보에게 제안한다(A101). 서버가 순위를 다시 계산해 1위만 받는다.
-     * 거절했던 사람과 현재 담당자는 순위에 없으므로 함께 거절된다.
+     * 거절했던 사람은 순위에 없으므로 함께 거절된다.
+     *
+     * 이미 수락한 담당자가 있는 업무는 누구에게도 제안하지 않는다. 담당 교체는 재배분 투표의 HANDOVER 결과로만
+     * 시작해야 한다(PRD F-11, ERD 4절). 여기서 받으면 투표 없이 AI 판단만으로 담당이 바뀔 수 있다.
      *
      * @param reason 후보에게 보여 줄 제안 이유. 점수는 에이전트에게서 받지 않고 코드가 계산한다(CLAUDE.md 7절)
      * @throws ApiException 이 방에 없는 업무면 RESOURCE_NOT_FOUND.
-     *                      끝난 업무, 열린 제안이 있음, 1위가 아니면 INVALID_STATE
+     *                      끝난 업무, 열린 제안이 있음, 담당자가 있음, 1위가 아니면 INVALID_STATE
      */
     @Transactional
     public AssignmentOfferResponse proposeByAgent(long roomId, long taskId, long memberId, String reason) {
         Task task = lockForProposal(roomId, taskId);
+        // 업무 행을 잠근 뒤에 확인하므로, 확인하고 저장하는 사이에 다른 요청이 수락할 수 없다
+        if (task.getCurrentAssignmentId() != null) {
+            throw new ApiException(ErrorCode.INVALID_STATE, "담당자가 있는 할 일은 재배분 투표로만 넘길 수 있습니다.");
+        }
         AssignmentScorePolicy.Ranked top = ranked(task).stream()
                 .findFirst()
                 .filter(first -> first.memberId() == memberId)
@@ -94,6 +101,10 @@ public class TaskAssignmentService {
 
     /**
      * 순위와 관계없이 지정한 사람에게 제안한다(직접 지정, 회의 자원자).
+     *
+     * proposeByAgent와 달리 담당자가 있는 업무도 받는다. 재배분 투표에서 HANDOVER가 채택되면 다음 작업의
+     * 결과 적용이 이 메서드로 새 후보에게 제안하며, 수락 전까지는 기존 담당자를 유지한다(ERD 4절).
+     * 그래서 담당자 유무 검사를 lockForProposal에 두지 않는다.
      *
      * @param volunteered 회의에서 자원한 후보인지
      * @throws ApiException 이 방에 없는 업무면 RESOURCE_NOT_FOUND.

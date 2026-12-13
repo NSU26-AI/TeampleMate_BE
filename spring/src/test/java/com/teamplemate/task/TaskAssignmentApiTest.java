@@ -543,6 +543,22 @@ class TaskAssignmentApiTest {
         assertThat(count("task_assignments")).isEqualTo(1);
     }
 
+    // 담당 교체는 재배분 투표(F-11)를 거쳐야 한다. AI가 혼자 제안해 담당이 바뀌는 길을 막는다
+    @Test
+    @DisplayName("담당자가 수락한 업무에는 에이전트 제안이 409이고 제안 행이 늘지 않는다")
+    void agentProposalRejectedForAssignedTask() throws Exception {
+        long taskId = createProposedTo(MATE);
+        acceptOpenOffer(taskId, MATE);
+        long accepted = currentAssignmentId(taskId);
+        // 담당자를 뺀 순위의 1위여도 받지 않는다
+        assertThat(rankedIds(taskId)).first().isEqualTo(THIRD);
+
+        assertThatConflict(() -> assignments.proposeByAgent(ROOM, taskId, THIRD, "담당 교체"));
+
+        assertThat(count("task_assignments")).isEqualTo(1);
+        assertThat(currentAssignmentId(taskId)).isEqualTo(accepted);
+    }
+
     @Test
     @DisplayName("DONE·CANCELLED 업무에는 에이전트 제안이 409")
     void agentProposalRejectedForClosedTask() throws Exception {
@@ -561,7 +577,7 @@ class TaskAssignmentApiTest {
         long taskId = createProposedTo(MATE);
         long first = openOfferId(taskId);
         acceptOpenOffer(taskId, MATE);
-        assignments.proposeByAgent(ROOM, taskId, THIRD, "담당 교체");
+        assignments.proposeDirect(ROOM, taskId, THIRD, "담당 교체", false);
         long second = openOfferId(taskId);
         // 수락 전까지는 기존 담당을 유지한다
         assertThat(currentAssignmentId(taskId)).isEqualTo(first);
