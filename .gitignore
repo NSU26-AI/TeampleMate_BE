@@ -18,3 +18,9 @@ __pycache__/
 .env
 .env.*
 !.env.example
+
+# Java / Gradle
+**/.gradle/
+**/build/
+**/out/
+.local/
