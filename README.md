@@ -183,14 +183,19 @@ class RoomPortAdapter implements RoomPort {
 - **비밀값을 코드, 로그, 커밋, 이슈에 넣지 않습니다.**
 
 ## 9. 실행 방법
-> 프로젝트 골격을 만들기 전이라 아래는 예정 명령입니다. 골격이 생기면 갱신합니다.
+저장소 루트에서 실행합니다.
 
 ```bash
+cp .env.example .env                         # 복사한 뒤 .env의 DB_PASSWORD를 채웁니다
+set -a; source .env; set +a                  # Spring은 .env를 읽지 않으므로 셸에 환경변수로 넣습니다
 docker compose up -d postgres                # pgvector/pgvector 이미지
 
-cd spring && ./gradlew test && ./gradlew bootRun
-cd ai && uv run pytest && uv run uvicorn app.main:app --reload
+(cd spring && ./gradlew test && ./gradlew bootRun)
+(cd ai && uv run pytest && uv run uvicorn app.main:app --reload)
 ```
+
+- `./gradlew test`에는 Docker가 필요합니다. 통합 테스트가 Testcontainers로 PostgreSQL 컨테이너를 띄웁니다.
+- `.env`는 git에 올라가지 않습니다.
 
 ## 10. 협업 규칙
 **모든 개발은 이슈로 범위를 잡고 시작합니다.**

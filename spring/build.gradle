@@ -18,8 +18,22 @@ repositories {
 }
 
 dependencies {
+	// 웹(REST) 계층
 	implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+	// DB 기반: JPA 엔티티, 입력 검증, Flyway 마이그레이션(스키마는 Flyway로만 바꾼다)
+	implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+	implementation 'org.springframework.boot:spring-boot-starter-validation'
+	implementation 'org.springframework.boot:spring-boot-starter-flyway'
+	// Flyway 10부터 DB별 지원이 분리되어 PostgreSQL 모듈을 따로 넣어야 한다
+	implementation 'org.flywaydb:flyway-database-postgresql'
+	// JDBC 드라이버는 실행할 때만 필요하다
+	runtimeOnly 'org.postgresql:postgresql'
+
 	testImplementation 'org.springframework.boot:spring-boot-starter-test'
+	// 통합 테스트는 H2 대신 Testcontainers의 실제 PostgreSQL(pgvector 이미지)로 한다
+	testImplementation 'org.springframework.boot:spring-boot-testcontainers'
+	testImplementation 'org.testcontainers:testcontainers-postgresql'
+	testImplementation 'org.testcontainers:testcontainers-junit-jupiter'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
