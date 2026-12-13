@@ -12,8 +12,8 @@ import com.teamplemate.conversation.dto.WorkloadResponse;
 import com.teamplemate.conversation.port.MilestonePort;
 import com.teamplemate.shared.port.RoomClockPort;
 import com.teamplemate.task.service.TaskQueryService;
+import com.teamplemate.task.service.WorkloadPolicy;
 import com.teamplemate.task.service.WorkloadService;
-import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -26,9 +26,6 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class MemberWorkloadService {
-
-    // 마일스톤도 남은 마감도 없을 때 세는 기간
-    private static final Duration DEFAULT_WINDOW = Duration.ofDays(7);
 
     private final TaskQueryService tasks;
     private final WorkloadService workloads;
@@ -46,19 +43,20 @@ public class MemberWorkloadService {
     /** 방의 활성 멤버 전원의 업무량. 후보가 없으면 빈 목록. */
     @Transactional(readOnly = true)
     public List<WorkloadResponse> list(long roomId) {
-        return workloads.memberWorkloads(roomId, windowEnd(roomId)).stream()
+        // 방 시각과 열린 업무는 한 번만 읽어 창 선택과 업무량 계산에 함께 쓴다
+        Instant now = clock.roomNow(roomId);
+        List<TaskQueryService.OpenTask> open = tasks.openTasks(roomId);
+        return workloads.memberWorkloads(roomId, open, now, windowEnd(roomId, open, now)).stream()
                 .map(member -> new WorkloadResponse(String.valueOf(member.memberId()), member.availableMinutes(),
                         member.assignedMinutes(), member.examAdjusted()))
                 .toList();
     }
 
     // 업무량을 셀 기간의 끝을 고른다(이슈 #28). 우선순위: 다음 마일스톤 -> 가장 늦은 열린 마감 -> 7일 뒤
-    private Instant windowEnd(long roomId) {
-        Instant now = clock.roomNow(roomId);
+    private Instant windowEnd(long roomId, List<TaskQueryService.OpenTask> open, Instant now) {
         ZoneId zone = clock.roomZone(roomId);
         // "오늘"은 UTC가 아니라 방의 날짜다
         LocalDate today = LocalDate.ofInstant(now, zone);
-        List<TaskQueryService.OpenTask> open = tasks.openTasks(roomId);
 
         // 1. 열린 업무(담당 여부 무관)의 마일스톤 중 오늘을 포함해 가장 가까운 날의 끝(= 다음 날 0시)
         Optional<LocalDate> milestoneDay = open.stream()
@@ -77,6 +75,6 @@ public class MemberWorkloadService {
                 .map(TaskQueryService.OpenTask::dueAt)
                 .max(Comparator.naturalOrder())
                 .filter(latest -> latest.isAfter(now))
-                .orElseGet(() -> now.plus(DEFAULT_WINDOW));
+                .orElseGet(() -> now.plus(WorkloadPolicy.DEFAULT_WINDOW));
     }
 }

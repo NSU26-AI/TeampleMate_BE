@@ -119,7 +119,7 @@ public class TaskAssignmentService {
         if (Objects.equals(currentAssigneeId(task), memberId)) {
             throw new ApiException(ErrorCode.INVALID_STATE, "이미 이 할 일의 담당자입니다.");
         }
-        AssignmentScorePolicy.Ranked candidate = score(task, profiles(task), Set.of()).stream()
+        AssignmentScorePolicy.Ranked candidate = score(task, Set.of()).stream()
                 .filter(ranked -> ranked.memberId() == memberId)
                 .findFirst()
                 .orElseThrow(() -> new ApiException(ErrorCode.INVALID_STATE, "이 방의 담당 후보가 아닙니다."));
@@ -133,7 +133,7 @@ public class TaskAssignmentService {
     @Transactional
     public void proposeToVolunteer(long roomId, long taskId, long memberId, String reason) {
         Task task = lockForProposal(roomId, taskId);
-        score(task, profiles(task), Set.of()).stream()
+        score(task, Set.of()).stream()
                 .filter(ranked -> ranked.memberId() == memberId)
                 .findFirst()
                 .ifPresent(candidate -> save(task, candidate, reason, true));
@@ -239,7 +239,7 @@ public class TaskAssignmentService {
     /**
      * 이 팀원이 방의 활성 멤버인지 확인한다. 답장 BLOCKED에서 도움을 요청할 상대를 검사할 때 쓴다(A100).
      * 활성 멤버 목록은 담당 후보 포트(AssigneeCandidatePort)가 알려 준다. 그 계약이 가용 시간의
-     * 끝 시각을 받으므로 관련 할 일의 마감을 넘긴다.
+     * 끝 시각을 받으므로 순위 계산과 같은 창(windowEnd)을 넘긴다.
      *
      * @throws ApiException 이 방에 없는 업무면 RESOURCE_NOT_FOUND
      */
@@ -247,7 +247,8 @@ public class TaskAssignmentService {
     public boolean isActiveMember(long roomId, long taskId, long memberId) {
         Task task = tasks.findByIdAndRoomId(taskId, roomId)
                 .orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
-        return profiles(task).stream().anyMatch(profile -> profile.memberId() == memberId);
+        return candidates.findActiveProfiles(roomId, windowEnd(task, clock.roomNow(roomId))).stream()
+                .anyMatch(profile -> profile.memberId() == memberId);
     }
 
     // 거절한 사람과 현재 담당자를 뺀 순위
@@ -257,18 +258,21 @@ public class TaskAssignmentService {
                         || offer.getStatus() == AssignmentStatus.ACCEPTED)
                 .map(TaskAssignment::getMemberId)
                 .collect(Collectors.toSet());
-        return score(task, profiles(task), excluded);
+        return score(task, excluded);
     }
 
-    // 가용 시간은 할 일 마감까지 센다(설계 §5)
-    private List<AssigneeProfile> profiles(Task task) {
-        return candidates.findActiveProfiles(task.getRoomId(), task.getDueAt());
+    // 후보의 가용 시간과 업무량을 셀 마지막 시각: 할 일 마감(설계 §5).
+    // 마감이 이미 지났으면 셀 기간이 비어 버리므로 지금부터 7일로 한다
+    private Instant windowEnd(Task task, Instant now) {
+        return task.getDueAt().isAfter(now) ? task.getDueAt() : now.plus(WorkloadPolicy.DEFAULT_WINDOW);
     }
 
-    // 후보 정보에 현재 업무량을 합쳐 점수 정책에 넘긴다. 업무량도 가용 시간처럼 대상 할 일 마감까지만 센다
-    private List<AssignmentScorePolicy.Ranked> score(Task task, List<AssigneeProfile> profiles,
-            Set<Long> excludedMemberIds) {
-        Map<Long, Integer> workload = workloads.assignedMinutes(task.getRoomId(), task.getDueAt());
+    // 후보 정보에 현재 업무량을 합쳐 점수 정책에 넘긴다. 가용 시간과 업무량은 같은 until까지 센다
+    private List<AssignmentScorePolicy.Ranked> score(Task task, Set<Long> excludedMemberIds) {
+        Instant now = clock.roomNow(task.getRoomId());
+        Instant until = windowEnd(task, now);
+        List<AssigneeProfile> profiles = candidates.findActiveProfiles(task.getRoomId(), until);
+        Map<Long, Integer> workload = workloads.assignedMinutes(task.getRoomId(), now, until);
         List<AssignmentScorePolicy.Candidate> inputs = profiles.stream()
                 .map(profile -> new AssignmentScorePolicy.Candidate(profile.memberId(), profile.skills(),
                         profile.availableMinutes(),

@@ -422,6 +422,44 @@ class WorkloadApiTest {
         assertThat(mate).containsExactly(100);
     }
 
+    @Test
+    @DisplayName("A094 대상 마감이 지났으면 지금부터 7일로 세어, 밀린 일이 많은 팀원이 뒤로 간다")
+    void overdueTargetUsesSevenDayWindow() throws Exception {
+        long target = prepareOverdueTarget();
+
+        String body = rank(target)
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(JsonPath.<List<String>>read(body, "$[*].memberId")).containsExactly("12", "11");
+        // 밀린 900분 + 7일 안 마감 300분
+        assertThat(JsonPath.<Number>read(body, "$[1].factors.assignedMinutes").intValue()).isEqualTo(1200);
+        assertThat(lastUntil()).isEqualTo(days(7));
+    }
+
+    @Test
+    @DisplayName("직접 지정 제안도 대상 마감이 지났으면 같은 7일 창을 쓴다")
+    void overdueTargetDirectProposalUsesSameWindow() throws Exception {
+        long target = prepareOverdueTarget();
+        candidates.calls().clear();
+
+        var offer = assignments.proposeDirect(ROOM, target, MATE, "테스트 준비", false);
+
+        assertThat(lastUntil()).isEqualTo(days(7));
+        assertThat(jdbc.queryForObject("select score_snapshot ->> 'assignedMinutes' from task_assignments "
+                + "where id = ?", String.class, Long.parseLong(offer.id()))).isEqualTo("1200");
+    }
+
+    // 대상은 3일 전 마감. MATE는 대상보다 늦게 밀린 업무(1일 전)와 3일 뒤 마감 업무를 갖는다
+    private long prepareOverdueTarget() {
+        candidates.setProfiles(ROOM, List.of(
+                new AssigneeProfile(MATE, Set.of("ppt"), 600, false),
+                new AssigneeProfile(THIRD, Set.of("ppt"), 300, false)));
+        accept(createTask(ROOM, days(-1), null, 900), MATE);
+        accept(createTask(ROOM, days(3), null, 300), MATE);
+        return createTask(ROOM, days(-3), null, 90);
+    }
+
     // ---------------------------------------------------------------------------
     // 준비용 도우미
     // ---------------------------------------------------------------------------

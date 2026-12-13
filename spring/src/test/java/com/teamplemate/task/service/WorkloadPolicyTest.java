@@ -70,6 +70,13 @@ class WorkloadPolicyTest {
     }
 
     @Test
+    @DisplayName("이미 밀린 일은 기간 끝이 그 마감보다 앞이어도 남은 분 전부")
+    void overdueCountsAllEvenWhenWindowEndsEarlier() {
+        assertThat(policy.minutesIn(900, 0, days(-1), NOW, days(-5))).isEqualTo(900);
+        assertThat(policy.minutesIn(300, 50, NOW, NOW, days(-5))).isEqualTo(150);
+    }
+
+    @Test
     @DisplayName("기간 끝이 지금이거나 지났으면, 그 뒤가 마감인 업무는 0분")
     void emptyWindowIsZero() {
         assertThat(policy.minutesIn(900, 0, days(30), NOW, NOW)).isZero();

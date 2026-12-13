@@ -16,6 +16,9 @@ import java.time.Instant;
 /** 상태가 없어 여러 스레드가 함께 써도 안전하다. */
 public final class WorkloadPolicy {
 
+    /** 셀 수 있는 마감이 모두 지났거나 없을 때 지금부터 세는 기간(A093·A094 공통). */
+    public static final Duration DEFAULT_WINDOW = Duration.ofDays(7);
+
     /**
      * @param estimatedMinutes 할 일 전체의 추정 시간(분)
      * @param progressPercent  진행률(0~100)
@@ -28,8 +31,8 @@ public final class WorkloadPolicy {
         // 남은 분량. 정수 나눗셈의 올림은 (값 + 99) / 100. long으로 계산해 곱셈이 넘치지 않게 한다
         int remaining = (int) (((long) estimatedMinutes * (100 - progressPercent) + 99) / 100);
 
-        // 기간 안 마감과 밀린 일은 now와 관계없이 전부 센다. 그래서 이 조건을 가장 먼저 본다
-        if (!dueAt.isAfter(until)) {
+        // 이미 밀린 일(dueAt <= now)은 until과 관계없이, 기간 안 마감(dueAt <= until)은 now와 관계없이 전부 센다
+        if (!dueAt.isAfter(now) || !dueAt.isAfter(until)) {
             return remaining;
         }
         // 마감이 기간 뒤인데 기간 자체가 비어 있으면 이번 기간의 몫은 없다

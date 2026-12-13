@@ -17,7 +17,7 @@ public interface AssigneeCandidatePort {
 
     /**
      * @param roomId 방 ID
-     * @param until  가용 시간을 셀 마지막 시각. A094(rank_assignees) 요청에는 taskId 가 있어 그 할 일의 마감을 넘긴다.
+     * @param until  가용 시간을 셀 마지막 시각. A094(rank_assignees) 요청에는 taskId 가 있어 그 할 일의 마감(이미 지났으면 지금부터 7일)을 넘긴다.
      *               A093(get_member_workload)은 업무량을 세는 기간의 끝(MemberWorkloadService가 정한다)을 넘긴다
      * @return ACTIVE 멤버의 프로필만. 나간 멤버는 담당 후보가 아니다
      */

@@ -3,12 +3,11 @@
  *
  * 누가 부르나: TaskAssignmentService(A094·A101 배분 점수), conversation의 MemberWorkloadService(A093).
  * 무엇을 부르나: TaskQueryService.openTasks(열린 업무), AssigneeCandidatePort(가용 시간, A 도메인),
- *              WorkloadPolicy(기간 몫), RoomClockPort(방 기준 시각).
+ *              WorkloadPolicy(기간 몫).
  * 업무량은 LLM이 아니라 코드가 계산한다(CLAUDE.md 7절).
  */
 package com.teamplemate.task.service;
 
-import com.teamplemate.shared.port.RoomClockPort;
 import com.teamplemate.task.port.AssigneeCandidatePort;
 import java.time.Instant;
 import java.util.Comparator;
@@ -24,14 +23,11 @@ public class WorkloadService {
     private final TaskQueryService tasks;
     private final AssigneeCandidatePort candidates;
     private final WorkloadPolicy workloadPolicy;
-    private final RoomClockPort clock;
 
-    public WorkloadService(TaskQueryService tasks, AssigneeCandidatePort candidates, WorkloadPolicy workloadPolicy,
-            RoomClockPort clock) {
+    public WorkloadService(TaskQueryService tasks, AssigneeCandidatePort candidates, WorkloadPolicy workloadPolicy) {
         this.tasks = tasks;
         this.candidates = candidates;
         this.workloadPolicy = workloadPolicy;
-        this.clock = clock;
     }
 
     /**
@@ -46,13 +42,35 @@ public class WorkloadService {
 
     /**
      * 팀원별 업무량(분): 수락해 맡고 있는 활성 업무 중 끝나지 않은 것의 기간 몫 합.
-     * 업무가 없는 팀원은 키가 없다.
+     * 업무가 없는 팀원은 키가 없다. now는 호출자가 until을 정할 때 읽은 방 시각이다.
      */
     @Transactional(readOnly = true)
-    public Map<Long, Integer> assignedMinutes(long roomId, Instant until) {
-        Instant now = clock.roomNow(roomId);
+    public Map<Long, Integer> assignedMinutes(long roomId, Instant now, Instant until) {
+        return sum(tasks.openTasks(roomId), now, until);
+    }
+
+    /**
+     * 방의 활성 멤버 전원의 업무량과 가용 시간(memberId 오름차순이라 결과 순서가 늘 같다).
+     * 가용 시간과 업무량은 같은 until까지 센다.
+     *
+     * @param open 호출자가 until을 고를 때 읽은 열린 업무 목록. 다시 읽지 않아 창과 계산이 어긋나지 않는다
+     * @param now  그때 읽은 방 시각
+     */
+    @Transactional(readOnly = true)
+    public List<MemberWorkload> memberWorkloads(long roomId, List<TaskQueryService.OpenTask> open, Instant now,
+            Instant until) {
+        Map<Long, Integer> assigned = sum(open, now, until);
+        return candidates.findActiveProfiles(roomId, until).stream()
+                .sorted(Comparator.comparingLong(AssigneeCandidatePort.AssigneeProfile::memberId))
+                .map(profile -> new MemberWorkload(profile.memberId(),
+                        AssignmentScorePolicy.reflectedMinutes(profile.availableMinutes(), profile.examWeek()),
+                        assigned.getOrDefault(profile.memberId(), 0), profile.examWeek()))
+                .toList();
+    }
+
+    private Map<Long, Integer> sum(List<TaskQueryService.OpenTask> open, Instant now, Instant until) {
         Map<Long, Integer> minutes = new HashMap<>();
-        for (TaskQueryService.OpenTask task : tasks.openTasks(roomId)) {
+        for (TaskQueryService.OpenTask task : open) {
             // 제안만 하고 수락하지 않은 업무는 담당자가 없어 세지 않는다
             if (task.assigneeMemberId() == null) {
                 continue;
@@ -64,20 +82,5 @@ public class WorkloadService {
                     (a, b) -> (int) Math.min((long) a + b, Integer.MAX_VALUE));
         }
         return minutes;
-    }
-
-    /**
-     * 방의 활성 멤버 전원의 업무량과 가용 시간(memberId 오름차순이라 결과 순서가 늘 같다).
-     * 가용 시간과 업무량은 같은 until까지 센다.
-     */
-    @Transactional(readOnly = true)
-    public List<MemberWorkload> memberWorkloads(long roomId, Instant until) {
-        Map<Long, Integer> assigned = assignedMinutes(roomId, until);
-        return candidates.findActiveProfiles(roomId, until).stream()
-                .sorted(Comparator.comparingLong(AssigneeCandidatePort.AssigneeProfile::memberId))
-                .map(profile -> new MemberWorkload(profile.memberId(),
-                        AssignmentScorePolicy.reflectedMinutes(profile.availableMinutes(), profile.examWeek()),
-                        assigned.getOrDefault(profile.memberId(), 0), profile.examWeek()))
-                .toList();
     }
 }
