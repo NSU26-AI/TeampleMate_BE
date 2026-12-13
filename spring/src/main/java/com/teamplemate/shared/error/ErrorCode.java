@@ -14,6 +14,9 @@ public enum ErrorCode {
     VALIDATION_ERROR(HttpStatus.BAD_REQUEST, "입력값을 확인해 주세요."),
     INVALID_FIELD_COMBINATION(HttpStatus.BAD_REQUEST, "함께 쓸 수 없는 항목이 있습니다."),
 
+    // 401: 요청자가 누구인지 확인하지 못했다
+    UNAUTHENTICATED(HttpStatus.UNAUTHORIZED, "로그인이 필요합니다."),
+
     // 403: 권한이 없다
     FORBIDDEN(HttpStatus.FORBIDDEN, "이 작업을 할 권한이 없습니다."),
     INVALID_RUN_CAPABILITY(HttpStatus.FORBIDDEN, "에이전트 실행 권한이 올바르지 않습니다."),

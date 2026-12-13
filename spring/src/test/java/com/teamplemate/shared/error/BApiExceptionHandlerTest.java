@@ -78,6 +78,7 @@ class BApiExceptionHandlerTest {
     @CsvSource({
             "VALIDATION_ERROR, 400",
             "INVALID_FIELD_COMBINATION, 400",
+            "UNAUTHENTICATED, 401",
             "FORBIDDEN, 403",
             "INVALID_RUN_CAPABILITY, 403",
             "RESOURCE_NOT_FOUND, 404",
@@ -101,10 +102,10 @@ class BApiExceptionHandlerTest {
     }
 
     @Test
-    @DisplayName("오류 코드는 B가 쓰는 14개만 둔다")
+    @DisplayName("오류 코드는 B가 쓰는 15개만 둔다")
     void onlyBErrorCodes() {
         // 위 표의 행 수와 같아야 한다. 코드를 추가하면 표에도 함께 넣게 만든다
-        assertThat(Arrays.stream(ErrorCode.values()).map(Enum::name)).hasSize(14);
+        assertThat(Arrays.stream(ErrorCode.values()).map(Enum::name)).hasSize(15);
     }
 
     // ------------------------------------------------------------------ 오류 응답

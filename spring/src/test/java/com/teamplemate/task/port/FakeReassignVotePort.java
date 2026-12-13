@@ -29,4 +29,10 @@ public final class FakeReassignVotePort implements ReassignVotePort {
     public List<Call> calls() {
         return calls;
     }
+
+    /** 넣은 값과 호출 기록을 모두 지운다. 컨텍스트를 함께 쓰는 테스트가 앞 테스트의 영향을 받지 않게 한다. */
+    public void clear() {
+        calls.clear();
+        lastOptionId = 0;
+    }
 }

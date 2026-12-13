@@ -1,0 +1,43 @@
+/*
+ * 통합 테스트가 다른 도메인 포트를 Fake로 바꿔 끼우는 설정.
+ * @Import(BFakePortConfig.class) 로 가져다 쓰고, 값을 바꾸려면 Fake 타입으로 주입받아 메서드를 부른다.
+ * 컨텍스트는 테스트 사이에 재사용되므로 각 테스트가 필요한 값을 @BeforeEach 에서 다시 넣는다.
+ */
+package com.teamplemate;
+
+import com.teamplemate.conversation.port.FakeMilestonePort;
+import com.teamplemate.shared.port.FakeCurrentMemberPort;
+import com.teamplemate.shared.port.FakeRoomClockPort;
+import com.teamplemate.task.port.FakeAssigneeCandidatePort;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+
+// @Primary: 실행 서버용 임시 어댑터 빈도 함께 등록되므로, 주입할 때 Fake가 선택되게 한다
+@TestConfiguration(proxyBeanMethods = false)
+public class BFakePortConfig {
+
+    @Bean
+    @Primary
+    FakeCurrentMemberPort fakeCurrentMemberPort() {
+        return new FakeCurrentMemberPort();
+    }
+
+    @Bean
+    @Primary
+    FakeAssigneeCandidatePort fakeAssigneeCandidatePort() {
+        return new FakeAssigneeCandidatePort();
+    }
+
+    @Bean
+    @Primary
+    FakeRoomClockPort fakeRoomClockPort() {
+        return new FakeRoomClockPort();
+    }
+
+    @Bean
+    @Primary
+    FakeMilestonePort fakeMilestonePort() {
+        return new FakeMilestonePort();
+    }
+}
