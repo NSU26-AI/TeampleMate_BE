@@ -55,19 +55,52 @@ ERD의 타입은 이렇게 바꿔 읽습니다.
 | `VARCHAR` / `CHAR` | 그대로 (상태값은 enum + `CHECK` 제약) |
 
 ## 3. 저장소 구조
+### 전체
 ```
-spring/src/main/java/com/teamplemate/
-  <domain>/            # task, conversation, complaint, report, agentrun (A: auth, room, schedule …)
-    controller/        # REST Controller
-    dto/               # 요청·응답 DTO (openapi 스키마명)
-    service/           # 유스케이스, @Transactional, 계산 정책 클래스 (순수 Java)
-    repository/        # Spring Data JPA
-    entity/            # JPA 엔티티 (상태 전이는 메서드로, public setter 금지)
-    port/              # 다른 도메인·외부 서비스용 인터페이스 + 구현(*Adapter)
-  shared/              # 공통 오류, ID·시간(Clock), 멱등, 보안
-ai/app/
-  graphs/ nodes/ tools/ schemas/ prompts/ llm/ eval/
-.github/               # 이슈·PR 템플릿
+TeampleMate_BE/
+├── spring/                # Spring API 서버 (골격 생성 전)
+├── ai/                    # FastAPI + LangGraph AI 서버
+├── .github/               # 이슈·PR 템플릿
+├── CONTRIBUTING.md        # 협업 규칙
+└── README.md
+```
+
+### Spring API 서버 (예정 구조)
+```
+spring/src/main/
+├── java/com/teamplemate/
+│   ├── <domain>/          # task, conversation, complaint, report, agentrun (A: auth, room, schedule …)
+│   │   ├── controller/    # REST Controller
+│   │   ├── dto/           # 요청·응답 DTO (openapi 스키마명)
+│   │   ├── service/       # 유스케이스, @Transactional, 계산 정책 클래스 (순수 Java)
+│   │   ├── repository/    # Spring Data JPA
+│   │   ├── entity/        # JPA 엔티티 (상태 전이는 메서드로, public setter 금지)
+│   │   └── port/          # 다른 도메인·외부 서비스용 인터페이스 + 구현(*Adapter)
+│   └── shared/            # 공통 오류, ID·시간(Clock), 멱등, 보안
+└── resources/db/migration/  # Flyway 마이그레이션
+```
+
+### AI 서버 (현재 구조)
+```
+ai/
+├── app/
+│   ├── main.py            # FastAPI 앱, /health
+│   ├── config.py          # 환경변수 설정
+│   ├── graphs/
+│   │   ├── team_manager.py  # 팀 매니저 그래프 (도구 8회·쓰기 3회 한도)
+│   │   ├── checkpoint.py    # PostgresSaver 체크포인트
+│   │   └── thread.py        # thread_id 규칙
+│   ├── llm/client.py      # OpenAI 공통 클라이언트 (구조화 출력, 도구 선택, 재시도)
+│   ├── prompts/           # 프롬프트 버전 로더
+│   ├── schemas/review.py  # 검토 결과 스키마
+│   └── tools/
+│       ├── client.py      # Spring 도구 API 클라이언트
+│       ├── idempotency.py # Idempotency-Key 생성
+│       └── spec.py        # 도구 정의 자료 구조
+├── tests/                 # pytest
+├── .env.example           # 환경변수 예시
+├── pyproject.toml
+└── uv.lock
 ```
 - 다른 도메인의 repository·entity를 직접 쓰지 않습니다. **그 도메인의 service를 부르거나 내 `port/` 인터페이스를 거칩니다.**
 - 아직 없는 도메인 기능은 `port/` 인터페이스 + 테스트용 Fake로 개발하고, 상대가 완성되면 `*Adapter`가 상대 service를 호출하게 연결합니다.
