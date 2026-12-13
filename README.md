@@ -186,8 +186,8 @@ class RoomPortAdapter implements RoomPort {
 저장소 루트에서 실행합니다.
 
 ```bash
-cp .env.example .env                         # 복사한 뒤 .env의 DB_PASSWORD를 채웁니다
-set -a; source .env; set +a                  # Spring은 .env를 읽지 않으므로 셸에 환경변수로 넣습니다
+cp spring/.env.example spring/.env           # 복사한 뒤 spring/.env의 DB_PASSWORD를 채웁니다
+set -a; source spring/.env; set +a           # Spring은 .env를 읽지 않으므로 셸에 환경변수로 넣습니다
 docker compose up -d postgres                # pgvector/pgvector 이미지
 
 (cd spring && ./gradlew test && ./gradlew bootRun)

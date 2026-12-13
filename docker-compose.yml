@@ -1,6 +1,6 @@
 # 로컬 개발용 인프라. 저장소 루트에서 실행한다.
 #   docker compose up -d postgres
-# ${...} 값은 셸 환경변수 또는 루트의 .env에서 읽는다(.env.example 참고).
+# ${...} 값은 셸 환경변수에서 읽는다(spring/.env.example 참고).
 services:
   postgres:
     # pgvector 확장이 들어 있는 PostgreSQL 17. 테스트(Testcontainers)와 같은 이미지를 쓴다.
