@@ -133,7 +133,7 @@ public class TaskAssignmentService {
      * @param actorMemberId 응답하는 팀원
      * @param reason        거절 사유. 없으면 null. 수락이면 저장하지 않는다
      * @throws ApiException 이 방·업무의 제안이 아니면 RESOURCE_NOT_FOUND, 제안 대상이 아니면 FORBIDDEN,
-     *                      이미 응답했거나 취소된 업무를 수락하면 INVALID_STATE
+     *                      이미 응답했거나, 완료·취소된 업무를 수락하면 INVALID_STATE(거절은 할 수 있다)
      */
     @Transactional
     public AssignmentOfferResponse respond(long roomId, long taskId, long offerId, long actorMemberId,
@@ -173,7 +173,8 @@ public class TaskAssignmentService {
 
     // 담당 교체까지 포함한 수락 처리. 업무 행을 잠근 상태에서만 부른다
     private void accept(Task task, TaskAssignment offer, Instant at) {
-        task.requireOpen();
+        // 기존 담당을 끝내기 전에 먼저 확인한다
+        task.requireAssignable();
         Long previousMemberId = null;
         if (task.getCurrentAssignmentId() != null) {
             TaskAssignment previous = assignments.findById(task.getCurrentAssignmentId()).orElseThrow();

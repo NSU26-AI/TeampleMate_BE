@@ -114,11 +114,40 @@ public class Task extends BaseEntity {
      * 수락한 담당 제안을 현재 담당으로 가리킨다.
      *
      * @param assignmentId ACCEPTED 상태인 task_assignments 행의 ID
-     * @throws ApiException 취소된 업무면 INVALID_STATE
+     * @throws ApiException 완료했거나 취소된 업무면 INVALID_STATE
      */
     public void assign(long assignmentId) {
-        requireOpen();
+        requireAssignable();
         this.currentAssignmentId = assignmentId;
+    }
+
+    /**
+     * 새 담당을 정할 수 있는 업무인지 확인한다. 완료(DONE)한 업무는 누가 했는지가 기여 근거라서
+     * 담당을 바꾸지 않는다. 단계를 해제해 다시 연 뒤에는 정할 수 있다.
+     *
+     * @throws ApiException 완료했거나 취소된 업무면 INVALID_STATE(409)
+     */
+    public void requireAssignable() {
+        requireOpen();
+        if (status == TaskStatus.DONE) {
+            throw new ApiException(ErrorCode.INVALID_STATE, "완료한 할 일의 담당은 바꿀 수 없습니다.");
+        }
+    }
+
+    /**
+     * 사람이 고친 내용(A059)을 반영한다. 바꾸지 않는 항목에는 지금 값을 그대로 넘긴다.
+     * 상태는 여기서 바꾸지 않는다(단계 체크로만 정해진다).
+     *
+     * @throws ApiException 취소된 업무면 INVALID_STATE
+     */
+    public void edit(String newTitle, String newDescription, List<String> newRequiredSkills,
+            int newEstimatedMinutes, Instant newDueAt) {
+        requireOpen();
+        this.title = newTitle;
+        this.description = newDescription;
+        this.requiredSkills = List.copyOf(newRequiredSkills);
+        this.estimatedMinutes = newEstimatedMinutes;
+        this.dueAt = newDueAt;
     }
 
     /**

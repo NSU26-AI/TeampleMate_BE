@@ -36,7 +36,7 @@ import com.teamplemate.task.service.TaskAssignmentService;
 import com.teamplemate.task.service.TaskCreationService;
 import com.teamplemate.task.service.TaskCreationService.MinutesCandidate;
 import java.sql.Connection;
-import java.sql.PreparedStatement;
+import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -314,6 +314,39 @@ class TaskAssignmentApiTest {
     }
 
     @Test
+    @DisplayName("DONE 업무의 제안을 수락하면 409 INVALID_STATE이고 담당이 생기지 않는다")
+    void acceptOnDoneTaskRejected() throws Exception {
+        long taskId = createProposedTo(MATE);
+        long offerId = openOfferId(taskId);
+        jdbc.update("update tasks set status = 'DONE' where id = ?", taskId);
+        currentMember.signIn(ROOM, MATE, false);
+
+        respond(ROOM, taskId, offerId, Map.of("decision", "ACCEPT"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("INVALID_STATE"));
+
+        assertThat(statusOf(offerId)).isEqualTo("PROPOSED");
+        assertThat(currentAssignmentId(taskId)).isNull();
+        assertThat(eventKinds(taskId)).containsExactly("CREATED");
+    }
+
+    @Test
+    @DisplayName("DONE 업무의 제안은 거절할 수 있다")
+    void rejectOnDoneTaskAllowed() throws Exception {
+        long taskId = createProposedTo(MATE);
+        long offerId = openOfferId(taskId);
+        jdbc.update("update tasks set status = 'DONE' where id = ?", taskId);
+        currentMember.signIn(ROOM, MATE, false);
+
+        respond(ROOM, taskId, offerId, Map.of("decision", "REJECT"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("REJECTED"));
+
+        assertThat(statusOf(offerId)).isEqualTo("REJECTED");
+        assertThat(currentAssignmentId(taskId)).isNull();
+    }
+
+    @Test
     @DisplayName("응답 본문이 잘못됐거나 Idempotency-Key가 없거나 공백이면 400")
     void invalidResponseRequestRejected() throws Exception {
         long taskId = createProposedTo(MATE);
@@ -586,26 +619,64 @@ class TaskAssignmentApiTest {
         }
     }
 
-    /**
-     * 두 응답을 겹쳐 실행하고 실패한 쪽의 예외를 돌려준다.
-     * 다른 연결로 업무 행을 먼저 잠가 두면, 두 요청이 모두 잠금 앞에서 기다리게 되어 실제로 겹친다.
-     */
+    @Test
+    @DisplayName("같은 회의록 작업을 동시에 두 번 확정하면 하나만 성공하고 업무는 1건이다")
+    void concurrentCreateFromMinutes() throws Exception {
+        Callable<Object> confirm = () -> creation.createFromMinutes(ROOM, 30L, 40L, ME,
+                List.of(candidate("c1", null)), List.of());
+
+        // share 잠금은 조회는 허용하고 INSERT만 막는다. 두 요청이 모두 "아직 없음"을 확인한 뒤에 겹치게 된다
+        List<Throwable> failures = runConcurrently("lock table tasks in share mode", confirm, confirm);
+
+        assertThat(failures).singleElement().isInstanceOfSatisfying(ApiException.class,
+                e -> assertThat(e.code()).isEqualTo(ErrorCode.INVALID_STATE));
+        assertThat(count("tasks")).isEqualTo(1);
+        assertThat(count("task_steps")).isEqualTo(1);
+        assertThat(count("task_events")).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("에이전트 제안이 동시에 두 번 오면 하나만 성공하고 제안은 1개다")
+    void concurrentProposeByAgent() throws Exception {
+        long taskId = createTask();
+        Callable<Object> propose = () -> assignments.proposeByAgent(ROOM, taskId, MATE, "에이전트 제안");
+
+        List<Throwable> failures = runConcurrently(lockTaskSql(taskId), propose, propose);
+
+        assertThat(failures).singleElement().isInstanceOfSatisfying(ApiException.class,
+                e -> assertThat(e.code()).isEqualTo(ErrorCode.INVALID_STATE));
+        assertThat(count("task_assignments")).isEqualTo(1);
+    }
+
+    // 두 응답을 겹쳐 실행하고 실패한 쪽의 예외를 돌려준다
     private List<Throwable> respondConcurrently(long taskId, long offerId, boolean first, boolean second)
+            throws Exception {
+        return runConcurrently(lockTaskSql(taskId), responding(taskId, offerId, first),
+                responding(taskId, offerId, second));
+    }
+
+    private Callable<Object> responding(long taskId, long offerId, boolean accept) {
+        return () -> assignments.respond(ROOM, taskId, offerId, MATE, accept, null);
+    }
+
+    private static String lockTaskSql(long taskId) {
+        return "select id from tasks where id = " + taskId + " for update";
+    }
+
+    /**
+     * 두 호출을 겹쳐 실행하고 실패한 쪽의 예외를 돌려준다.
+     * 다른 연결로 먼저 잠가 두면, 두 요청이 모두 잠금 앞에서 기다리게 되어 실제로 겹친다.
+     */
+    private List<Throwable> runConcurrently(String lockSql, Callable<?> first, Callable<?> second)
             throws Exception {
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try (Connection lock = dataSource.getConnection()) {
             lock.setAutoCommit(false);
             List<Future<?>> futures = new ArrayList<>();
-            try (PreparedStatement statement = lock.prepareStatement("select id from tasks where id = ? for update")) {
-                statement.setLong(1, taskId);
-                statement.executeQuery();
-                for (boolean accept : new boolean[] {first, second}) {
-                    Callable<Object> call = () -> {
-                        assignments.respond(ROOM, taskId, offerId, MATE, accept, null);
-                        return null;
-                    };
-                    futures.add(pool.submit(call));
-                }
+            try (Statement statement = lock.createStatement()) {
+                statement.execute(lockSql);
+                futures.add(pool.submit(first));
+                futures.add(pool.submit(second));
                 awaitLockWaiters(futures);
             } finally {
                 lock.commit();

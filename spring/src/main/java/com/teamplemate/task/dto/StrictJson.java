@@ -34,6 +34,18 @@ final class StrictJson {
         }
     }
 
+    /** JSON의 true, false만 받는다("true"나 1은 거절). */
+    static final class TrueOrFalse extends ValueDeserializer<Boolean> {
+
+        @Override
+        public Boolean deserialize(JsonParser parser, DeserializationContext context) {
+            if (parser.hasToken(JsonToken.VALUE_TRUE) || parser.hasToken(JsonToken.VALUE_FALSE)) {
+                return parser.getBooleanValue();
+            }
+            return context.reportInputMismatch(Boolean.class, "true 또는 false여야 합니다.");
+        }
+    }
+
     /** JSON 정수만 받는다. int 범위를 넘으면 getIntValue가 거절한다. */
     static final class WholeNumber extends ValueDeserializer<Integer> {
 

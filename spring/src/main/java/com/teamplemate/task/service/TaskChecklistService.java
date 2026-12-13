@@ -1,0 +1,187 @@
+/*
+ * 체크리스트 유스케이스(F-10, A061 구성 수정, A062 단계 완료·취소, 설계 §5).
+ *
+ * 누가 부르나: TaskController.
+ * 무엇을 부르나: TaskEditGuard(잠금·권한·version), TaskStepRepository, TaskProgressPolicy(상태 계산),
+ *               TaskEventRecorder, RoomClockPort, TaskQueryService(응답 만들기).
+ * 상태는 요청에서 받지 않고 항상 단계 수로 계산한다(CLAUDE.md 7절). 단계만 바뀌어도 업무 version은 1 오른다.
+ */
+package com.teamplemate.task.service;
+
+import com.teamplemate.shared.error.ApiException;
+import com.teamplemate.shared.error.ErrorCode;
+import com.teamplemate.shared.port.CurrentMemberPort.CurrentMember;
+import com.teamplemate.shared.port.RoomClockPort;
+import com.teamplemate.task.dto.StepTexts;
+import com.teamplemate.task.dto.TaskResponse;
+import com.teamplemate.task.entity.Task;
+import com.teamplemate.task.entity.TaskEventKind;
+import com.teamplemate.task.entity.TaskStatus;
+import com.teamplemate.task.entity.TaskStep;
+import com.teamplemate.task.repository.TaskRepository;
+import com.teamplemate.task.repository.TaskStepRepository;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class TaskChecklistService {
+
+    private final TaskEditGuard guard;
+    private final TaskRepository tasks;
+    private final TaskStepRepository steps;
+    private final TaskProgressPolicy progressPolicy;
+    private final TaskEventRecorder recorder;
+    private final TaskQueryService queries;
+    private final RoomClockPort clock;
+
+    public TaskChecklistService(TaskEditGuard guard, TaskRepository tasks, TaskStepRepository steps,
+            TaskProgressPolicy progressPolicy, TaskEventRecorder recorder, TaskQueryService queries,
+            RoomClockPort clock) {
+        this.guard = guard;
+        this.tasks = tasks;
+        this.steps = steps;
+        this.progressPolicy = progressPolicy;
+        this.recorder = recorder;
+        this.queries = queries;
+        this.clock = clock;
+    }
+
+    /**
+     * 체크리스트를 요청한 구성으로 바꾼다(A061). id가 있는 단계는 유지하고, 없는 것은 새로 만들고,
+     * 빠진 것은 지운다. 완료한 단계의 문구를 바꾸면 완료를 해제한다(확인한 내용이 달라졌기 때문).
+     * 구성이 그대로면 version과 이력을 늘리지 않는다.
+     *
+     * @return 바꾼 뒤의 업무
+     * @throws ApiException 같은 id가 두 번 오면 VALIDATION_ERROR, 이 업무의 단계가 아닌 id면
+     *                      RESOURCE_NOT_FOUND, 나머지는 TaskEditGuard와 같다
+     */
+    @Transactional
+    public TaskResponse replace(long roomId, long taskId, CurrentMember actor, StepTexts request) {
+        Task task = guard.lockForEdit(roomId, taskId, actor, request.version());
+        List<TaskStep> current = stepsOf(taskId);
+        Map<Long, TaskStep> byId = current.stream().collect(Collectors.toMap(TaskStep::getId, Function.identity()));
+
+        // 아무것도 바꾸기 전에 id부터 확인한다
+        Set<Long> keptIds = new HashSet<>();
+        for (StepTexts.Step wanted : request.steps()) {
+            if (wanted.id() != null && !keptIds.add(Long.valueOf(wanted.id()))) {
+                throw new ApiException(ErrorCode.VALIDATION_ERROR, "같은 단계가 두 번 있습니다.");
+            }
+        }
+        if (!byId.keySet().containsAll(keptIds)) {
+            throw new ApiException(ErrorCode.RESOURCE_NOT_FOUND);
+        }
+
+        // 이력에는 바꾸기 전 구성을 남겨야 하므로 엔티티를 고치기 전에 옮겨 적는다
+        List<Map<String, Object>> before = snapshot(current);
+        List<TaskStep> result = new ArrayList<>();
+        for (int position = 0; position < request.steps().size(); position++) {
+            StepTexts.Step wanted = request.steps().get(position);
+            if (wanted.id() == null) {
+                result.add(steps.save(TaskStep.create(taskId, wanted.text(), position)));
+                continue;
+            }
+            TaskStep step = byId.get(Long.valueOf(wanted.id()));
+            if (!step.getText().equals(wanted.text())) {
+                step.rename(wanted.text());
+                step.uncheck();
+            }
+            step.moveTo(position);
+            result.add(step);
+        }
+        steps.deleteAll(current.stream().filter(step -> !keptIds.contains(step.getId())).toList());
+
+        List<Map<String, Object>> after = snapshot(result);
+        if (!before.equals(after)) {
+            // 순서만 바뀐 경우에도 before/after의 배열 순서가 달라 여기로 온다
+            Instant at = clock.roomNow(roomId);
+            TaskStatus previous = applyProgress(task, result, at);
+            recorder.record(taskId, actor.memberId(), TaskEventKind.EDITED,
+                    Map.of("before", before, "after", after), at);
+            recordTransition(task, previous, actor, at);
+            tasks.flush();
+        }
+        return queries.get(roomId, taskId);
+    }
+
+    /**
+     * 단계 하나를 완료하거나 취소한다(A062). 이미 요청한 상태면 처음 확인한 사람과 시각을 그대로 두고,
+     * version과 이력도 늘리지 않는다(기여 리포트의 근거가 덮이지 않게).
+     *
+     * @return 바꾼 뒤의 업무
+     * @throws ApiException 이 업무의 단계가 아니면 RESOURCE_NOT_FOUND, 나머지는 TaskEditGuard와 같다
+     */
+    @Transactional
+    public TaskResponse check(long roomId, long taskId, long stepId, CurrentMember actor, int version,
+            boolean completed) {
+        Task task = guard.lockForEdit(roomId, taskId, actor, version);
+        List<TaskStep> current = stepsOf(taskId);
+        TaskStep step = current.stream()
+                .filter(found -> found.getId() == stepId)
+                .findFirst()
+                .orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
+
+        if ((step.getCompletedAt() != null) != completed) {
+            // 완료 시각은 데모 시간 이동(F-17)을 따르는 방 시각이다
+            Instant at = clock.roomNow(roomId);
+            if (completed) {
+                step.check(actor.memberId(), at);
+            } else {
+                step.uncheck();
+            }
+            TaskStatus previous = applyProgress(task, current, at);
+            recorder.record(taskId, actor.memberId(),
+                    completed ? TaskEventKind.STEP_CHECKED : TaskEventKind.STEP_UNCHECKED,
+                    Map.of("stepId", String.valueOf(stepId), "text", step.getText()), at);
+            recordTransition(task, previous, actor, at);
+            tasks.flush();
+        }
+        return queries.get(roomId, taskId);
+    }
+
+    private List<TaskStep> stepsOf(long taskId) {
+        return steps.findByTaskIdInOrderByPositionAscIdAsc(List.of(taskId));
+    }
+
+    // 단계로 상태를 다시 계산해 반영하고 바꾸기 전 상태를 돌려준다. 이력 저장(flush)보다 먼저 불러야 한다
+    private TaskStatus applyProgress(Task task, List<TaskStep> taskSteps, Instant at) {
+        TaskStatus previous = task.getStatus();
+        int completed = (int) taskSteps.stream().filter(step -> step.getCompletedAt() != null).count();
+        task.applyProgress(progressPolicy.status(completed, taskSteps.size()));
+        // 상태가 그대로여도 업무 version은 올라가야 한다
+        task.touch(at);
+        return previous;
+    }
+
+    // DONE에 들어가면 COMPLETED, DONE에서 나오면 REOPENED를 남긴다
+    private void recordTransition(Task task, TaskStatus previous, CurrentMember actor, Instant at) {
+        TaskStatus now = task.getStatus();
+        if ((previous == TaskStatus.DONE) == (now == TaskStatus.DONE)) {
+            return;
+        }
+        recorder.record(task.getId(), actor.memberId(),
+                now == TaskStatus.DONE ? TaskEventKind.COMPLETED : TaskEventKind.REOPENED,
+                Map.of("before", previous.name(), "after", now.name()), at);
+    }
+
+    // 이력용 사본. 완료가 해제되거나 지워지는 단계의 확인자를 남긴다
+    private static List<Map<String, Object>> snapshot(List<TaskStep> taskSteps) {
+        return taskSteps.stream().map(step -> {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", String.valueOf(step.getId()));
+            item.put("text", step.getText());
+            item.put("completedByMemberId",
+                    step.getCompletedByMemberId() == null ? null : String.valueOf(step.getCompletedByMemberId()));
+            return item;
+        }).toList();
+    }
+}
