@@ -1,0 +1,30 @@
+[project]
+name = "teamplemate-ai"
+version = "0.1.0"
+description = "팀플메이트 AI 서버 (FastAPI + LangGraph)"
+requires-python = "==3.12.16"
+dependencies = [
+    "fastapi==0.165.2",
+    "uvicorn[standard]",
+    "pydantic==2.14.4",
+    "pydantic-settings",
+    "langgraph==1.2.25",
+    "langgraph-checkpoint-postgres",
+    "psycopg[binary,pool]",
+    "openai==3.66.0",
+    "httpx",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+pythonpath = ["."]
