@@ -420,7 +420,8 @@ class ToolBudgetTest {
         body.put("reason", SECRET);
         body.put("reasonSummary", SECRET);
 
-        assertThat(status("propose_assignee", body)).isEqualTo(200);
+        // 비공개 실행은 할 일을 바꿀 수 없어 403이다. 거절된 호출의 기록에도 원문이 남으면 안 된다
+        assertThat(status("propose_assignee", body)).isEqualTo(403);
 
         assertThat(lastReason(COMPLAINT_RUN)).isNotBlank().doesNotContain(SECRET);
     }

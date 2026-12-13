@@ -11,6 +11,7 @@ import com.teamplemate.conversation.port.FakePushPort;
 import com.teamplemate.shared.port.FakeCurrentMemberPort;
 import com.teamplemate.shared.port.FakeRoomClockPort;
 import com.teamplemate.task.port.FakeAssigneeCandidatePort;
+import com.teamplemate.task.port.FakeReassignVotePort;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
@@ -53,5 +54,11 @@ public class BFakePortConfig {
     @Primary
     FakeMemberDisplayNamePort fakeMemberDisplayNamePort() {
         return new FakeMemberDisplayNamePort();
+    }
+
+    @Bean
+    @Primary
+    FakeReassignVotePort fakeReassignVotePort() {
+        return new FakeReassignVotePort();
     }
 }
