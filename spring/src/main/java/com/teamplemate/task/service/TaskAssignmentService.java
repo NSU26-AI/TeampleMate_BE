@@ -2,7 +2,7 @@
  * 담당 제안·응답·순위 유스케이스(F-10, 설계 §5 제안·응답, A063·A064).
  *
  * 누가 부르나: TaskController(A063 제안 이력, A064 수락·거절), TaskCreationService(직접 지정·자원자 제안),
- *              내부 도구 API(A094 순위, A101 에이전트 제안. 컨트롤러는 다음 작업).
+ *              내부 도구 API(TaskToolController: A094 순위, A101 에이전트 제안).
  * 무엇을 부르나: task 도메인의 저장소, AssigneeCandidatePort(후보 정보, A 도메인),
  *               AssignmentScorePolicy(점수·순위), TaskEventRecorder, RoomClockPort(방 기준 시각).
  *

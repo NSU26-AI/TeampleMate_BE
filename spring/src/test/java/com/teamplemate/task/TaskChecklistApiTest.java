@@ -321,6 +321,75 @@ class TaskChecklistApiTest {
         assertThat(version(taskId)).isEqualTo(version);
     }
 
+    @Test
+    @DisplayName("체크리스트 수정에 다른 업무의 step id가 있으면 404이고 두 업무 모두 그대로")
+    void replaceWithStepOfAnotherTaskNotFound() throws Exception {
+        long taskId = assignedTask("목차");
+        long otherTask = createTask("남의 단계");
+        long ownStep = stepIds(taskId).get(0);
+        long foreignStep = stepIds(otherTask).get(0);
+        signInMate();
+        int version = version(taskId);
+        List<String> before = events(taskId);
+
+        assertNotFound(replace(taskId, List.of(step(ownStep, "목차"), step(foreignStep, "가로채기"))));
+
+        assertThat(stepTexts(taskId)).containsExactly("목차");
+        assertThat(stepTexts(otherTask)).containsExactly("남의 단계");
+        assertThat(version(taskId)).isEqualTo(version);
+        assertThat(events(taskId)).isEqualTo(before);
+    }
+
+    @Test
+    @DisplayName("체크리스트 수정에 같은 step id가 두 번 있으면 400이고 구성은 그대로")
+    void replaceWithDuplicatedStepIdRejected() throws Exception {
+        long taskId = assignedTask("목차", "초안");
+        long stepId = stepIds(taskId).get(0);
+        signInMate();
+        int version = version(taskId);
+        List<String> before = events(taskId);
+
+        assertInvalid(replace(taskId, List.of(step(stepId, "목차"), step(stepId, "목차 복사"))));
+
+        assertThat(stepTexts(taskId)).containsExactly("목차", "초안");
+        assertThat(version(taskId)).isEqualTo(version);
+        assertThat(events(taskId)).isEqualTo(before);
+    }
+
+    @Test
+    @DisplayName("지금 구성 그대로인 체크리스트 수정은 version과 이력을 늘리지 않는다")
+    void unchangedStepsKeepVersionAndEvents() throws Exception {
+        long taskId = assignedTask("목차", "초안");
+        List<Long> steps = stepIds(taskId);
+        signInMate();
+        check(taskId, steps.get(0), true).andExpect(status().isOk());
+        int version = version(taskId);
+        List<String> before = events(taskId);
+
+        replace(taskId, List.of(step(steps.get(0), "목차"), step(steps.get(1), "초안")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.version").value(version))
+                .andExpect(jsonPath("$.steps[0].completedByMemberId").value("11"));
+
+        assertThat(version(taskId)).isEqualTo(version);
+        assertThat(events(taskId)).isEqualTo(before);
+    }
+
+    @Test
+    @DisplayName("completed가 문자열 \"true\"면 400이고 단계는 체크되지 않는다")
+    void completedAsStringRejected() throws Exception {
+        long taskId = assignedTask("목차");
+        long stepId = stepIds(taskId).get(0);
+        signInMate();
+        int version = version(taskId);
+
+        assertInvalid(send(put("/api/v1/rooms/{r}/tasks/{t}/steps/{s}/completion", ROOM, taskId, stepId),
+                Map.of("version", version, "completed", "true")));
+
+        assertThat(checkedCount(taskId)).isZero();
+        assertThat(version(taskId)).isEqualTo(version);
+    }
+
     // ---------------------------------------------------------------------------
     // A059 할 일 수정
     // ---------------------------------------------------------------------------
@@ -383,6 +452,24 @@ class TaskChecklistApiTest {
         assertThat(jdbc.queryForList("select rubric_item_id from task_rubric_links where task_id = ? "
                 + "order by rubric_item_id", Long.class, taskId)).containsExactly(2L, 3L);
         assertThat(events(taskId).subList(before, events(taskId).size())).containsExactly("EDITED");
+    }
+
+    @Test
+    @DisplayName("지금 값과 같은 PATCH는 version과 이력을 늘리지 않는다")
+    void unchangedPatchKeepsVersionAndEvents() throws Exception {
+        long taskId = assignedTask("목차");
+        signInMate();
+        int version = version(taskId);
+        List<String> before = events(taskId);
+
+        // 마감은 같은 시각을 다른 offset으로 보낸다
+        patchTask(taskId, Map.of("title", "발표 자료 만들기", "dueAt", "2026-12-20T18:00:00+09:00",
+                "requiredSkills", List.of("ppt"), "estimatedMinutes", 90))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.version").value(version));
+
+        assertThat(version(taskId)).isEqualTo(version);
+        assertThat(events(taskId)).isEqualTo(before);
     }
 
     @Test
