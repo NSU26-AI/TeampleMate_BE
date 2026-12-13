@@ -1,0 +1,101 @@
+name: "기술 기록"
+description: "기술 선택의 근거와 구현·문제 해결 과정을 기록합니다."
+title: "[TECH] "
+labels: ["type:docs", "type:tech-record"]
+projects: ["NSU26-AI/2"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        기록 하나를 Issue 하나로 관리합니다. 제목과 배경만 적어 먼저 등록하고 나머지는 같은 Issue 본문을 수정하며 채워도 됩니다.
+        Project에서는 글의 작성 상태에 따라 `작성 예정 → 작성 중 → 검토 중 → 기록 완료`로 옮깁니다.
+        예시 제목: `[TECH] 카카오 로그인 선택과 구현 기록`
+  - type: textarea
+    id: background
+    attributes:
+      label: "배경과 해결할 문제"
+      description: "어떤 상황에서 이 기술이 필요했는지 적습니다."
+      placeholder: "서비스 요구사항, 해결할 문제, 일정·인력·운영 제약 등"
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: "검토한 대안"
+      description: "실제로 검토한 선택지를 같은 기준으로 비교합니다."
+      value: |
+        | 대안 | 장점 | 제약 | 판단 근거 |
+        | --- | --- | --- | --- |
+        | | | | |
+        | | | | |
+    validations:
+      required: false
+  - type: textarea
+    id: decision
+    attributes:
+      label: "선택 이유와 트레이드오프"
+      description: "선택한 이유, 얻는 점, 감수하는 제약을 적습니다. 확인한 사실과 가정을 구분합니다."
+      value: |
+        ### 선택한 방식과 이유
+        -
+
+        ### 얻는 점과 감수하는 제약
+        -
+
+        ### 다시 검토할 조건
+        -
+    validations:
+      required: false
+  - type: textarea
+    id: implementation
+    attributes:
+      label: "설계와 구현"
+      description: "실제 처리 흐름, 주요 설계 이유, 코드·PR 링크를 남깁니다. 비밀값은 적지 않습니다."
+      value: |
+        ### 처리 흐름
+        1.
+
+        ### 주요 설계와 설정
+        -
+
+        ### 코드·PR 링크
+        -
+    validations:
+      required: false
+  - type: textarea
+    id: troubleshooting
+    attributes:
+      label: "문제와 해결"
+      description: "구현 중 겪은 문제를 적습니다. 아직 해결하지 못했다면 현재 상황을 남깁니다."
+      value: |
+        - 증상:
+        - 원인:
+        - 해결 방법:
+        - 확인 결과:
+    validations:
+      required: false
+  - type: textarea
+    id: verification
+    attributes:
+      label: "검증 결과와 남은 과제"
+      description: "실제로 확인한 결과만 적고 미검증 사항과 후속 작업을 따로 남깁니다."
+      value: |
+        ### 확인 방법과 실제 결과
+        -
+
+        ### 미검증 사항·제약
+        -
+
+        ### 후속 작업
+        -
+    validations:
+      required: false
+  - type: textarea
+    id: references
+    attributes:
+      label: "참고 자료"
+      description: "공식 문서와 참고한 자료의 링크를 남깁니다."
+      value: |
+        -
+    validations:
+      required: false
