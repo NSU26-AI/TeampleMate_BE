@@ -332,6 +332,21 @@ class ReassignVoteApiTest {
     }
 
     @Test
+    @DisplayName("newDueAt이 방의 현재 시각보다 이전이면 현재 마감보다 늦어도 400 VALIDATION_ERROR, 투표·메시지 없음")
+    void newDueAtMustNotBeInThePast() throws Exception {
+        long taskId = assignedTask(ROOM, MATE);
+        // 마감이 이미 지난 할 일. 마감(이틀 전)보다는 늦고 지금보다는 이른 시각으로 미루려 한다
+        jdbc.update("update tasks set due_at = ?::timestamptz where id = ?",
+                NOW.minusSeconds(2 * 86_400).toString(), taskId);
+        List<Map<String, Object>> wrong = options(taskId);
+        wrong.get(0).put("newDueAt", NOW.minusSeconds(86_400).toString());
+
+        assertError(send(request(ROOM, newRun(ROOM), taskId, wrong)), 400, "VALIDATION_ERROR");
+
+        assertNothingCreated();
+    }
+
+    @Test
     @DisplayName("targetMemberId가 활성 후보가 아니거나 현재 담당자면 거절, 투표·메시지 없음")
     void targetMustBeOtherActiveMember() throws Exception {
         long taskId = assignedTask(ROOM, MATE);

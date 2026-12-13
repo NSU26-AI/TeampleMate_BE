@@ -62,7 +62,7 @@ public class MessageToolController {
                         request.text(), runId)
                 : messages.postTeam(new NewTeamMessage(roomId, SenderKind.AGENT, null, MessageKind.SUMMARY,
                         request.text(), null, runId, null));
-        return MessageResponse.of(sent, runs.teamRunIds(List.of(runId)).contains(runId));
+        return MessageResponse.of(sent, runs.traceableRunIds(List.of(runId)).contains(runId));
     }
 
     /** A100. 같은 답장을 같은 분류로 다시 보내면 효과 없이 200이다. */

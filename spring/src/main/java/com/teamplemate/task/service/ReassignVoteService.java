@@ -74,15 +74,16 @@ public class ReassignVoteService {
                 .orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
         long assigneeId = requireReassignable(task);
 
+        Instant now = clock.roomNow(roomId);
         Instant closesAt = request.closesAt().toInstant();
-        if (!closesAt.isAfter(clock.roomNow(roomId))) {
+        if (!closesAt.isAfter(now)) {
             throw invalid("투표 마감은 지금보다 뒤여야 합니다.");
         }
         ReassignVotePort.Options options = options(request.options());
         for (ReassignVotePort.Option option : options.values()) {
             // 새 동작이 생기면 컴파일러가 검증을 빠뜨리지 않게 알려 준다
             switch (option.action()) {
-                case POSTPONE -> requireLaterDue(task, option.newDueAt());
+                case POSTPONE -> requireLaterDue(task, option.newDueAt(), now);
                 case HANDOVER -> requireOtherMember(task, assigneeId, option.targetMemberId());
                 case REDUCE_SCOPE -> requireOwnSteps(task, option.remainingStepIds());
             }
@@ -123,7 +124,11 @@ public class ReassignVoteService {
         }
     }
 
-    private void requireLaterDue(Task task, Instant newDueAt) {
+    private void requireLaterDue(Task task, Instant newDueAt, Instant now) {
+        // 마감이 이미 지난 할 일은 지금 마감보다 뒤여도 과거일 수 있다
+        if (!newDueAt.isAfter(now)) {
+            throw invalid("새 마감은 지금보다 뒤여야 합니다.");
+        }
         if (!newDueAt.isAfter(task.getDueAt())) {
             throw invalid("새 마감은 지금 마감보다 뒤여야 합니다.");
         }

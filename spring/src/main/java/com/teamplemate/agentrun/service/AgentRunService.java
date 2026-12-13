@@ -2,7 +2,7 @@
  * 에이전트 실행(agent_runs)의 시작과 도구 호출 기록(agent_steps)을 맡는 서비스.
  *
  * 누가 부르나: 트리거를 만드는 쪽(start), ToolCallAspect(reserveStep, completeStep, isComplaintBatch),
- *              conversation의 메시지 응답 생성(teamRunIds).
+ *              conversation의 메시지 응답 생성(traceableRunIds)과 판단 기록 조회.
  * 무엇을 부르나: agentrun의 repository, 방 시계(RoomClockPort).
  *
  * 지키는 규칙: 실행 한 번에 도구 8회·쓰기 3회(PRD, CLAUDE.md 7절).
@@ -63,9 +63,20 @@ public class AgentRunService {
     }
 
     /**
-     * 주어진 실행 중 팀에 공개되는(TEAM) 것의 ID. 팀 대화의 "판단 기록 보기" 가능 여부에 쓴다.
-     * 비공개 실행의 기록은 팀에 보여 주지 않는다.
+     * 주어진 실행 중 팀 대화에서 "판단 기록 보기"를 열 수 있는 것의 ID.
+     * 비공개 실행과 고충 처리(COMPLAINT_BATCH) 실행은 뺀다. 연결이 보이기만 해도 고충이 접수됐다는
+     * 사실이 드러나기 때문이다(openapi Trace).
      */
+    @Transactional(readOnly = true)
+    public Set<Long> traceableRunIds(Collection<Long> runIds) {
+        return runs.findAllById(runIds).stream()
+                .filter(run -> run.getVisibility() == RunVisibility.TEAM
+                        && run.getTriggerKind() != TriggerType.COMPLAINT_BATCH)
+                .map(AgentRun::getId)
+                .collect(Collectors.toSet());
+    }
+
+    /** 주어진 실행 중 팀에 공개되는(TEAM) 것의 ID. 도구 권한 확인(requireTeamRun)에 쓴다. */
     @Transactional(readOnly = true)
     public Set<Long> teamRunIds(Collection<Long> runIds) {
         return runs.findAllById(runIds).stream()

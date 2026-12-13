@@ -2,6 +2,7 @@
 package com.teamplemate.agentrun.repository;
 
 import com.teamplemate.agentrun.entity.AgentStep;
+import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 
@@ -12,6 +13,9 @@ public interface AgentStepRepository extends JpaRepository<AgentStep, Long> {
 
     /** 그중 쓰기 도구 호출 수. */
     int countByRunIdAndWriteTrue(long runId);
+
+    /** 이 실행의 도구 호출을 호출 순번대로. */
+    List<AgentStep> findByRunIdOrderBySequence(long runId);
 
     Optional<AgentStep> findByRunIdAndSequence(long runId, int sequence);
 }

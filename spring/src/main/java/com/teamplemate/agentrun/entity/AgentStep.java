@@ -71,6 +71,12 @@ public class AgentStep extends BaseEntity {
         this.resultCode = resultCode;
     }
 
+    /** 도구가 성공했는지. 거절됐거나 아직 끝나지 않았으면 false. */
+    public boolean succeeded() {
+        // ToolCallAspect가 성공한 호출에 적는 코드
+        return "OK".equals(resultCode);
+    }
+
     public long getRunId() {
         return runId;
     }
