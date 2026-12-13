@@ -23,7 +23,7 @@ from pydantic import BaseModel
 class ToolSpec:
     """LLM에 노출할 도구 정의."""
 
-    # args_model의 docstring은 strict 스키마의 description으로 모델에게 전송되므로
+    # args_model의 docstring은 인자 JSON Schema의 description으로 모델에게 전송되므로
     # 모델이 읽을 문장만 쓴다. runId·roomId는 SpringToolClient가 실행 컨텍스트에서
     # 채우므로 args_model 필드로 넣지 않는다.
 
@@ -47,7 +47,8 @@ class ToolCall:
     name: str
     # AI가 채운 인자 값. 형식 검사 전이라 믿으면 안 된다
     args: dict[str, Any]
-    # OpenAI가 붙인 호출 번호. 결과를 돌려줄 때 "이 호출의 답"이라고 짝을 맞추는 데 쓴다
+    # 모델이 붙인 호출 번호. 결과를 돌려줄 때 "이 호출의 답"이라고 짝을 맞추는 데 쓴다.
+    # 모델이 번호를 주지 않으면 빈 문자열이다
     call_id: str
 
 
@@ -57,6 +58,6 @@ class ToolChoice:
 
     # None이면 AI가 "더 할 일이 없다"고 판단한 것이다 → 실행을 끝낸다
     call: ToolCall | None
-    # 다음 요청의 input에 그대로 이어 붙일 응답 항목
-    # OpenAI에 저장을 끄고(store=False) 쓰므로 지난 대화를 우리가 직접 들고 있어야 한다
+    # 다음 요청의 입력에 그대로 이어 붙일 응답 항목 (Gemini의 Content 모양 dict)
+    # 서버가 대화를 기억하지 않으므로 지난 대화를 우리가 직접 들고 있어야 한다
     output_items: list[dict[str, Any]]

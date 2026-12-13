@@ -11,8 +11,8 @@ dependencies = [
     "langgraph==1.2.25",
     "langgraph-checkpoint-postgres",
     "psycopg[binary,pool]",
-    "openai==3.66.0",
     "httpx",
+    "google-genai==3.9.0",
 ]
 
 [dependency-groups]

@@ -2,7 +2,7 @@
 
 Spring의 @ConfigurationProperties에 해당한다. Settings()를 만들면 환경변수와
 .env 파일에서 값을 읽어 채운다. 필드 이름의 대문자가 환경변수 이름이다.
-(openai_api_key ↔ OPENAI_API_KEY)
+(gemini_api_key ↔ GEMINI_API_KEY)
 
 아직 Settings를 만들어 쓰는 곳은 없다. LLMClient, SpringToolClient, 체크포인터를
 조립할 때 여기 값을 넘긴다.
@@ -24,7 +24,7 @@ class Settings(BaseSettings):
 
     # SecretStr: 출력하면 ****로 보인다. 실제 값은 .get_secret_value()로 꺼낸다
     # "X | None = None"은 없어도 되는 값 (Java의 Optional)
-    openai_api_key: SecretStr | None = None
+    gemini_api_key: SecretStr | None = None
     # 접속 문자열에 비밀번호가 들어 있어 repr에서 뺀다
     # (repr은 toString 같은 것. 단 model_dump()에는 값이 나오므로 설정을 통째로 로그에 남기지 않는다)
     database_url: str | None = Field(default=None, repr=False)
@@ -33,4 +33,4 @@ class Settings(BaseSettings):
     # AI 서버가 Spring 도구 API를 부를 때 쓰는 토큰
     spring_service_token: SecretStr | None = None
     # 모델 이름은 이 한 곳에서만 정한다 (ai.md 7절)
-    model_id: str = "gpt-6.1-terra"
+    model_id: str = "gemini-3.5-flash-lite"

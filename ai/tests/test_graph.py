@@ -11,14 +11,20 @@ LangGraph 용어
 - step: 실행 안의 도구 호출 순번. run_id와 함께 멱등키가 된다.
 
 _READ/_WRITE는 모델이 골랐다고 가정하는 (도구 이름, 인자)다.
+
+input_items의 모양(Gemini의 Content)
+- 모델의 응답: {"role": "model", "parts": [..., {"function_call": {id, name, args}}]}
+- 도구 결과:   {"role": "user", "parts": [{"function_response": {id, name, response}}]}
 """
 
+import ast
 import asyncio
 import copy
-import json
+import inspect
 from typing import Any
 
 import pytest
+from google.genai import types
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import BaseModel, Field
 
@@ -32,7 +38,7 @@ _THREAD_ID = "room:7"
 _MAX_DECISIONS = 30
 
 
-# ReadArgs·SendArgs는 도구 인자 모델이라 docstring이 strict 스키마에 실릴 수 있어 # 주석만 쓴다.
+# ReadArgs·SendArgs는 도구 인자 모델이라 docstring이 스키마에 실릴 수 있어 # 주석만 쓴다.
 # alias는 openapi 필드명(memberId)이다(Java의 @JsonProperty).
 class ReadArgs(BaseModel):
     member_id: str = Field(alias="memberId")
@@ -79,7 +85,15 @@ class FakeDecide:
     실제로는 LLMClient.choose_tool이 하는 '무엇을 할지' 판단의 대역이다.
     """
 
-    def __init__(self, *picks: Pick, repeat: Pick = None, first_no: int = 1) -> None:
+    def __init__(
+        self,
+        *picks: Pick,
+        repeat: Pick = None,
+        first_no: int = 1,
+        with_id: bool = True,
+    ) -> None:
+        # with_id=False는 function_call에 id가 없는 응답(call_id="")을 흉내 낸다
+        self._with_id = with_id
         self._picks = list(picks)
         self._repeat = repeat
         self._no = first_no
@@ -101,28 +115,28 @@ class FakeDecide:
         if pick is None:
             choice = ToolChoice(
                 call=None,
-                output_items=[
-                    {
-                        "type": "message",
-                        "id": f"msg_{no}",
-                        "role": "assistant",
-                        "content": [],
-                    }
-                ],
+                output_items=[{"role": "model", "parts": [{"text": f"msg_{no}"}]}],
             )
         else:
             name, args = pick
-            call_id = f"call_{no}"
+            call_id = f"call_{no}" if self._with_id else ""
+            function_call: dict[str, Any] = {"name": name, "args": copy.deepcopy(args)}
+            if call_id:
+                function_call["id"] = call_id
             choice = ToolChoice(
                 call=ToolCall(name=name, args=copy.deepcopy(args), call_id=call_id),
+                # 추론 part와 도구 호출 part가 한 content에 담긴다. 서명은 base64 문자열
                 output_items=[
-                    {"type": "reasoning", "id": f"rs_{no}", "summary": []},
                     {
-                        "type": "function_call",
-                        "call_id": call_id,
-                        "name": name,
-                        "arguments": json.dumps(args),
-                    },
+                        "role": "model",
+                        "parts": [
+                            {"text": f"rs_{no}", "thought": True},
+                            {
+                                "function_call": function_call,
+                                "thought_signature": "c2ln",
+                            },
+                        ],
+                    }
                 ],
             )
         self.choices.append(choice)
@@ -222,19 +236,41 @@ async def _run(decide: FakeDecide, execute: FakeExecute) -> Any:
     return await _start(_build(decide, execute))
 
 
+def _response_of(item: dict[str, Any]) -> dict[str, Any]:
+    """도구 결과 항목에서 function_response를 꺼낸다. 모양이 다르면 여기서 실패한다."""
+    assert item.get("role") == "user", "도구 결과 항목이 아닙니다"
+    (part,) = item["parts"]  # part는 정확히 1개
+    assert set(part) == {"function_response"}
+    return part["function_response"]
+
+
 def _outputs(state: Any) -> dict[str, str]:
-    """call_id별 function_call_output. 모든 function_call에 짝이 하나씩 있는지도 확인한다."""
+    """call_id별 도구 결과 문자열. 모든 function_call에 짝이 하나씩 있는지도 확인한다.
+
+    Gemini는 function_call이 담긴 model content 바로 뒤에 같은 id·name의 function_response가
+    있어야 다음 요청을 받는다.
+    """
     items = state["input_items"]
-    # Responses API는 function_call마다 같은 call_id의 결과가 있어야 다음 요청을 받는다
-    calls = [item["call_id"] for item in items if item.get("type") == "function_call"]
-    outputs = [
-        item for item in items if item.get("type") == "function_call_output"
-    ]
-    assert [item["call_id"] for item in outputs] == calls
-    for item in outputs:
-        # Responses API의 output은 문자열이어야 한다
-        assert isinstance(item["output"], str)
-    return {item["call_id"]: item["output"] for item in outputs}
+    outputs: dict[str, str] = {}
+    call_count = response_count = 0
+    for index, item in enumerate(items):
+        parts = item["parts"]
+        response_count += sum("function_response" in part for part in parts)
+        for part in parts:
+            if "function_call" not in part:
+                continue
+            call_count += 1
+            call = part["function_call"]
+            assert index + 1 < len(items), "function_call 뒤에 결과가 없습니다"
+            response = _response_of(items[index + 1])
+            assert response["name"] == call["name"]
+            assert response.get("id") == call.get("id")
+            assert set(response["response"]) == {"output"}
+            assert isinstance(response["response"]["output"], str)
+            outputs[call.get("id", "")] = response["response"]["output"]
+    # 호출 없는 결과가 끼어 있지 않다
+    assert response_count == call_count
+    return outputs
 
 
 # --- 기본 흐름 ---
@@ -299,9 +335,58 @@ async def test_output_items와_도구_결과를_순서대로_이어_붙인다() 
         (second, "call_1", "busy-marker"),
         (third, "call_2", "msg-marker"),
     ):
-        assert items[-1]["type"] == "function_call_output"
-        assert items[-1]["call_id"] == call_id
-        assert marker in items[-1]["output"]
+        response = _response_of(items[-1])
+        assert response["id"] == call_id
+        assert marker in response["response"]["output"]
+
+
+async def test_call_id가_없어도_도구_결과를_짝지어_붙인다() -> None:
+    """call_id가 ""이면 결과 항목에 id 키 없이 같은 이름으로 붙인다.
+
+    막는 사고: 빈 id가 실려 다음 요청에서 호출과 결과가 어긋나는 것.
+    """
+    decide = FakeDecide(_READ, with_id=False)
+
+    state = await _run(decide, FakeExecute({"load": "busy-marker"}))
+
+    response = _response_of(decide.states[1]["input_items"][-1])
+    assert response["name"] == "get_workload"
+    assert "id" not in response
+    assert "busy-marker" in response["response"]["output"]
+    assert state["stop_reason"] == "COMPLETED"
+
+
+async def test_input_items는_모두_Gemini_Content로_읽힌다() -> None:
+    """성공·거절 결과가 섞인 이력의 모든 항목이 SDK의 Content 검증을 통과한다.
+
+    다음 요청의 contents에 그대로 실리는 값이다(Content는 모르는 키를 거절한다).
+    막는 사고: 다른 제공자 모양의 항목이 섞여 다음 LLM 호출이 실패하는 것.
+    """
+    decide = FakeDecide(_READ, ("create_rule_vote", {"text": "rule"}), _WRITE)
+
+    state = await _run(decide, FakeExecute())
+
+    for item in state["input_items"]:
+        types.Content.model_validate(item)
+    assert len(_outputs(state)) == 3
+
+
+def test_그래프는_제공자_SDK를_직접_import하지_않는다() -> None:
+    """app.graphs.team_manager는 google·openai 패키지를 직접 import하지 않는다.
+
+    ast는 소스 코드를 문법 트리로 읽는 표준 모듈이다.
+    막는 사고: 결과 항목의 모양이 그래프에 흩어져 제공자를 바꿀 때 그래프까지 고쳐야 하는 것.
+    """
+    import app.graphs.team_manager as module
+
+    imported: list[str] = []
+    for node in ast.walk(ast.parse(inspect.getsource(module))):
+        if isinstance(node, ast.Import):
+            imported += [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            imported.append(node.module or "")
+
+    assert not [n for n in imported if n.split(".")[0] in {"google", "openai"}]
 
 
 # --- 한도: 도구 8회·쓰기 3회 ---
@@ -397,7 +482,8 @@ async def test_도구_거절은_요약해_모델에_돌려주고_계속한다() 
     assert execute.names == ["send_message", "get_workload"]
     assert state["stop_reason"] == "COMPLETED"
     assert "FOLLOWUP_LIMIT" in _outputs(state)["call_1"]
-    assert "FOLLOWUP_LIMIT" in decide.states[1]["input_items"][-1]["output"]
+    last = _response_of(decide.states[1]["input_items"][-1])
+    assert "FOLLOWUP_LIMIT" in last["response"]["output"]
 
 
 # --- 실행 전에 거절 ---
@@ -628,7 +714,7 @@ async def test_재개하면_다시_판단하지_않고_같은_도구를_같은_s
     assert after.calls[0] == before.calls[1]
     assert len(after.calls) == 2
     # 재개 뒤의 첫 판단은 끊긴 호출의 결과를 본 다음이다
-    assert decide.states[0]["input_items"][-1]["call_id"] == "call_2"
+    assert _response_of(decide.states[0]["input_items"][-1])["id"] == "call_2"
     assert after.steps[1] > after.steps[0] > before.steps[0]
     assert state["stop_reason"] == "COMPLETED"
     assert state["tool_call_count"] == 3
@@ -868,7 +954,7 @@ async def test_값이_None인_선택_필드는_payload에서_키를_뺀다() -> 
         args_model=OptionalArgs,
         is_write=False,
     )
-    # strict 스키마에서는 모델이 선택 필드를 null로 채워 보낸다
+    # 모델은 선택 필드를 null로 채워 보낼 수 있다
     decide = FakeDecide(
         ("get_workload", {"memberId": "3", "note": None, "dueDate": None})
     )

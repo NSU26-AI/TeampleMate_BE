@@ -12,7 +12,7 @@ from pydantic import SecretStr
 
 
 def test_모델_기본값() -> None:
-    """모델 ID를 지정하지 않으면 기본값은 gpt-6.1-terra다.
+    """모델 ID를 지정하지 않으면 기본값은 gemini-3.5-flash-lite다.
 
     막는 사고: 환경변수를 빠뜨린 배포가 모델 없이, 또는 의도하지 않은 모델로 호출하는 것.
     """
@@ -20,11 +20,26 @@ def test_모델_기본값() -> None:
 
     settings = Settings(_env_file=None)
 
-    assert settings.model_id == "gpt-6.1-terra"
+    assert settings.model_id == "gemini-3.5-flash-lite"
+
+
+def test_GEMINI_API_KEY_환경변수를_읽는다(monkeypatch: pytest.MonkeyPatch) -> None:
+    """환경변수 GEMINI_API_KEY의 값이 gemini_api_key에 SecretStr로 담긴다.
+
+    막는 사고: .env.example에 안내한 이름과 설정 필드 이름이 달라 키가 조용히 비는 것.
+    """
+    from app.config import Settings
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key-not-real")
+
+    settings = Settings(_env_file=None)
+
+    assert isinstance(settings.gemini_api_key, SecretStr)
+    assert settings.gemini_api_key.get_secret_value() == "test-gemini-key-not-real"
 
 
 def test_비밀값이_repr에_없다() -> None:
-    """OpenAI 키와 Spring 서비스 토큰은 repr과 str에 드러나지 않는다.
+    """Gemini 키와 Spring 서비스 토큰은 repr과 str에 드러나지 않는다.
 
     repr()/str()은 객체를 문자열로 바꾸는 함수다(Java의 toString()). SecretStr는 이때 값을
     가려 주고, get_secret_value()로만 원래 값을 꺼낸다.
@@ -32,12 +47,12 @@ def test_비밀값이_repr에_없다() -> None:
     """
     from app.config import Settings
 
-    api_key = "sk-test-not-a-real-key"
+    api_key = "test-gemini-key-not-real"
     service_token = "test-service-token-value"
 
     settings = Settings(
         _env_file=None,
-        openai_api_key=api_key,
+        gemini_api_key=api_key,
         spring_service_token=service_token,
     )
 
@@ -45,9 +60,9 @@ def test_비밀값이_repr에_없다() -> None:
         assert api_key not in text
         assert service_token not in text
     # 값이 버려진 것이 아니라 SecretStr로 감싸져 있어야 한다
-    assert isinstance(settings.openai_api_key, SecretStr)
+    assert isinstance(settings.gemini_api_key, SecretStr)
     assert isinstance(settings.spring_service_token, SecretStr)
-    assert settings.openai_api_key.get_secret_value() == api_key
+    assert settings.gemini_api_key.get_secret_value() == api_key
     assert settings.spring_service_token.get_secret_value() == service_token
 
 
@@ -89,7 +104,7 @@ def test_env_파일을_읽는다() -> None:
 
 # 값을 비워 볼 설정 항목. 환경변수 방식과 .env 방식 테스트가 함께 쓴다
 _EMPTY_NAMES = [
-    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
     "DATABASE_URL",
     "SPRING_INTERNAL_BASE_URL",
     "SPRING_SERVICE_TOKEN",
@@ -99,11 +114,11 @@ _EMPTY_NAMES = [
 
 def _assert_defaults(settings: object) -> None:
     """아무것도 설정하지 않았을 때의 기대값을 한 번에 확인하는 도우미."""
-    assert settings.openai_api_key is None
+    assert settings.gemini_api_key is None
     assert settings.database_url is None
     assert settings.spring_internal_base_url is None
     assert settings.spring_service_token is None
-    assert settings.model_id == "gpt-6.1-terra"
+    assert settings.model_id == "gemini-3.5-flash-lite"
 
 
 def test_빈_환경변수는_기본값이다(monkeypatch: pytest.MonkeyPatch) -> None:
