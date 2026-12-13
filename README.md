@@ -13,7 +13,7 @@
                                ├─ Cloudflare R2 (파일 원본)
                                └─ FastAPI + LangGraph (AI 서버)
                                      ├─ /internal/v1/tools/* 로 Spring 도구 API 호출
-                                     └─ OpenAI, CLOVA Speech, FFmpeg
+                                     └─ Gemini, CLOVA Speech, FFmpeg
 ```
 
 - **무엇을 할지는 에이전트가 정하고, 계산과 규칙은 Spring 코드가 지킵니다.**
@@ -26,8 +26,8 @@
 | 구분 | 버전·선택 |
 |---|---|
 | Java / Spring Boot | Java 21 (Temurin) / Spring Boot 4.0.10 / Gradle 9.5.1 Wrapper |
-| Python (AI 서버) | Python 3.12.16, FastAPI 0.165.2, Pydantic 2.14.4, LangGraph 1.2.25, openai 3.66.0 |
-| LLM | OpenAI `gpt-6.1-terra` (Responses API), `text-embedding-3-small` |
+| Python (AI 서버) | Python 3.12.16, FastAPI 0.165.2, Pydantic 2.14.4, LangGraph 1.2.25, google-genai 3.9.0 |
+| LLM | Google `gemini-3.5-flash-lite` (임베딩 모델은 A·B 합의 전) |
 | DB | PostgreSQL + pgvector, Flyway |
 | 파일 저장 | Cloudflare R2 (S3 호환) |
 
@@ -41,6 +41,7 @@
 | LangGraph 체크포인트 | SQLite | PostgresSaver (같은 PostgreSQL, `langgraph` 스키마) |
 | 파일 원본 | 비공개 Docker 볼륨 | Cloudflare R2 비공개 버킷 |
 | Spring Boot | 3.x 초안 | 4.0.10 |
+| LLM | OpenAI | Google Gemini (`gemini-3.5-flash-lite`) |
 
 Chroma, SQLite, MySQL 관련 코드와 설정은 만들지 않습니다.
 
@@ -90,7 +91,7 @@ ai/
 │   │   ├── team_manager.py  # 팀 매니저 그래프 (도구 8회·쓰기 3회 한도)
 │   │   ├── checkpoint.py    # PostgresSaver 체크포인트
 │   │   └── thread.py        # thread_id 규칙
-│   ├── llm/client.py      # OpenAI 공통 클라이언트 (구조화 출력, 도구 선택, 재시도)
+│   ├── llm/client.py      # Gemini 공통 클라이언트 (구조화 출력, 도구 선택, 재시도)
 │   ├── prompts/           # 프롬프트 버전 로더
 │   ├── schemas/review.py  # 검토 결과 스키마
 │   └── tools/
@@ -178,7 +179,7 @@ class RoomPortAdapter implements RoomPort {
 ## 8. 파일 저장과 비밀값
 - 시간표 이미지, 과제 안내문, 회의 녹음, 리포트 PDF는 R2 비공개 버킷에 둡니다. 로컬에는 처리용 임시 파일만 둡니다.
 - `storage_key`는 서버가 만들고 공개 API에 노출하지 않습니다.
-- 비밀값은 환경변수로만 받습니다: `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, OpenAI·CLOVA 키
+- 비밀값은 환경변수로만 받습니다: `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, Gemini(`GEMINI_API_KEY`)·CLOVA 키
 - **비밀값을 코드, 로그, 커밋, 이슈에 넣지 않습니다.**
 
 ## 9. 실행 방법
