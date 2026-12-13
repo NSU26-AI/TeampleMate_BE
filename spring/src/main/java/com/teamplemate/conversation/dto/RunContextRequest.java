@@ -1,5 +1,5 @@
 /*
- * 방 전체를 대상으로 하는 내부 도구 요청 본문(openapi RunContext). A091 list_risky_tasks가 받는다.
+ * 방 전체를 대상으로 하는 내부 도구 요청 본문(openapi RunContext). A091 list_risky_tasks, A093 get_member_workload가 받는다.
  */
 package com.teamplemate.conversation.dto;
 

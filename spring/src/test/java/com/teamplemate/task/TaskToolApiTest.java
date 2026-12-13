@@ -425,7 +425,7 @@ class TaskToolApiTest {
                 .containsExactly(15.0, 10.0, 5.0);
         assertThat(JsonPath.<Map<String, Object>>read(body, "$[0]"))
                 .containsOnlyKeys("memberId", "score", "ruleVersion", "factors")
-                .containsEntry("ruleVersion", "assign-v1");
+                .containsEntry("ruleVersion", "assign-v2");
         assertThat(JsonPath.<Map<String, Object>>read(body, "$[0].factors"))
                 .containsOnlyKeys("skillMatch", "availableMinutes", "assignedMinutes");
         assertThat(List.of(
@@ -469,7 +469,7 @@ class TaskToolApiTest {
                 .andExpect(jsonPath("$.status").value("PROPOSED"))
                 .andExpect(jsonPath("$.reason").value("발표 자료 경험"))
                 .andExpect(jsonPath("$.score").value(15.0))
-                .andExpect(jsonPath("$.scoreRuleVersion").value("assign-v1"))
+                .andExpect(jsonPath("$.scoreRuleVersion").value("assign-v2"))
                 .andReturn().getResponse().getContentAsString();
         assertThat(JsonPath.<Map<String, Object>>read(response, "$")).containsOnlyKeys("id", "taskId", "memberId",
                 "status", "reason", "score", "scoreRuleVersion");

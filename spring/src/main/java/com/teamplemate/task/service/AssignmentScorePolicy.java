@@ -24,7 +24,7 @@ import java.util.Set;
 public final class AssignmentScorePolicy {
 
     // 점수 계산 규칙의 버전. 나중에 가중치를 바꿔도 과거 제안이 어떤 규칙으로 계산됐는지 알 수 있게 결과에 남긴다.
-    private static final String RULE_VERSION = "assign-v1";
+    private static final String RULE_VERSION = "assign-v2";
 
     // 점수는 오차 없이 비교할 수 있도록 "1점 = 120단위"인 정수로 합산한 뒤 마지막에 한 번만 나눈다.
     // 항마다 60.0 으로 나눠 더하면 같은 점수여야 할 두 후보가 끝자리 오차로 다른 값이 되어 동점 규칙이 깨진다.
@@ -119,6 +119,13 @@ public final class AssignmentScorePolicy {
     }
 
     /**
+     * 화면과 기록에 남기는 가용 시간. 시험 주간이면 절반(버림)이다. A093 업무량 응답도 같은 규칙을 쓴다.
+     */
+    static int reflectedMinutes(int availableMinutes, boolean examWeek) {
+        return examWeek ? availableMinutes / EXAM_WEEK_DIVISOR : availableMinutes;
+    }
+
+    /**
      * 후보 한 명의 점수를 계산한다.
      *
      * @param requiredSkills 할 일이 요구하는 스킬
@@ -132,9 +139,7 @@ public final class AssignmentScorePolicy {
                 .count();
 
         // 결과에 남기는 가용 분은 정수다(541분의 절반은 270분).
-        int reflectedMinutes = candidate.examWeek()
-                ? candidate.availableMinutes() / EXAM_WEEK_DIVISOR
-                : candidate.availableMinutes();
+        int reflectedMinutes = reflectedMinutes(candidate.availableMinutes(), candidate.examWeek());
 
         // 점수에는 버림 전 값을 쓴다. 시험 주간이면 분당 1단위만 더해 반 분도 잃지 않는다.
         // long 으로 계산해 큰 분 값에서도 int 범위를 넘지 않게 한다.

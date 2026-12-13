@@ -4,7 +4,7 @@
  * 누가 부르나: TaskController(A063 제안 이력, A064 수락·거절), TaskCreationService(직접 지정·자원자 제안),
  *              내부 도구 API(TaskToolController: A094 순위, A101 에이전트 제안).
  * 무엇을 부르나: task 도메인의 저장소, AssigneeCandidatePort(후보 정보, A 도메인),
- *               AssignmentScorePolicy(점수·순위), TaskEventRecorder, RoomClockPort(방 기준 시각).
+ *               AssignmentScorePolicy(점수·순위), WorkloadService(기간 몫 업무량), TaskEventRecorder, RoomClockPort(방 기준 시각).
  *
  * 동시성: 제안을 만들거나 응답하는 트랜잭션은 가장 먼저 업무 행을 잠근다(SELECT ... FOR UPDATE, ERD 4절).
  * 같은 업무의 요청은 줄을 서므로, 잠근 뒤에 읽은 제안 상태는 트랜잭션이 끝날 때까지 다른 요청이 바꾸지 못한다.
@@ -46,16 +46,18 @@ public class TaskAssignmentService {
     private final TaskAssignmentRepository assignments;
     private final AssigneeCandidatePort candidates;
     private final AssignmentScorePolicy scorePolicy;
+    private final WorkloadService workloads;
     private final TaskEventRecorder recorder;
     private final RoomClockPort clock;
 
     public TaskAssignmentService(TaskRepository tasks, TaskAssignmentRepository assignments,
-            AssigneeCandidatePort candidates, AssignmentScorePolicy scorePolicy, TaskEventRecorder recorder,
-            RoomClockPort clock) {
+            AssigneeCandidatePort candidates, AssignmentScorePolicy scorePolicy, WorkloadService workloads,
+            TaskEventRecorder recorder, RoomClockPort clock) {
         this.tasks = tasks;
         this.assignments = assignments;
         this.candidates = candidates;
         this.scorePolicy = scorePolicy;
+        this.workloads = workloads;
         this.recorder = recorder;
         this.clock = clock;
     }
@@ -263,28 +265,17 @@ public class TaskAssignmentService {
         return candidates.findActiveProfiles(task.getRoomId(), task.getDueAt());
     }
 
-    // 후보 정보에 현재 업무량을 합쳐 점수 정책에 넘긴다
+    // 후보 정보에 현재 업무량을 합쳐 점수 정책에 넘긴다. 업무량도 가용 시간처럼 대상 할 일 마감까지만 센다
     private List<AssignmentScorePolicy.Ranked> score(Task task, List<AssigneeProfile> profiles,
             Set<Long> excludedMemberIds) {
-        Map<Long, Long> workload = workload(task.getRoomId());
+        Map<Long, Integer> workload = workloads.assignedMinutes(task.getRoomId(), task.getDueAt());
         List<AssignmentScorePolicy.Candidate> inputs = profiles.stream()
                 .map(profile -> new AssignmentScorePolicy.Candidate(profile.memberId(), profile.skills(),
                         profile.availableMinutes(),
-                        (int) Math.min(workload.getOrDefault(profile.memberId(), 0L), Integer.MAX_VALUE),
+                        workload.getOrDefault(profile.memberId(), 0),
                         profile.examWeek(), false))
                 .toList();
         return scorePolicy.rank(Set.copyOf(task.getRequiredSkills()), inputs, excludedMemberIds);
-    }
-
-    // 팀원별 업무량(분): 수락해 맡고 있는 활성 업무 중 끝나지 않은 것의 추정 시간 합
-    private Map<Long, Long> workload(long roomId) {
-        Map<Long, Integer> minutesByAssignment = tasks
-                .findByRoomIdAndActiveTrueAndStatusNotInOrderById(roomId, CLOSED).stream()
-                .filter(open -> open.getCurrentAssignmentId() != null)
-                .collect(Collectors.toMap(Task::getCurrentAssignmentId, Task::getEstimatedMinutes));
-        return assignments.findAllById(minutesByAssignment.keySet()).stream()
-                .collect(Collectors.groupingBy(TaskAssignment::getMemberId,
-                        Collectors.summingLong(held -> minutesByAssignment.get(held.getId()))));
     }
 
     // 담당자가 없으면 null

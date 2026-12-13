@@ -88,9 +88,10 @@ public class TaskQueryService {
      *
      * @param assigneeMemberId 담당자가 없으면 null
      * @param milestoneId      연결한 단계가 없으면 null
+     * @param estimatedMinutes 할 일 전체의 추정 시간(분). 업무량 계산에 쓴다
      */
     public record OpenTask(long taskId, Long assigneeMemberId, Instant dueAt, int progressPercent,
-            Long milestoneId) {
+            Long milestoneId, int estimatedMinutes) {
     }
 
     /**
@@ -179,7 +180,8 @@ public class TaskQueryService {
         Map<Long, Long> assignees = assigneesByAssignment(open);
         return open.stream()
                 .map(task -> new OpenTask(task.getId(), assigneeOf(task, assignees), task.getDueAt(),
-                        progress(stepsByTask.getOrDefault(task.getId(), List.of())), task.getMilestoneId()))
+                        progress(stepsByTask.getOrDefault(task.getId(), List.of())), task.getMilestoneId(),
+                        task.getEstimatedMinutes()))
                 .toList();
     }
 
