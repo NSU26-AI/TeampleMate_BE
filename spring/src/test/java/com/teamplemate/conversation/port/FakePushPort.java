@@ -2,6 +2,7 @@
 package com.teamplemate.conversation.port;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 public final class FakePushPort implements PushPort {
@@ -9,8 +10,9 @@ public final class FakePushPort implements PushPort {
     /** 개인 알림 호출 한 번의 인자. */
     public record MemberCall(long roomId, long memberId) {}
 
-    private final List<Long> teamCalls = new ArrayList<>();
-    private final List<MemberCall> memberCalls = new ArrayList<>();
+    // 동시 전송 테스트(SendMessageApiTest)에서 여러 스레드가 함께 기록하므로 스레드에 안전한 목록을 쓴다
+    private final List<Long> teamCalls = Collections.synchronizedList(new ArrayList<>());
+    private final List<MemberCall> memberCalls = Collections.synchronizedList(new ArrayList<>());
 
     @Override
     public void notifyTeam(long roomId) {

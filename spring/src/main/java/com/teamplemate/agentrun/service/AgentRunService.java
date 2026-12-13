@@ -1,7 +1,8 @@
 /*
  * 에이전트 실행(agent_runs)의 시작과 도구 호출 기록(agent_steps)을 맡는 서비스.
  *
- * 누가 부르나: 트리거를 만드는 쪽(start), ToolCallAspect(reserveStep, completeStep, isComplaintBatch).
+ * 누가 부르나: 트리거를 만드는 쪽(start), ToolCallAspect(reserveStep, completeStep, isComplaintBatch),
+ *              conversation의 메시지 응답 생성(teamRunIds).
  * 무엇을 부르나: agentrun의 repository, 방 시계(RoomClockPort).
  *
  * 지키는 규칙: 실행 한 번에 도구 8회·쓰기 3회(PRD, CLAUDE.md 7절).
@@ -17,6 +18,9 @@ import com.teamplemate.agentrun.repository.AgentStepRepository;
 import com.teamplemate.shared.error.ApiException;
 import com.teamplemate.shared.error.ErrorCode;
 import com.teamplemate.shared.port.RoomClockPort;
+import java.util.Collection;
+import java.util.Set;
+import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -56,6 +60,18 @@ public class AgentRunService {
         return runs.findById(runId)
                 .map(run -> run.getTriggerKind() == TriggerType.COMPLAINT_BATCH)
                 .orElse(false);
+    }
+
+    /**
+     * 주어진 실행 중 팀에 공개되는(TEAM) 것의 ID. 팀 대화의 "판단 기록 보기" 가능 여부에 쓴다.
+     * 비공개 실행의 기록은 팀에 보여 주지 않는다.
+     */
+    @Transactional(readOnly = true)
+    public Set<Long> teamRunIds(Collection<Long> runIds) {
+        return runs.findAllById(runIds).stream()
+                .filter(run -> run.getVisibility() == RunVisibility.TEAM)
+                .map(AgentRun::getId)
+                .collect(Collectors.toSet());
     }
 
     /**

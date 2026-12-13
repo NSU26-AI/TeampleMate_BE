@@ -71,9 +71,19 @@ public class Message extends BaseEntity {
      * @param replyToId      답장이 아니면 null
      * @param agentRunId     에이전트 실행에서 나온 메시지가 아니면 null
      * @param voteId         투표 카드가 아니면 null
+     * @throws IllegalArgumentException 1:1 전용 종류(APPROVAL_CARD, PRIVATE_REPLY)이거나,
+     *                                  팀원이 아닌 발신자에 senderMemberId가 있으면
      */
     public static Message team(long roomId, long sequence, SenderKind sender, Long senderMemberId,
             MessageKind kind, String body, Long replyToId, Long agentRunId, Long voteId) {
+        // 승인 카드와 1:1 답변이 팀에 보이면 고충 제보자가 드러날 수 있다(CLAUDE.md 7절)
+        if (kind == MessageKind.APPROVAL_CARD || kind == MessageKind.PRIVATE_REPLY) {
+            throw new IllegalArgumentException("팀 메시지로 만들 수 없는 종류입니다: " + kind);
+        }
+        // 에이전트·시스템이 팀원의 이름으로 말한 것처럼 저장되지 않게 한다
+        if (sender != SenderKind.MEMBER && senderMemberId != null) {
+            throw new IllegalArgumentException("팀원이 아닌 발신자에는 senderMemberId가 없어야 합니다");
+        }
         Message message = new Message();
         message.roomId = roomId;
         message.sequence = sequence;

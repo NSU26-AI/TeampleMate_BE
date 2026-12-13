@@ -15,6 +15,8 @@ import java.util.Arrays;
 import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.annotation.Around;
 import org.aspectj.lang.annotation.Aspect;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 @Aspect
@@ -23,6 +25,8 @@ public class ToolCallAspect {
 
     // agent_steps.reason_summary의 길이
     private static final int MAX_REASON_LENGTH = 500;
+
+    private static final Logger log = LoggerFactory.getLogger(ToolCallAspect.class);
 
     private final AgentRunService runs;
 
@@ -49,14 +53,26 @@ public class ToolCallAspect {
         try {
             result = call.proceed();
         } catch (ApiException e) {
-            runs.completeStep(runId, sequence, e.code().name());
+            complete(runId, sequence, e.code().name());
             throw e;
         } catch (Throwable e) {
-            runs.completeStep(runId, sequence, ErrorCode.INTERNAL_ERROR.name());
+            complete(runId, sequence, ErrorCode.INTERNAL_ERROR.name());
             throw e;
         }
-        runs.completeStep(runId, sequence, "OK");
+        complete(runId, sequence, "OK");
         return result;
+    }
+
+    // 결과 코드 기록은 부가 작업이다. 여기서 실패해도 도구의 결과나 원래 예외를 바꾸지 않는다.
+    // (이미 커밋된 쓰기를 실패로 알리면 AI가 같은 일을 다시 한다. 기록은 IN_PROGRESS로 남는다.)
+    // 예외 메시지에는 민감한 글이 섞일 수 있어 타입만 남긴다(CLAUDE.md 6절)
+    private void complete(long runId, int sequence, String resultCode) {
+        try {
+            runs.completeStep(runId, sequence, resultCode);
+        } catch (RuntimeException e) {
+            log.warn("도구 호출 결과 기록 실패 runId={} sequence={} type={}", runId, sequence,
+                    e.getClass().getName());
+        }
     }
 
     // 저장할 판단 이유: reasonSummary → 요청의 대체 문장(reason) → 도구의 기본 문장 순서
