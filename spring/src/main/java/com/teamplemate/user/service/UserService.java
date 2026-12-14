@@ -5,6 +5,11 @@ import com.teamplemate.user.dto.ProfileResponse;
 import com.teamplemate.user.entity.User;
 import com.teamplemate.user.repository.UserRepository;
 import java.time.Clock;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -27,6 +32,17 @@ public class UserService {
         User user = users.findById(id).orElseThrow(AuthException::unauthorized);
         ensureActive(user);
         return new ProfileResponse(user.id().toString(), user.nickname(), users.findSkillKeys(id), user.notificationEnabled());
+    }
+    @Transactional(readOnly = true)
+    public Map<Long, List<String>> activeSkills(Collection<Long> userIds) {
+        if (userIds.isEmpty()) return Map.of();
+        Map<Long, List<String>> result = new LinkedHashMap<>();
+        for (var row : users.findActiveSkillRows(userIds)) {
+            var keys = result.computeIfAbsent(row.getUserId(), ignored -> new ArrayList<>());
+            if (row.getSkillKey() != null) keys.add(row.getSkillKey());
+        }
+        result.replaceAll((id, keys) -> List.copyOf(keys));
+        return Map.copyOf(result);
     }
     private void ensureActive(User user) { if (!user.active()) throw AuthException.unauthorized(); }
     private String initialNickname(String nickname) {

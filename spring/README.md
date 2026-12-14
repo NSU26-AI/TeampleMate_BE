@@ -6,6 +6,8 @@ Java 21과 PostgreSQL이 필요하다. API 계약은 공유 문서의 A001~A006�
 
 B 외부 API의 방 멤버 권한은 실제 JWT와 활성 멤버로 확인한다. 반환값·오류·검증 방법은 [방 멤버 권한 안내](../ROOM_ACCESS.md)를 참고한다.
 
+팀원 목록 A024는 ACTIVE 멤버 중 탈퇴 사용자를 제외하고 방 별명·역할·역량을 반환한다. 계약과 검증 방법은 [팀원 목록 안내](../ROOM_MEMBERS.md)를 참고한다.
+
 ## 로컬 실행
 
 1. 저장소 루트의 [팀 공통 로컬 DB 안내](../LOCAL_DATABASE.md)에 따라 `./scripts/db-up.sh`를 실행한다. 같은 커밋의 공통 Flyway SQL로 DB와 테이블을 준비한다.
