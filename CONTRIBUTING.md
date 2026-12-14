@@ -96,6 +96,8 @@ V<yyyyMMddHHmm>__<a|b>_<설명>.sql
 - 상태값 문자열에는 `CHECK` 제약을 함께 둡니다.
 - 스키마는 Flyway로만 바꾸고, JPA는 `ddl-auto=validate`로 확인만 합니다.
 
+팀원별 로컬 DB 생성과 이력 비교는 [팀 공통 로컬 DB 안내](LOCAL_DATABASE.md)를 따른다. 같은 Git 커밋의 SQL을 적용하고, 이미 적용한 파일은 수정하지 않는다.
+
 ## 라벨
 `type:*`은 템플릿이 자동으로 붙입니다. 나머지는 이슈를 만든 사람이 붙입니다.
 
