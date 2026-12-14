@@ -138,20 +138,47 @@ class ComplaintExecute:
         }
         # 판정은 Spring이 검토 에이전트를 불러 정한다. 매니저는 결과를 낼 수 없다(ai.md 5절)
         reason = {k: args[k] for k in ("reasonSummary",) if k in args}
-        review = await self._client.post(
-            f"{_PROPOSALS_PATH}/{proposal['proposalId']}/reviews",
+        review = await self._request_review(
             {**proposal, **reason},
             run_id=run_id,
             room_id=room_id,
             key=f"{run_id}:{step}:review",
-            is_write=False,
-            timeout=_REVIEW_TIMEOUT,
         )
         return {
             "passed": review["passed"],
             "failureReasons": review["failureReasons"],
             "proposal": proposal,
         }
+
+    async def _request_review(
+        self, body: dict[str, Any], *, run_id: str, room_id: str, key: str
+    ) -> Any:
+        """A107을 부르고, 결과를 못 받으면 같은 키·본문으로 한 번만 더 부른다.
+
+        초안은 이미 저장됐는데 여기서 실패를 알리면 모델이 proposalId를 모른 채 초안을 다시
+        내고, Spring이 그 초안을 거절해 고충 처리가 멈춘다. Spring은 이미 검토한 버전이면
+        저장된 결과를 돌려주므로 다시 불러도 안전하다. is_write=True로 재시도하지 않는 이유는
+        그러면 두 번 실패했을 때 결과 불명이 되어 실행 전체가 끝나기 때문이다.
+
+        Raises:
+            ToolError: 4xx(재시도하지 않음), 또는 두 번 모두 실패
+        """
+        path = f"{_PROPOSALS_PATH}/{body['proposalId']}/reviews"
+
+        async def send() -> Any:
+            return await self._client.post(
+                path, body, run_id=run_id, room_id=room_id, key=key,
+                is_write=False, timeout=_REVIEW_TIMEOUT,
+            )
+
+        try:
+            return await send()
+        except ToolError as error:
+            # 4xx는 Spring이 판단해 거절한 것이라 다시 보내도 같다.
+            # 통신 오류(0), 5xx, 읽지 못한 2xx만 다시 보낸다
+            if 400 <= error.status_code < 500:
+                raise
+        return await send()
 
     def _approved_proposal(self) -> dict[str, Any]:
         """문맥의 승인된 제안을 A104 본문 모양으로 만든다.

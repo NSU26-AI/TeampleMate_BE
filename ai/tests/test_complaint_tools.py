@@ -134,26 +134,74 @@ async def test_검토에_실패하면_이유를_그대로_돌려준다() -> None
     (409, "INVALID_STATE"), (503, "DEPENDENCY_UNAVAILABLE"), (400, "VALIDATION_ERROR"),
 ])
 async def test_초안이_거절되면_검토를_부르지_않는다(status: int, code: str) -> None:
-    """근거 부족(INVALID_STATE), 팀원 이름(VALIDATION_ERROR) 등은 코드 그대로 ToolError다."""
-    from app.tools.client import ToolError, ToolResultUnknownError
+    """근거 부족(INVALID_STATE), 팀원 이름(VALIDATION_ERROR) 등은 코드 그대로 ToolError다.
 
-    # 5xx는 쓰기 재시도 여부에 따라 1번 또는 2번 보내므로 같은 응답을 두 번 준비한다
-    spring = FakeSpring(_error(status, code), _error(status, code))
+    초안 요청은 5xx여도 한 번만 보내고 검토는 부르지 않는다.
+    """
+    from app.tools.client import ToolError
 
-    # 5xx를 '결과 불명'으로 볼지는 브리프가 정하지 않아 두 예외를 모두 허용한다
-    expected = (ToolError, ToolResultUnknownError) if status >= 500 else ToolError
-    with pytest.raises(expected) as caught:
+    spring = FakeSpring(_error(status, code))
+
+    with pytest.raises(ToolError) as caught:
         await _run(spring, "review_proposal", dict(_DRAFT_ARGS))
 
-    assert spring.requests, "초안 요청은 보내야 한다"
-    assert all(str(r.url) == _DRAFTS for r in spring.requests)
-    if status < 500:
-        assert caught.value.code == code
-        assert len(spring.requests) == 1
+    assert caught.value.code == code
+    assert [str(r.url) for r in spring.requests] == [_DRAFTS]
+
+
+@pytest.mark.parametrize("failure", [
+    _error(503, "DEPENDENCY_UNAVAILABLE"),
+    _error(500, "INTERNAL_ERROR"),
+    httpx.ReadTimeout,
+], ids=["503", "500", "통신_오류"])
+async def test_검토_요청이_실패하면_같은_키로_한_번_더_보낸다(
+    failure: httpx.Response | type[httpx.TransportError],
+) -> None:
+    """막는 사고: 초안은 저장됐는데 검토 결과를 못 받아, 다시 낸 초안이 거절되고 고충이 멈추는 것."""
+    spring = FakeSpring(_draft_ok(), failure, _review_ok())
+
+    result = await _run(spring, "review_proposal", dict(_DRAFT_ARGS))
+
+    assert result == {"passed": True, "failureReasons": [], "proposal": _PROPOSAL}
+    first, second = spring.requests[1:]
+    assert first.url == second.url
+    assert spring.keys[1] == spring.keys[2]
+    assert first.content == second.content
+
+
+async def test_검토_요청이_두_번_실패하면_ToolError로_알린다() -> None:
+    """세 번은 보내지 않고, '결과 불명'이 아니라 ToolError라 실행이 이어진다."""
+    from app.tools.client import ToolError
+
+    spring = FakeSpring(
+        _draft_ok(),
+        _error(503, "DEPENDENCY_UNAVAILABLE"),
+        _error(503, "DEPENDENCY_UNAVAILABLE"),
+    )
+
+    with pytest.raises(ToolError) as caught:
+        await _run(spring, "review_proposal", dict(_DRAFT_ARGS))
+
+    assert caught.value.code == "DEPENDENCY_UNAVAILABLE"
+    assert len(spring.requests) == 3
+
+
+@pytest.mark.parametrize("context", [{}, {"complaintId": ""}], ids=["없음", "빈_값"])
+async def test_문맥에_complaintId가_없으면_초안을_보내지_않는다(context: dict[str, str]) -> None:
+    """어느 고충인지 모르는 초안은 저장하지 않는다."""
+    from app.tools.client import ToolError
+
+    spring = FakeSpring()
+
+    with pytest.raises(ToolError) as caught:
+        await _run(spring, "review_proposal", dict(_DRAFT_ARGS), context=context)
+
+    assert (caught.value.status_code, caught.value.code) == (409, "INVALID_STATE")
+    assert spring.requests == []
 
 
 async def test_검토가_거절되면_ToolError다() -> None:
-    """A107이 거절하면 통과 결과를 만들어 내지 않는다."""
+    """A107이 4xx로 거절하면 다시 보내지 않고, 통과 결과를 만들어 내지 않는다."""
     from app.tools.client import ToolError
 
     spring = FakeSpring(_draft_ok(), _error(429, "TOOL_BUDGET_EXCEEDED"))
@@ -162,6 +210,7 @@ async def test_검토가_거절되면_ToolError다() -> None:
         await _run(spring, "review_proposal", dict(_DRAFT_ARGS))
 
     assert caught.value.code == "TOOL_BUDGET_EXCEEDED"
+    assert len(spring.requests) == 2
 
 
 async def test_검토_요청은_읽기_제한_시간을_120초_이상으로_늘린다() -> None:
@@ -238,6 +287,18 @@ async def test_request_approval의_거절은_ToolError다() -> None:
         await _request_approval(spring, dict(_PROPOSAL))
 
     assert caught.value.code == "INVALID_STATE"
+
+
+async def test_request_approval은_5xx면_같은_키로_2번_보내고_결과_불명을_알린다() -> None:
+    """A108은 쓰기다(is_write=True). 승인 대기에 들어갔는지 모르면 실행을 이어가지 않는다."""
+    from app.tools.client import ToolResultUnknownError
+
+    spring = FakeSpring(_error(500, "INTERNAL_ERROR"), _error(500, "INTERNAL_ERROR"))
+
+    with pytest.raises(ToolResultUnknownError):
+        await _request_approval(spring, dict(_PROPOSAL))
+
+    assert spring.keys == [f"{_RUN_ID}:approval:41:2"] * 2
 
 
 # ---------- 그 밖의 도구는 그대로 위임 ----------
