@@ -99,12 +99,15 @@ public class SecurityConfig {
                 .authorizeHttpRequests(a -> a
                         .requestMatchers(HttpMethod.GET, "/api/v1/auth/kakao/authorize", "/api/v1/auth/kakao/callback", "/api/v1/auth/csrf").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/refresh", "/api/v1/auth/logout").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/invites/*").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/users/me").authenticated()
                         .anyRequest().authenticated())
                 .exceptionHandling(e -> e
                         .authenticationEntryPoint((req, res, ex) -> errors.write(req, res, HttpStatus.UNAUTHORIZED, "UNAUTHENTICATED", "다시 로그인해 주세요."))
                         .accessDeniedHandler((req, res, ex) -> errors.write(req, res, HttpStatus.FORBIDDEN, "FORBIDDEN", "허용되지 않은 요청입니다.")))
-                .oauth2ResourceServer(o -> o.jwt(j -> j.decoder(decoder))
+                .oauth2ResourceServer(o -> o.bearerTokenResolver(request -> InviteTokenMaskingFilter.isPreview(request) ? null
+                                : new org.springframework.security.oauth2.server.resource.web.DefaultBearerTokenResolver().resolve(request))
+                        .jwt(j -> j.decoder(decoder))
                         .authenticationEntryPoint((req, res, ex) -> errors.write(req, res, HttpStatus.UNAUTHORIZED, "UNAUTHENTICATED", "다시 로그인해 주세요.")))
                 .build();
     }

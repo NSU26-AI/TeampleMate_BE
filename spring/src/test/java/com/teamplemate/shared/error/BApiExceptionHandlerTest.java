@@ -82,6 +82,7 @@ class BApiExceptionHandlerTest {
             "FORBIDDEN, 403",
             "INVALID_RUN_CAPABILITY, 403",
             "RESOURCE_NOT_FOUND, 404",
+            "INVITE_EXPIRED, 410",
             "VERSION_CONFLICT, 409",
             "INVALID_STATE, 409",
             "NICKNAME_TAKEN, 409",
@@ -105,10 +106,10 @@ class BApiExceptionHandlerTest {
     }
 
     @Test
-    @DisplayName("등록된 공통 오류 코드 18개를 검증한다")
+    @DisplayName("등록된 공통 오류 코드 19개를 검증한다")
     void registeredErrorCodes() {
         // 위 표의 행 수와 같아야 한다. 코드를 추가하면 표에도 함께 넣게 만든다
-        assertThat(Arrays.stream(ErrorCode.values()).map(Enum::name)).hasSize(18);
+        assertThat(Arrays.stream(ErrorCode.values()).map(Enum::name)).hasSize(19);
     }
 
     // ------------------------------------------------------------------ 오류 응답

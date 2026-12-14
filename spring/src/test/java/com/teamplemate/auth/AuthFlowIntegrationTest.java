@@ -263,11 +263,18 @@ class AuthFlowIntegrationTest {
                         .header("Idempotency-Key", java.util.UUID.randomUUID().toString()))
                 .andExpect(status().isCreated()).andReturn().getResponse();
         String inviteId = json.readTree(invite.getContentAsString()).get("id").asString();
+        String invitePath = java.net.URI.create(json.readTree(invite.getContentAsString()).get("url").asString()).getPath();
+        String token = invitePath.substring(invitePath.lastIndexOf('/') + 1);
+        mvc.perform(get("/api/v1/invites/" + token)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.roomName").value("초대 폐기 방"))
+                .andExpect(jsonPath("$.contributionNotice").value("방에서의 협업 활동이 기여 기록으로 남습니다."));
         for (int attempt = 0; attempt < 2; attempt++) {
             mvc.perform(delete("/api/v1/rooms/" + roomId + "/invites/" + inviteId)
                             .header("Authorization", "Bearer " + access).header("Origin", ORIGIN))
                     .andExpect(status().isNoContent()).andExpect(content().string(""));
         }
+        mvc.perform(get("/api/v1/invites/" + token)).andExpect(status().isGone())
+                .andExpect(jsonPath("$.code").value("INVITE_EXPIRED"));
         assertThat(jdbc.queryForObject("SELECT revoked_at IS NOT NULL FROM room_invites WHERE id = ?", Boolean.class,
                 Long.parseLong(inviteId))).isTrue();
     }

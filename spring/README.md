@@ -2,7 +2,7 @@
 
 Java 21과 PostgreSQL이 필요하다. API 계약은 공유 문서의 A001~A006을 따른다.
 
-방 생성 A021도 구현되어 있다. 요청·응답과 재요청 검증은 [방 생성 안내](../ROOM_CREATION.md)를 참고한다. 방 목록·홈 조회와 초대 링크 발급은 아래 안내를 참고한다. 초대 미리보기와 입장은 후속 작업이다.
+방 생성 A021도 구현되어 있다. 요청·응답과 재요청 검증은 [방 생성 안내](../ROOM_CREATION.md)를 참고한다. 방 목록·홈 조회와 초대 링크 발급은 아래 안내를 참고한다. 초대 미리보기는 아래 안내를 참고하며 입장은 후속 작업이다.
 
 B 외부 API의 방 멤버 권한은 실제 JWT와 활성 멤버로 확인한다. 반환값·오류·검증 방법은 [방 멤버 권한 안내](../ROOM_ACCESS.md)를 참고한다.
 
@@ -83,7 +83,7 @@ TEST_DATABASE_PASSWORD=local-test-only \
 
 A026 `POST /api/v1/rooms/{roomId}/invites`는 활성 방장만 호출한다. access JWT와 `Idempotency-Key`가 필수이며 요청 본문은 보내지 않는다. 성공하면 `201`과 `{id, url, expiresAt}`를 반환한다. ID는 문자열이고 만료 시각은 UTC offset이 포함된 ISO 8601이다.
 
-`INVITE_TOKEN_SECRET`에 인증 키들과 별도로 생성한 최소 32바이트의 난수를 설정한다(`openssl rand -hex 32`). 설정이 없거나 짧거나 인증 키와 같으면 초대 발급만 `503 DEPENDENCY_UNAVAILABLE`로 거절한다. 발급된 URL은 `FRONTEND_ORIGIN/invites/{token}`이며 프론트의 초대 화면에서 처리할 경로다. 이 변경에는 해당 화면·A028 미리보기·A029 입장이 포함되지 않는다. QR 이미지는 프론트가 이 URL로 만든다.
+`INVITE_TOKEN_SECRET`에 인증 키들과 별도로 생성한 최소 32바이트의 난수를 설정한다(`openssl rand -hex 32`). 설정이 없거나 짧거나 인증 키와 같으면 초대 발급만 `503 DEPENDENCY_UNAVAILABLE`로 거절한다. 발급된 URL은 `FRONTEND_ORIGIN/invites/{token}`이며 프론트의 초대 화면에서 처리할 경로다. 프론트 초대 화면·A029 입장은 후속 작업이다. A028 API는 아래 안내를 참고한다. QR 이미지는 프론트가 이 URL로 만든다.
 
 링크는 서버 UTC 시각 기준 7일간 유효하고 데모 방 시각에는 영향을 받지 않는다. 새 키로 발급해도 기존 링크는 유지한다. 폐기는 아래 A027 API로 처리한다. 같은 방장·방·키의 재요청은 24시간 동안 같은 `201` 응답을 반환하며, 재요청에도 현재 방장 권한을 확인한다. 동시 요청은 `409 REQUEST_IN_PROGRESS`가 될 수 있으며 첫 요청 완료 후 같은 키로 다시 요청한다.
 
@@ -110,9 +110,25 @@ curl -X DELETE "http://localhost:8080/api/v1/rooms/$ROOM_ID/invites/$INVITE_ID" 
   -H "Authorization: Bearer $ACCESS_TOKEN"
 ```
 
-A026 발급 응답의 id를 INVITE_ID로 사용한다. 같은 발급 키로 재요청하면 기존 URL을 반환하며 폐기 상태를 되돌리지 않는다. 새 초대가 필요하면 새 발급 키를 사용한다. A028 미리보기·A029 입장에서 폐기된 링크를 거절하는 처리는 해당 기능 단계에서 구현한다.
+A026 발급 응답의 id를 INVITE_ID로 사용한다. 같은 발급 키로 재요청하면 기존 URL을 반환하며 폐기 상태를 되돌리지 않는다. 새 초대가 필요하면 새 발급 키를 사용한다. A028 미리보기는 폐기된 링크에 410을 반환한다. A029 입장에서 폐기된 링크를 거절하는 처리는 해당 기능 단계에서 구현한다.
 
 `./gradlew test --tests com.teamplemate.room.RoomInviteRevocationApiTest`로 권한·방 격리·반복 및 동시 폐기·기록 보존·만료·CORS를 검증한다. `./scripts/test-auth-integration.sh`에는 Fake 카카오 로그인→방 생성→초대 발급→폐기·재요청 흐름이 포함된다. A027 자체의 새 마이그레이션은 없으며 A026의 room_invites 테이블을 사용한다.
+
+## 초대 미리보기
+
+A028 `GET /api/v1/invites/{token}`은 로그인 없이 호출한다. A026에서 받은 URL의 마지막 경로가 token이며 프론트 초대 화면은 이 API를 호출해 정보를 표시한다. 응답은 `200`과 `{roomName, deadlineAt, contributionNotice}` 세 필드뿐이다. 방·팀원·소유자 ID, 닉네임·토큰·해시는 반환하지 않는다. 기여 안내 문구는 “방에서의 협업 활동이 기여 기록으로 남습니다.”이다. 이 조회로 멤버십이나 동의 기록은 생기지 않는다.
+
+서버 UTC 시각이 expires_at과 같거나 이후이면 만료이며, revoked_at이 있으면 폐기 상태다. 두 경우 모두 `410 INVITE_EXPIRED`를 반환한다. 알 수 없거나 발급 형식(43자리 URL-safe 토큰)에 맞지 않는 값은 `404 RESOURCE_NOT_FOUND`다. 데모 시각·방장의 계정 상태는 링크 자체의 유효기간을 바꾸지 않는다. 조회에는 초대 비밀키가 필요하지 않으며 저장된 토큰 해시로 확인한다.
+
+```bash
+curl "http://localhost:8080/api/v1/invites/$INVITE_TOKEN"
+```
+
+응답과 오류에는 `Cache-Control: no-store`가 적용된다. 이 GET API에서는 불필요한 Authorization 헤더를 무시하며 다른 방 API와 미리보기 경로의 POST·하위 경로는 기존 인증을 유지한다. 브라우저 요청은 설정한 FRONTEND_ORIGIN의 CORS 정책을 따른다.
+
+앱 필터가 Spring Security·MVC보다 먼저 초대 경로를 redacted로 바꿔 로그에 전달하고, 원문은 직렬화하지 않는 요청 내부 객체로 조회 서비스에 전달한다. DEBUG/TRACE 로그도 같은 방식으로 검증한다. Tomcat access log는 비활성화되어 있으며 앞단 Nginx·프록시에서도 `/api/v1/invites/*`의 원문 경로를 마스킹하거나 해당 접근 로그를 끈다. 토큰·URL을 이슈나 공유 로그에 붙이지 않는다.
+
+`./gradlew test --tests com.teamplemate.room.InvitePreviewApiTest --tests com.teamplemate.room.InvitePreviewHttpTest`로 공개 조회·만료 경계·폐기·필드 제한·기록 불변·CORS·로그를 검증한다. 실제 HTTP 테스트는 context path가 있는 내장 Tomcat에서 익명 200과 폐기 후 410·원문 로그 미노출을 확인한다. `./scripts/test-auth-integration.sh`에는 Fake 카카오 로그인→방 생성→발급→익명 미리보기→폐기→410 흐름이 포함된다. 새 마이그레이션은 없다. 프론트 화면·QR 표시·A029 입장은 후속 작업이다.
 
 ## 내 방 목록
 
