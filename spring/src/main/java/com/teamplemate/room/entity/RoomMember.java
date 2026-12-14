@@ -1,6 +1,8 @@
 package com.teamplemate.room.entity;
 
 import com.teamplemate.shared.entity.BaseEntity;
+import com.teamplemate.shared.error.ApiException;
+import com.teamplemate.shared.error.ErrorCode;
 import jakarta.persistence.*;
 import java.time.Instant;
 
@@ -26,6 +28,15 @@ public class RoomMember extends BaseEntity {
     public String nickname() { return nickname; }
     public Role role() { return role; }
     public Status status() { return status; }
+
+    public void rename(String nickname) {
+        if (nickname == null || nickname.isBlank() || nickname.codePointCount(0, nickname.length()) < 2
+                || nickname.codePointCount(0, nickname.length()) > 10
+                || nickname.codePoints().anyMatch(Character::isISOControl)) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR);
+        }
+        this.nickname = nickname;
+    }
 
     public static RoomMember owner(long roomId, long userId, String nickname, Instant consentedAt) {
         RoomMember member = new RoomMember();

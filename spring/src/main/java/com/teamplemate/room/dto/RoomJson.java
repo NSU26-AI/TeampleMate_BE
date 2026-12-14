@@ -7,7 +7,6 @@ import tools.jackson.core.JsonToken;
 import tools.jackson.databind.DeserializationContext;
 import tools.jackson.databind.ValueDeserializer;
 
-/** RoomInput에만 적용해 다른 도메인의 JSON 해석은 바꾸지 않는다. */
 final class RoomJson {
     private RoomJson() { }
 
