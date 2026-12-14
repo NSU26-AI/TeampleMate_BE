@@ -23,7 +23,6 @@ import com.teamplemate.complaint.port.ComplaintClassifierPort.Classification;
 import com.teamplemate.complaint.port.FakeComplaintClassifierPort;
 import com.teamplemate.complaint.port.FakeMemberNamePort;
 import com.teamplemate.complaint.port.HttpComplaintClassifierAdapter;
-import com.teamplemate.complaint.port.UnavailableMemberNameAdapter;
 import com.teamplemate.complaint.service.ComplaintClassificationService;
 import com.teamplemate.complaint.service.ComplaintIntakeService;
 import com.teamplemate.conversation.port.FakePushPort;
@@ -375,16 +374,6 @@ class ComplaintClassificationTest {
         assertThat(count("messages where body = '" + COUNSEL_REPLY + "'")).isEqualTo(1);
         assertThat(push.memberCalls()).containsExactly(new FakePushPort.MemberCall(ROOM, MATE));
         assertThat(push.teamCalls()).isEmpty();
-    }
-
-    @Test
-    @DisplayName("A 연동 전 임시 어댑터는 이름 조회를 503으로 거절한다")
-    void memberNamesUnavailableBeforeIntegration() {
-        UnavailableMemberNameAdapter adapter = context.getBean(UnavailableMemberNameAdapter.class);
-
-        assertThatThrownBy(() -> adapter.findAllNames(ROOM))
-                .isInstanceOfSatisfying(ApiException.class,
-                        e -> assertThat(e.code()).isEqualTo(ErrorCode.DEPENDENCY_UNAVAILABLE));
     }
 
     // ---------------------------------------------------------------------------

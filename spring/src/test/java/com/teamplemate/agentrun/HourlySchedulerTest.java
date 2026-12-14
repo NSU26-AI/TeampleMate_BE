@@ -11,6 +11,7 @@
 package com.teamplemate.agentrun;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 
 import com.teamplemate.BFakePortConfig;
 import com.teamplemate.PostgresTestConfig;
@@ -149,6 +150,16 @@ class HourlySchedulerTest {
         activeRooms.clear();
 
         scheduler.runHourly();
+
+        assertThat(count()).isZero();
+    }
+
+    @Test
+    @DisplayName("활성 방 목록 조회가 실패해도 runHourly()는 예외를 밖으로 던지지 않고 실행도 만들지 않는다")
+    void activeRoomLookupFailureIsNotThrown() {
+        activeRooms.makeUnavailable();
+
+        assertThatCode(scheduler::runHourly).doesNotThrowAnyException();
 
         assertThat(count()).isZero();
     }
