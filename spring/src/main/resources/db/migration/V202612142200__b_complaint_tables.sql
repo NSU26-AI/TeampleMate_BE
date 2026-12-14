@@ -113,3 +113,14 @@ alter table messages
 -- 비공개 실행에는 소유자가 있고, 팀 실행에는 없다(AgentRun.queue의 규칙을 DB도 지킨다)
 alter table agent_runs
     add constraint ck_agent_runs_private_owner check ((visibility = 'PRIVATE') = (private_member_id is not null));
+
+-- 메시지 순번을 팀과 1:1로 나눈다(이슈 #30).
+-- 1:1 메시지가 팀 순번을 같이 쓰면 팀 대화(A070)의 sequence에 빈 번호가 생겨 고충이 접수된 때를 짐작할 수 있다.
+--   TEAM    : 방 안에서 순번이 유일하다.
+--   PRIVATE : (방, 주인)마다 자기 순번을 센다. 서로 다른 사람의 1:1은 같은 번호를 써도 된다.
+-- PostgreSQL은 UNIQUE에서 NULL을 서로 다른 값으로 보므로 private_member_id가 NULL인 팀 메시지까지 한 제약으로
+-- 묶을 수 없어, 가시성별 부분 유니크 인덱스 2개로 나눈다.
+alter table messages drop constraint uq_messages_room_sequence;
+create unique index uq_messages_team_sequence on messages (room_id, sequence) where visibility = 'TEAM';
+create unique index uq_messages_private_sequence
+    on messages (room_id, private_member_id, sequence) where visibility = 'PRIVATE';

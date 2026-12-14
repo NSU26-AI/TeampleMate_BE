@@ -540,17 +540,38 @@ class ComplaintSchemaTest {
                 .containsEntry("approval_id", approvalId);
     }
 
+    // 1:1 메시지가 팀 순번을 쓰면 팀 sequence에 빈 번호가 생겨 고충 접수 시각을 짐작할 수 있다(A070 노출 차단)
     @Test
-    @DisplayName("1:1 메시지의 순번은 방의 팀 메시지와 함께 이어서 매긴다")
-    void privateMessageSharesRoomSequence() {
+    @DisplayName("팀 메시지 41 뒤에 1:1 접수·답장·승인 카드를 만들어도 다음 팀 메시지는 42다")
+    void privateMessagesDoNotSkipTeamSequence() {
         long roomId = newRoom();
-        insertMessage(roomId, 7, "TEAM", null);
+        insertMessage(roomId, 41, "TEAM", null);
 
-        Message first = messageService.postPrivate(fromMember(roomId, REPORTER_ID, null));
-        Message second = messageService.postPrivate(fromMember(roomId, OTHER_MEMBER_ID, null));
+        messageService.postPrivate(fromMember(roomId, REPORTER_ID, null));
+        messageService.postPrivate(new NewPrivateMessage(roomId, REPORTER_ID, SenderKind.SYSTEM,
+                MessageKind.PRIVATE_REPLY, "접수했어요", null, null, null));
+        long approvalId = insertApproval(insertProposal(roomId, null), 1);
+        messageService.postPrivate(new NewPrivateMessage(roomId, REPORTER_ID, SenderKind.AGENT,
+                MessageKind.APPROVAL_CARD, "이렇게 올려도 될까요?", null, null, approvalId));
+        Message next = messageService.postTeam(new com.teamplemate.conversation.service.NewTeamMessage(roomId,
+                SenderKind.AGENT, null, MessageKind.CHAT, "팀 공지", null, null, null));
 
-        assertThat(first.getSequence()).isEqualTo(8L);
-        assertThat(second.getSequence()).isEqualTo(9L);
+        assertThat(next.getSequence()).isEqualTo(42L);
+    }
+
+    @Test
+    @DisplayName("1:1 메시지의 순번은 (방, 주인)마다 1부터 따로 센다")
+    void privateSequenceIsPerOwner() {
+        long roomId = newRoom();
+        insertMessage(roomId, 5, "TEAM", null);
+
+        Message a1 = messageService.postPrivate(fromMember(roomId, REPORTER_ID, null));
+        Message b1 = messageService.postPrivate(fromMember(roomId, OTHER_MEMBER_ID, null));
+        Message a2 = messageService.postPrivate(fromMember(roomId, REPORTER_ID, null));
+
+        assertThat(a1.getSequence()).isEqualTo(1L);
+        assertThat(b1.getSequence()).isEqualTo(1L);
+        assertThat(a2.getSequence()).isEqualTo(2L);
     }
 
     @Test

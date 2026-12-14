@@ -19,7 +19,7 @@ public class Message extends BaseEntity {
     @Column(nullable = false, updatable = false)
     private long roomId;
 
-    // 방 안의 정렬 순번. 번호는 서비스가 매긴다
+    // 정렬 순번. TEAM은 방 안에서, PRIVATE은 (방, 주인) 안에서 센다. 번호는 서비스가 매긴다
     @Column(nullable = false, updatable = false)
     private long sequence;
 

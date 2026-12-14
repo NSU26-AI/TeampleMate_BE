@@ -146,6 +146,20 @@ class ConversationSchemaTest {
     }
 
     @Test
+    @DisplayName("1:1 메시지 순번은 (방, 주인)마다 유일하고, 팀 순번과는 겹쳐도 된다")
+    void privateSequenceIsUniquePerOwner() {
+        long roomId = newRoom();
+        insertMessage(roomId, 1, "PRIVATE", MEMBER_ID, "MEMBER", "CHAT");
+
+        assertThatThrownBy(() -> insertMessage(roomId, 1, "PRIVATE", MEMBER_ID, "MEMBER", "CHAT"))
+                .isInstanceOf(DuplicateKeyException.class);
+        // 다른 주인과 팀 메시지는 같은 번호를 써도 된다
+        assertThatCode(() -> insertMessage(roomId, 1, "PRIVATE", MEMBER_ID + 1, "MEMBER", "CHAT"))
+                .doesNotThrowAnyException();
+        assertThatCode(() -> insertMessage(roomId, 1)).doesNotThrowAnyException();
+    }
+
+    @Test
     @DisplayName("PRIVATE 메시지는 private_member_id가 필수다(CHECK)")
     void privateMessageRequiresOwner() {
         long roomId = newRoom();

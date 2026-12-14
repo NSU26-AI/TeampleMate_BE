@@ -1,5 +1,5 @@
 /*
- * 팀 메시지와 1:1 메시지를 저장하는 유스케이스. 방별 순번을 매기고, 커밋 후 알림이 나가도록 이벤트를 낸다.
+ * 팀 메시지와 1:1 메시지를 저장하는 유스케이스. 팀 메시지는 방별, 1:1 메시지는 (방, 주인)별로 순번을 매기고, 커밋 후 알림이 나가도록 이벤트를 낸다.
  *
  * 누가 부르나: 도구 send_message(MessageToolController, FollowupService)와 팀 메시지를 만드는 다른 유스케이스.
  *            1:1 메시지(postPrivate, privateBody)는 고충 처리(complaint)가 쓴다.
@@ -52,12 +52,14 @@ public class MessageService {
      */
     @Transactional
     public Message postPrivate(NewPrivateMessage m) {
-        // 순번은 팀 메시지와 함께 방 전체에서 이어 매기므로 같은 방 잠금을 쓴다
+        // 순번은 이 주인의 1:1 안에서만 센다. 팀 순번을 건드리면 빈 번호로 접수 시각이 드러난다.
+        // 방 잠금은 팀 메시지와 같은 것을 써서 동시 요청을 한 줄로 세운다
         messages.lockRoom(m.roomId());
         if (m.replyToId() != null) {
             requirePrivateMessage(m.roomId(), m.ownerMemberId(), m.replyToId());
         }
-        Message saved = messages.save(Message.privateOf(m.roomId(), messages.maxSequence(m.roomId()) + 1,
+        long sequence = messages.maxPrivateSequence(m.roomId(), m.ownerMemberId()) + 1;
+        Message saved = messages.save(Message.privateOf(m.roomId(), sequence,
                 m.ownerMemberId(), m.sender(), m.kind(), m.body(), m.replyToId(), m.agentRunId(), m.approvalId()));
         if (m.sender() != SenderKind.MEMBER) {
             events.publishEvent(new MessagePosted(m.roomId(), m.ownerMemberId()));
@@ -81,7 +83,7 @@ public class MessageService {
         if (m.replyToId() != null) {
             requireTeamMessage(m.roomId(), m.replyToId());
         }
-        Message saved = messages.save(Message.team(m.roomId(), messages.maxSequence(m.roomId()) + 1, m.sender(),
+        Message saved = messages.save(Message.team(m.roomId(), messages.maxTeamSequence(m.roomId()) + 1, m.sender(),
                 m.senderMemberId(), m.kind(), m.body(), m.replyToId(), m.agentRunId(), m.voteId()));
         events.publishEvent(new MessagePosted(m.roomId(), notifyMemberId));
         return saved;

@@ -327,6 +327,9 @@ class ComplaintIntakeApiTest {
                 .containsExactly(ACK, "두 번째 시험 문장", ACK);
         String cursor = JsonPath.read(text(first), "$.nextCursor");
         assertThat(cursor).isNotNull();
+        // cursor는 팀 순번이 아니라 본인 1:1의 순번이다(접수 2회 = 원문·확인 4건)
+        assertThat(JsonPath.<List<String>>read(text(first), "$.items[*].sequence")).containsExactly("4", "3", "2");
+        assertThat(cursor).isEqualTo("2");
 
         MockHttpServletResponse second = perform(get(privateUrl(ROOM)).param("limit", "3").param("cursor", cursor));
 
