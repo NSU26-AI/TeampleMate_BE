@@ -477,10 +477,10 @@ def _reply_branch(label: str) -> str:
     ("DONE", ["save_reply_class"]),
     ("BLOCKED", ["get_task_detail", "rank_assignees", "save_reply_class"]),
     ("CANNOT", ["save_reply_class", "get_task_detail", "get_member_workload",
-                "rank_assignees", "create_reassign_vote"]),
+                "rank_assignees", "create_reassign_vote", "send_message"]),
 ])
 def test_REPLY는_분류별로_도구_순서를_고정한다(label: str, order: list[str]) -> None:
-    """PRD F-11: 막힘은 팀원 연결, 못 함만 재배분 투표다."""
+    """PRD F-11: 막힘은 팀원 연결, 못 함만 재배분 투표다(투표를 못 만들면 팀 알림)."""
     import re
 
     from app.tools.registry import TOOLS
@@ -524,3 +524,63 @@ def test_트리거별_오류_행동이_공통_규칙보다_우선하고_답장_�
     assert "트리거별 순서에 오류가 났을 때의 행동이 적혀 있으면 그것을 따릅니다" in text
     intro = _trigger_paragraph("REPLY").split("  * ")[0]
     assert "어떤 조회가 실패해도" in intro and "save_reply_class" in intro and "반드시" in intro
+
+
+# ── 투표를 만들 수 없을 때의 알림, 마감 연기 시각 (#34) ──
+
+
+def test_CANNOT인데_투표를_만들_수_없으면_팀에_SUMMARY_한_건을_보낸다() -> None:
+    """단계가 없거나 다른 후보가 없으면 투표가 불가능하다. 조용히 끝나면 팀이 모른 채 마감이 지난다.
+
+    SUMMARY는 memberId·taskId를 넣으면 AI 검증과 Spring이 모두 거절하므로 프롬프트에도 적는다.
+    """
+    cannot = _reply_branch("CANNOT")
+
+    for keyword in ("체크리스트 단계가 없거나", "현재 담당자 외 후보가 없으면", "send_message",
+                    "SUMMARY", "한 건", "memberId와 taskId는 넣지 않", "위험 여부와 상관없이"):
+        assert keyword in cannot, keyword
+    assert "투표를 만들지 않고 끝냅니다" not in cannot
+
+
+def test_투표_불가_알림에는_할_일_이름만_넣는다() -> None:
+    """누가 왜 못 하는지가 팀 대화에 드러나면 팀플메이트가 악역을 대신하는 뜻이 없어진다."""
+    cannot = _reply_branch("CANNOT")
+
+    assert "할 일 이름만" in cannot
+    assert "담당자 이름, 못 하는 사유, 답장 내용은 넣지 않" in cannot
+    assert "에 도움이 필요해요. 어떻게 할지 같이 정해 주세요." in cannot
+
+
+def test_newDueAt은_dueAt과_nowAt_중_늦은_시각에서_1일_뒤다() -> None:
+    """값을 정해 두지 않으면 실행마다 새 마감이 달라진다(재현성). 마감이 없는 할 일도 정한다."""
+    text = load_prompt("team_manager", 1).text
+
+    for keyword in ("dueAt과 nowAt 중 늦은 시각에서 정확히 1일(24시간) 뒤",
+                    "dueAt이 없으면 nowAt에서 1일 뒤", "offset은 nowAt과 같게"):
+        assert keyword in text, keyword
+
+
+def test_계산_금지_규칙이_closesAt과_newDueAt을_예외로_명시한다() -> None:
+    """'직접 계산하지 않는다'와 시각 덧셈 지시가 서로 어긋나면 모델의 행동이 흔들린다."""
+    text = load_prompt("team_manager", 1).text
+    rule = next(line for line in text.splitlines() if "직접 계산하거나 추측하지 않" in line)
+
+    assert "예외" in rule and "closesAt" in rule and "newDueAt" in rule
+
+
+async def test_투표_불가_경로는_도구_8회_쓰기_3회_한도_안에서_끝난다() -> None:
+    """분류 저장, 조회 3번, SUMMARY까지 도구 5회·쓰기 2회다."""
+    llm = FakeLLM(
+        ("save_reply_class", {"replyMessageId": "55", "classification": "CANNOT"}),
+        ("get_task_detail", {"taskId": "9"}),
+        ("get_member_workload", {}),
+        ("rank_assignees", {"taskId": "9"}),
+        ("send_message", {"kind": "SUMMARY", "text": "'자료 조사'에 도움이 필요해요."}),
+    )
+    tool = FakeToolClient()
+
+    stop = await _run(llm, tool, _request())
+
+    assert stop == "COMPLETED"
+    assert len(tool.calls) == 5
+    assert [c["name"] for c in tool.calls if c["is_write"]] == ["save_reply_class", "send_message"]
