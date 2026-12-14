@@ -44,9 +44,12 @@ public class ComplaintSummaryPolicy {
         };
     }
 
-    // 원문 전체와 같거나, 요약 안의 어느 연속 10자가 원문에도 그대로 있으면 true
+    // 원문 전체가 요약에 들어 있거나, 요약 안의 어느 연속 10자가 원문에도 그대로 있으면 true
     private static boolean copiesRaw(String summary, String rawText) {
-        if (summary.strip().equals(rawText.strip())) {
+        // 10자보다 짧은 원문은 아래 10자 비교에 걸리지 않으므로 통째로 들어 있는지 먼저 본다.
+        // 공백·줄바꿈만 바꿔 옮겨 적은 것도 같게 본다. 빈 원문은 모든 요약에 "포함"되므로 뺀다
+        String raw = normalizeSpaces(rawText);
+        if (!raw.isEmpty() && normalizeSpaces(summary).contains(raw)) {
             return true;
         }
         for (int start = 0; start + COPY_LENGTH <= summary.length(); start++) {
@@ -55,5 +58,10 @@ public class ComplaintSummaryPolicy {
             }
         }
         return false;
+    }
+
+    // 앞뒤 공백을 없애고, 이어진 공백·줄바꿈을 한 칸으로 줄인다. (?U)는 전각 공백 같은 유니코드 공백까지 잡는다
+    private static String normalizeSpaces(String value) {
+        return value.replaceAll("(?U)\\s+", " ").strip();
     }
 }

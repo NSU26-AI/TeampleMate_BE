@@ -7,6 +7,7 @@
  *
  * 원문이 새지 않게: 실패하면 원인 예외를 연결하지 않고 새 예외를 던진다. HTTP·JSON 예외의 메시지에는
  * 주고받은 본문이 들어 있을 수 있기 때문이다(CLAUDE.md 7절). 로그에는 고충 ID와 실패 종류만 남긴다.
+ * 요청·응답 record는 toString에서 원문과 요약을 숨긴다(DEBUG 로그 대비).
  */
 package com.teamplemate.complaint.port;
 
@@ -58,7 +59,15 @@ public class HttpComplaintClassifierAdapter implements ComplaintClassifierPort {
         throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE);
     }
 
-    private record Request(String roomId, String complaintId, String text) {}
+    // RestClient는 DEBUG 로그에 보내고 받는 객체의 toString()을 찍는다. record의 기본 toString은 모든 값을
+    // 드러내므로 원문(text)과 요약(summary)을 뺀 문장으로 덮어쓴다(CLAUDE.md 7절)
+    private record Request(String roomId, String complaintId, String text) {
+
+        @Override
+        public String toString() {
+            return "Request[roomId=" + roomId + ", complaintId=" + complaintId + "]";
+        }
+    }
 
     // 응답의 modelId, promptVersion은 저장할 곳이 없어 읽지 않는다.
     // serious를 Boolean으로 받는 이유: boolean이면 값이 빠졌을 때 "심각하지 않음"으로 읽힐 수 있다
@@ -66,6 +75,11 @@ public class HttpComplaintClassifierAdapter implements ComplaintClassifierPort {
 
         boolean isComplete() {
             return category != null && summary != null && !summary.isBlank() && serious != null;
+        }
+
+        @Override
+        public String toString() {
+            return "Reply[category=" + category + ", serious=" + serious + "]";
         }
     }
 }

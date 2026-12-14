@@ -52,6 +52,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.logging.LogLevel;
+import org.springframework.boot.logging.LoggingSystem;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
@@ -323,6 +325,17 @@ class ComplaintClassificationTest {
         assertThat(complaint(own)).containsEntry("summary", "회의 참석이 고르지 않다는 고충");
     }
 
+    @Test
+    @DisplayName("10자 미만의 짧은 원문도 요약에 통째로 들어 있으면(공백·줄바꿈 차이 무시) 유형 기본 문장으로 바꾼다")
+    void shortRawContainedInSummaryIsReplaced() {
+        long id = receive(ROOM, ME, "가짜  짧은\n원문");
+        classifier.answer(id, ComplaintCategory.ATTENDANCE, "가짜 짧은 원문이라는 고충", false);
+
+        service.classifyPending(ROOM);
+
+        assertThat(complaint(id)).containsEntry("summary", ATTENDANCE_DEFAULT);
+    }
+
     // ---------------------------------------------------------------------------
     // 이름 목록을 못 읽는 경우
     // ---------------------------------------------------------------------------
@@ -417,6 +430,27 @@ class ComplaintClassificationTest {
     // ---------------------------------------------------------------------------
     // HTTP 어댑터와 설정
     // ---------------------------------------------------------------------------
+
+    @Test
+    @DisplayName("spring.web DEBUG 로그를 켜도 원문과 AI 요약이 로그에 남지 않는다")
+    void debugLogHidesRawAndSummary(CapturedOutput output) {
+        HttpComplaintClassifierAdapter adapter = context.getBean(HttpComplaintClassifierAdapter.class);
+        // RestClient는 DEBUG에서 주고받는 객체의 toString()을 찍는다. 운영 중 로그 레벨을 올려도 안전해야 한다
+        String summaryMarker = "secret-summary-7a3f";
+        stubBody = OK_BODY.replace("회의 참석에 대한 고충", summaryMarker);
+        LoggingSystem logging = LoggingSystem.get(getClass().getClassLoader());
+        logging.setLogLevel("org.springframework.web", LogLevel.DEBUG);
+        try {
+            assertThat(adapter.classify(ROOM, 5L, RAW).summary()).isEqualTo(summaryMarker);
+        } finally {
+            // null: 설정 파일의 값으로 되돌린다
+            logging.setLogLevel("org.springframework.web", null);
+        }
+
+        // 디버그 로그가 실제로 켜졌는지 먼저 확인한다. 꺼져 있으면 아래 검사는 아무것도 확인하지 못한다
+        assertThat(output.getAll()).contains("DefaultRestClient");
+        assertThat(output.getAll()).doesNotContain(RAW_MARKER).doesNotContain(summaryMarker);
+    }
 
     @Test
     @DisplayName("어댑터는 분류 API에 서비스 토큰과 문자열 ID의 JSON을 POST하고 200 응답을 Classification으로 읽는다")
