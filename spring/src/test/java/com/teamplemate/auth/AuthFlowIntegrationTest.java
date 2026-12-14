@@ -178,7 +178,7 @@ class AuthFlowIntegrationTest {
                 .andExpect(status().isForbidden());
     }
 
-    @Test void kakaoLoginThenListsCreatedRoom() throws Exception {
+    @Test void kakaoLoginThenListsAndReadsCreatedRoom() throws Exception {
         Cookie refreshCookie = login();
         String access = json.readTree(refresh(refreshCookie, csrf(refreshCookie)).getResponse().getContentAsString())
                 .get("accessToken").asString();
@@ -194,6 +194,9 @@ class AuthFlowIntegrationTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(1))
                 .andExpect(jsonPath("$.items[0].id").value(roomId))
                 .andExpect(jsonPath("$.nextCursor").value(org.hamcrest.Matchers.nullValue()));
+        mvc.perform(get("/api/v1/rooms/" + roomId).header("Authorization", "Bearer " + access))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.id").value(roomId))
+                .andExpect(jsonPath("$.progressPercent").value(0));
     }
 
     @Test void corsAllowsOnlyConfiguredOriginAndHeaders() throws Exception {
