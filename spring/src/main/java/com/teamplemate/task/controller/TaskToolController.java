@@ -23,7 +23,7 @@ import com.teamplemate.task.dto.RankedAssigneeResponse;
 import com.teamplemate.task.dto.ReassignVoteRequest;
 import com.teamplemate.task.dto.TaskResponse;
 import com.teamplemate.task.dto.TaskToolRequest;
-import com.teamplemate.task.dto.VoteResponse;
+import com.teamplemate.shared.dto.VoteResponse;
 import com.teamplemate.task.service.ReassignVoteService;
 import com.teamplemate.task.service.TaskAssignmentService;
 import com.teamplemate.task.service.TaskQueryService;

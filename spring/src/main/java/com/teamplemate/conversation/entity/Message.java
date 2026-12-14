@@ -19,7 +19,7 @@ public class Message extends BaseEntity {
     @Column(nullable = false, updatable = false)
     private long roomId;
 
-    // 방 안의 정렬 순번. 번호는 서비스가 매긴다
+    // 정렬 순번. TEAM은 방 안에서, PRIVATE은 (방, 주인) 안에서 센다. 번호는 서비스가 매긴다
     @Column(nullable = false, updatable = false)
     private long sequence;
 
@@ -53,7 +53,7 @@ public class Message extends BaseEntity {
     @Column(updatable = false)
     private Long voteId;
 
-    // 아래 두 카드 ID를 채우는 팩토리는 그 카드를 보내는 작업에서 추가한다
+    // 담당 제안 카드 ID를 채우는 팩토리는 그 카드를 보내는 작업에서 추가한다
     @Column(updatable = false)
     private Long assignmentOfferId;
 
@@ -95,6 +95,32 @@ public class Message extends BaseEntity {
         message.replyToId = replyToId;
         message.agentRunId = agentRunId;
         message.voteId = voteId;
+        return message;
+    }
+
+    /**
+     * 한 사람만 보는 1:1 메시지(PRIVATE)를 만든다.
+     *
+     * @param ownerMemberId 1:1 대화의 주인. 팀원이 보낸 메시지면 senderMemberId도 이 값이다
+     * @param replyToId     답장이 아니면 null
+     * @param agentRunId    에이전트 실행에서 나온 메시지가 아니면 null
+     * @param approvalId    승인 카드가 아니면 null
+     */
+    public static Message privateOf(long roomId, long sequence, long ownerMemberId, SenderKind sender,
+            MessageKind kind, String body, Long replyToId, Long agentRunId, Long approvalId) {
+        Message message = new Message();
+        message.roomId = roomId;
+        message.sequence = sequence;
+        message.visibility = Visibility.PRIVATE;
+        message.privateMemberId = ownerMemberId;
+        message.senderKind = sender;
+        // 1:1 대화에서 팀원 발신자는 주인뿐이다. 에이전트·시스템 발신은 null
+        message.senderMemberId = sender == SenderKind.MEMBER ? ownerMemberId : null;
+        message.kind = kind;
+        message.body = body;
+        message.replyToId = replyToId;
+        message.agentRunId = agentRunId;
+        message.approvalId = approvalId;
         return message;
     }
 

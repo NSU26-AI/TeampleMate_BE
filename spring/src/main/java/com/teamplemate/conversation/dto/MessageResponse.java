@@ -23,6 +23,12 @@ public record MessageResponse(String id, String roomId, String sequence, String 
                 traceAvailable);
     }
 
+    // MVC가 DEBUG 로그에 찍는다. 본문(1:1 대화의 고충 원문일 수 있다)과 보낸 사람을 뺀다(CLAUDE.md 7절)
+    @Override
+    public String toString() {
+        return "MessageResponse[id=" + id + ", roomId=" + roomId + ", kind=" + kind + "]";
+    }
+
     private static String text(Long value) {
         return value == null ? null : String.valueOf(value);
     }

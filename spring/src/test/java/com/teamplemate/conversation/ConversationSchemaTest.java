@@ -135,14 +135,28 @@ class ConversationSchemaTest {
     // ---------------------------------------------------------------- messages
 
     @Test
-    @DisplayName("메시지 순번은 방 안에서 겹치지 않는다(room_id + sequence)")
-    void messageSequenceIsUniqueInRoom() {
+    @DisplayName("팀 메시지 순번은 방 안에서 겹치지 않는다(room_id + sequence)")
+    void teamMessageSequenceIsUniqueInRoom() {
         long roomId = newRoom();
         insertMessage(roomId, 1);
 
         assertThatThrownBy(() -> insertMessage(roomId, 1)).isInstanceOf(DuplicateKeyException.class);
         // 다른 방의 같은 순번은 다른 메시지다
         assertThatCode(() -> insertMessage(newRoom(), 1)).doesNotThrowAnyException();
+    }
+
+    @Test
+    @DisplayName("1:1 메시지 순번은 (방, 주인)마다 유일하고, 팀 순번과는 겹쳐도 된다")
+    void privateSequenceIsUniquePerOwner() {
+        long roomId = newRoom();
+        insertMessage(roomId, 1, "PRIVATE", MEMBER_ID, "MEMBER", "CHAT");
+
+        assertThatThrownBy(() -> insertMessage(roomId, 1, "PRIVATE", MEMBER_ID, "MEMBER", "CHAT"))
+                .isInstanceOf(DuplicateKeyException.class);
+        // 다른 주인과 팀 메시지는 같은 번호를 써도 된다
+        assertThatCode(() -> insertMessage(roomId, 1, "PRIVATE", MEMBER_ID + 1, "MEMBER", "CHAT"))
+                .doesNotThrowAnyException();
+        assertThatCode(() -> insertMessage(roomId, 1)).doesNotThrowAnyException();
     }
 
     @Test
@@ -198,17 +212,13 @@ class ConversationSchemaTest {
     }
 
     @Test
-    @DisplayName("투표(A 도메인)와 승인 ID, 방·팀원 ID에는 FK를 걸지 않는다")
+    @DisplayName("투표(A 도메인)와 방·팀원 ID에는 FK를 걸지 않는다")
     void externalReferencesHaveNoForeignKey() {
         long roomId = newRoom();
         long teamMessageId = insertMessage(roomId, 1);
-        long privateMessageId = insertMessage(roomId, 2, "PRIVATE", MEMBER_ID, "AGENT", "APPROVAL_CARD");
 
         assertThatCode(() -> jdbc.update("update messages set vote_id = ?, sender_member_id = ? where id = ?",
                 MISSING_ID, MISSING_ID, teamMessageId))
-                .doesNotThrowAnyException();
-        assertThatCode(() -> jdbc.update("update messages set approval_id = ? where id = ?",
-                MISSING_ID, privateMessageId))
                 .doesNotThrowAnyException();
     }
 

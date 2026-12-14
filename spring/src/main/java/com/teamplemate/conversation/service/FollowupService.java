@@ -88,6 +88,19 @@ public class FollowupService {
         return question;
     }
 
+    /**
+     * 답이 없는 팔로업 질문의 수. complaint가 "연락에 답이 없다"는 고충의 근거를 확인할 때 쓴다.
+     * 누구에게 물었는지는 돌려주지 않는다. 근거는 팀 전체의 건수만 말한다.
+     *
+     * @param from   세기 시작하는 방 현지 날짜(포함)
+     * @param before 세지 않는 첫 날짜. 오늘을 넘기면 아직 답할 시간이 남은 오늘의 질문은 빠진다
+     */
+    @Transactional(readOnly = true)
+    public int countUnanswered(long roomId, LocalDate from, LocalDate before) {
+        return followups.countByRoomIdAndReplyMessageIdIsNullAndLocalDateGreaterThanEqualAndLocalDateLessThan(
+                roomId, from, before);
+    }
+
     // 다른 방의 할 일은 404(get), 이 방에 있어도 지금 그 사람이 하고 있는 일이 아니면 409
     private void requireOpenAssignment(long roomId, long memberId, long taskId) {
         tasks.get(roomId, taskId);

@@ -77,8 +77,9 @@ public class ToolCallAspect {
 
     // 저장할 판단 이유: reasonSummary → 요청의 대체 문장(reason) → 도구의 기본 문장 순서
     private String reason(long runId, ToolRequest request, AgentTool tool) {
-        // 고충 처리 실행에서 AI가 쓴 문장에는 고충 원문이 섞일 수 있어 버린다(CLAUDE.md 7절)
-        if (runs.isComplaintBatch(runId)) {
+        // AI가 쓴 문장에는 고충 원문이 섞일 수 있어 버린다(CLAUDE.md 7절).
+        // 고충을 다루는 도구는 항상, 그 밖의 도구는 비공개 실행과 고충 처리 실행에서 버린다
+        if (!tool.keepsAiReason() || runs.handlesComplaint(runId)) {
             return tool.defaultReason();
         }
         if (hasText(request.reasonSummary())) {

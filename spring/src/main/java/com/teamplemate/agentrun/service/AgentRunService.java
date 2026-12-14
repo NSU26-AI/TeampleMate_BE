@@ -1,7 +1,7 @@
 /*
  * 에이전트 실행(agent_runs)의 시작과 도구 호출 기록(agent_steps)을 맡는 서비스.
  *
- * 누가 부르나: 트리거를 만드는 쪽(start), ToolCallAspect(reserveStep, completeStep, isComplaintBatch),
+ * 누가 부르나: 트리거를 만드는 쪽(start, startPrivate), 고충 처리(requireRun, lockRun, interrupt), ToolCallAspect(reserveStep, completeStep, handlesComplaint),
  *              conversation의 메시지 응답 생성(traceableRunIds)과 판단 기록 조회.
  * 무엇을 부르나: agentrun의 repository, 방 시계(RoomClockPort).
  *
@@ -12,13 +12,17 @@ package com.teamplemate.agentrun.service;
 
 import com.teamplemate.agentrun.entity.AgentRun;
 import com.teamplemate.agentrun.entity.AgentStep;
+import com.teamplemate.agentrun.entity.RunStatus;
 import com.teamplemate.agentrun.entity.RunVisibility;
 import com.teamplemate.agentrun.repository.AgentRunRepository;
 import com.teamplemate.agentrun.repository.AgentStepRepository;
 import com.teamplemate.shared.error.ApiException;
 import com.teamplemate.shared.error.ErrorCode;
 import com.teamplemate.shared.port.RoomClockPort;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import java.util.Collection;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
@@ -35,7 +39,12 @@ public class AgentRunService {
     private final AgentStepRepository steps;
     private final RoomClockPort clock;
 
-    public AgentRunService(AgentRunRepository runs, AgentStepRepository steps, RoomClockPort clock) {
+    // JPA의 1차 캐시에 있는 객체를 DB 값으로 다시 읽을 때(refresh) 쓴다
+    private final EntityManager entityManager;
+
+    public AgentRunService(AgentRunRepository runs, AgentStepRepository steps, RoomClockPort clock,
+            EntityManager entityManager) {
+        this.entityManager = entityManager;
         this.runs = runs;
         this.steps = steps;
         this.clock = clock;
@@ -44,8 +53,7 @@ public class AgentRunService {
     /**
      * 트리거에 대한 실행을 만든다. 같은 방·트리거·키의 실행이 있으면 그 ID를 돌려준다.
      * 동시에 처음 만드는 두 호출 중 하나는 DB의 UNIQUE(uq_agent_runs_trigger)에 걸려 예외가 난다(중복 실행은 없다).
-     * 여기서 만드는 실행은 항상 TEAM이다. 제보자 소유의 PRIVATE 실행이 필요한 고충 처리(COMPLAINT_BATCH)는
-     * 아직 이 메서드로 만들지 않는다.
+     * 여기서 만드는 실행은 항상 TEAM이다. 제보자 소유의 PRIVATE 실행은 startPrivate로 만든다.
      */
     @Transactional
     public long start(long roomId, TriggerType trigger, String triggerKey) {
@@ -54,7 +62,80 @@ public class AgentRunService {
                 .getId();
     }
 
-    /** 고충 처리 실행인지. 이 실행에서는 AI가 쓴 문장을 판단 기록에 남기지 않는다. 없는 실행이면 false. */
+    /**
+     * 한 팀원 소유의 비공개(PRIVATE) 실행을 만든다(고충 처리). 같은 방·트리거·키의 실행이 있으면 그 ID를 돌려준다.
+     * 키가 같으면 소유자를 다시 비교하지 않으므로, 부르는 쪽은 고충 ID처럼 소유자가 정해지는 키를 써야 한다.
+     * 동시 호출의 처리는 start와 같다.
+     */
+    @Transactional
+    public long startPrivate(long roomId, TriggerType trigger, String triggerKey, long memberId) {
+        return runs.findByRoomIdAndTriggerKindAndTriggerKey(roomId, trigger, triggerKey)
+                .orElseGet(() -> runs.save(
+                        AgentRun.queue(roomId, trigger, triggerKey, RunVisibility.PRIVATE, memberId)))
+                .getId();
+    }
+
+    /**
+     * 그 방의 살아 있는(QUEUED, RUNNING) 실행의 문맥을 돌려준다. 내부 도구가 호출 허용 여부를 판단할 때 쓴다.
+     *
+     * @throws ApiException 없거나, 다른 방이거나, 끝났거나 멈춘 실행이면 INVALID_RUN_CAPABILITY
+     */
+    @Transactional(readOnly = true)
+    public RunContext requireRun(long roomId, long runId) {
+        return runs.findById(runId)
+                .filter(run -> run.getRoomId() == roomId && run.acceptsToolCalls())
+                .map(run -> new RunContext(run.getTriggerKind(), run.getVisibility(), run.getPrivateMemberId(),
+                        run.getTriggerKey()))
+                .orElseThrow(() -> new ApiException(ErrorCode.INVALID_RUN_CAPABILITY));
+    }
+
+    /** 행을 잠그고 읽은 실행. interrupted가 true면 승인 등을 기다리며 멈춘 실행이다. */
+    public record LockedRun(RunContext context, boolean interrupted) {
+    }
+
+    /**
+     * A108 전용. 그 방의 실행 행을 잠그고 읽는다. 살아 있는 실행과 함께 멈춘(INTERRUPTED) 실행도 돌려주며,
+     * 멈춘 실행에 무엇을 허용할지는 부르는 쪽이 정한다. 잠그는 이유: 같은 실행의 요청 두 개가 동시에 오면
+     * 뒤의 요청이 앞의 요청이 남긴 INTERRUPTED를 읽어야 한다. 그래서 트랜잭션 안에서 가장 먼저 부른다.
+     *
+     * @throws ApiException 없거나, 다른 방이거나, 끝난 실행이면 INVALID_RUN_CAPABILITY
+     */
+    @Transactional
+    public LockedRun lockRun(long roomId, long runId) {
+        return runs.findForUpdate(runId, roomId)
+                .filter(run -> run.acceptsToolCalls() || run.getStatus() == RunStatus.INTERRUPTED)
+                .map(run -> new LockedRun(new RunContext(run.getTriggerKind(), run.getVisibility(),
+                        run.getPrivateMemberId(), run.getTriggerKey()), run.getStatus() == RunStatus.INTERRUPTED))
+                .orElseThrow(() -> new ApiException(ErrorCode.INVALID_RUN_CAPABILITY));
+    }
+
+    /**
+     * 실행을 멈춘다(INTERRUPTED). 멈춘 실행은 도구를 부를 수 없다.
+     *
+     * @throws ApiException 없거나 QUEUED·RUNNING이 아니면 INVALID_STATE
+     */
+    @Transactional
+    public void interrupt(long runId) {
+        // reserveStep의 LIMITED 표시와 겹쳐 서로 덮어쓰지 않도록 행을 잠근다
+        AgentRun run = runs.findById(runId).orElseThrow(() -> new ApiException(ErrorCode.INVALID_STATE));
+        // 같은 트랜잭션에서 먼저 읽은 객체가 있으면 잠금 조회만으로는 옛 상태가 남는다. 잠그면서 DB 값을 다시 읽는다
+        entityManager.refresh(run, LockModeType.PESSIMISTIC_WRITE);
+        run.markInterrupted();
+    }
+
+    /**
+     * 고충 내용을 다룰 수 있는 실행(비공개 실행 또는 고충 처리 트리거)인지. 이 실행에서는 AI가 쓴 문장을
+     * 판단 기록에 남기지 않는다. 없는 실행이면 false.
+     */
+    @Transactional(readOnly = true)
+    public boolean handlesComplaint(long runId) {
+        return runs.findById(runId)
+                .map(run -> run.getVisibility() == RunVisibility.PRIVATE
+                        || run.getTriggerKind() == TriggerType.COMPLAINT_BATCH)
+                .orElse(false);
+    }
+
+    /** 고충 처리(COMPLAINT_BATCH) 실행인지. 팀 메시지의 판단 기록을 막을 때 쓴다. 없는 실행이면 false. */
     @Transactional(readOnly = true)
     public boolean isComplaintBatch(long runId) {
         return runs.findById(runId)
@@ -72,6 +153,21 @@ public class AgentRunService {
         return runs.findAllById(runIds).stream()
                 .filter(run -> run.getVisibility() == RunVisibility.TEAM
                         && run.getTriggerKind() != TriggerType.COMPLAINT_BATCH)
+                .map(AgentRun::getId)
+                .collect(Collectors.toSet());
+    }
+
+    /**
+     * 본인의 1:1 대화(A072)에서 "판단 기록 보기"를 열 수 있는 실행의 ID.
+     * 이 팀원의 비공개(PRIVATE) 실행은 본인에게만 보이는 목록이므로 열 수 있다.
+     * 그 밖의 실행은 팀 목록과 같은 규칙(traceableRunIds)을 따른다. 남의 비공개 실행은 절대 포함하지 않는다.
+     */
+    @Transactional(readOnly = true)
+    public Set<Long> traceableRunIdsForOwner(Collection<Long> runIds, long ownerMemberId) {
+        return runs.findAllById(runIds).stream()
+                .filter(run -> run.getVisibility() == RunVisibility.PRIVATE
+                        ? Objects.equals(run.getPrivateMemberId(), ownerMemberId)
+                        : run.getTriggerKind() != TriggerType.COMPLAINT_BATCH)
                 .map(AgentRun::getId)
                 .collect(Collectors.toSet());
     }

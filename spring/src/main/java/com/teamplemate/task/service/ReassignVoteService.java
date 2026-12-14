@@ -16,7 +16,7 @@ import com.teamplemate.shared.error.ErrorCode;
 import com.teamplemate.shared.port.OpenedVote;
 import com.teamplemate.shared.port.RoomClockPort;
 import com.teamplemate.task.dto.ReassignVoteRequest;
-import com.teamplemate.task.dto.VoteResponse;
+import com.teamplemate.shared.dto.VoteResponse;
 import com.teamplemate.task.entity.Task;
 import com.teamplemate.task.entity.TaskAssignment;
 import com.teamplemate.task.entity.TaskStatus;

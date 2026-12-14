@@ -48,6 +48,17 @@ public final class RulePublishPolicy {
         return approval == ApprovalStatus.APPROVED;
     }
 
+    /** 승인 요청의 응답 기한(요청 후 24시간). 두 시각 모두 방 시계 기준이다. */
+    public Instant expiresAt(Instant requestedAt) {
+        return requestedAt.plus(APPROVAL_TIMEOUT);
+    }
+
+    /** 저장해 둔 응답 기한이 지났는지 판단한다. 정확히 기한인 순간도 만료다. */
+    public boolean isPast(Instant expiresAt, Instant now) {
+        // "만료 시각보다 이전이 아니다"로 비교한다. 서버가 꺼져 있다가 한참 뒤에 확인해도 만료가 된다
+        return !now.isBefore(expiresAt);
+    }
+
     /**
      * 승인 요청이 만료됐는지 판단한다.
      *
@@ -56,8 +67,6 @@ public final class RulePublishPolicy {
      * @return 요청 후 24시간이 되었거나 지났으면 true
      */
     public boolean isExpired(Instant requestedAt, Instant now) {
-        // "만료 시각보다 이전이 아니다"로 비교해, 정확히 24시간인 순간도 만료에 포함한다.
-        // 서버가 꺼져 있다가 한참 뒤에 확인하는 경우도 같은 식으로 만료가 된다.
-        return !now.isBefore(requestedAt.plus(APPROVAL_TIMEOUT));
+        return isPast(expiresAt(requestedAt), now);
     }
 }

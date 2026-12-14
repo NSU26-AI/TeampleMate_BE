@@ -185,6 +185,15 @@ public class TaskQueryService {
                 .toList();
     }
 
+    /** 이 방의 활성 업무 중 끝나지 않았고 마감이 now보다 앞선 것의 수. 지연 판정은 목록(A056)과 같은 정책을 쓴다. */
+    @Transactional(readOnly = true)
+    public int countOverdue(long roomId, Instant now) {
+        // openTasks가 DONE·CANCELLED를 이미 뺐으므로 "끝났는지"는 false다
+        return (int) openTasks(roomId).stream()
+                .filter(task -> progressPolicy.isOverdue(false, task.dueAt(), now))
+                .count();
+    }
+
     private Task find(long roomId, long taskId) {
         return tasks.findByIdAndRoomId(taskId, roomId)
                 .orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));

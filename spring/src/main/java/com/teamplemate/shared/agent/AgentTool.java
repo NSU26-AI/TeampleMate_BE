@@ -23,6 +23,12 @@ public @interface AgentTool {
     /** 상태를 바꾸는 쓰기 도구인지. */
     boolean write() default false;
 
+    /**
+     * AI가 보낸 판단 이유를 저장할지. 고충을 다루는 도구는 false로 한다. 그러면 어떤 실행에서 불러도
+     * defaultReason만 저장한다(AI 문장에 고충 원문이 섞일 수 있다, CLAUDE.md 7절).
+     */
+    boolean keepsAiReason() default true;
+
     /** AI가 이유를 보내지 않았거나 쓸 수 없을 때 저장하는 고정 문장(500자 이내). */
     String defaultReason();
 }
