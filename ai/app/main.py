@@ -1,7 +1,7 @@
 """FastAPI 앱 진입점.
 
 `uvicorn app.main:app`으로 띄우면 uvicorn(톰캣 역할)이 아래 app 객체를 실행한다.
-Spring의 main 클래스와 컨트롤러를 합친 파일이다. 주소는 세 개다.
+Spring의 main 클래스와 컨트롤러를 합친 파일이다. 주소는 아래와 같다.
 
     GET  /health                상태 확인
     POST /internal/v1/reviews   Spring이 부르는 규칙 초안 검토
@@ -11,13 +11,17 @@ Spring의 main 클래스와 컨트롤러를 합친 파일이다. 주소는 세 �
                                 Spring이 부르는 고충 분류
                                 토큰 확인 → 본문 검증(schemas/classification.py)
                                 → run_classification(nodes/classifier.py)
+    POST /internal/v1/step-suggestions
+                                Spring이 부르는 할 일 세부 단계 제안 (A060)
+                                토큰 확인 → 본문 검증(schemas/step_suggestion.py)
+                                → run_step_suggestion(nodes/step_suggester.py)
     POST /internal/v1/runs      Spring이 부르는 팀 매니저 실행(트리거 발생 시)
                                 토큰 확인 → 본문 검증(schemas/run.py)
                                 → run_team_manager(nodes/team_manager.py)
     POST /internal/v1/runs/{runId}/resume
                                 제보자 승인 뒤 멈춘 고충 실행을 이어 감 → resume_team_manager
 
-검토·분류 결과의 저장과 게시 판단은 Spring의 일이다. 오류 응답 형식은 errors.py가 맡는다.
+검토·분류·단계 제안 결과의 저장과 게시 판단은 Spring의 일이다. 오류 응답 형식은 errors.py가 맡는다.
 """
 
 import logging
@@ -54,6 +58,11 @@ from app.nodes.reviewer import (
     REVIEW_SCHEMA_VERSION,
     run_review,
 )
+from app.nodes.step_suggester import (
+    STEP_SUGGEST_PROMPT_VERSION,
+    STEP_SUGGEST_SCHEMA_VERSION,
+    run_step_suggestion,
+)
 from app.nodes.team_manager import (
     TEAM_MANAGER_PROMPT_VERSION,
     UnsupportedRunError,
@@ -64,6 +73,7 @@ from app.prompts import load_prompt
 from app.schemas.classification import ClassificationRequest, ClassificationResponse
 from app.schemas.review import ReviewRequest, ReviewResponse
 from app.schemas.run import RunRequest, RunResponse
+from app.schemas.step_suggestion import StepSuggestionRequest, StepSuggestionResponse
 from app.tools.client import SpringToolClient
 from app.tools.registry import UnknownTriggerError
 
@@ -259,6 +269,57 @@ async def create_complaint_classification(
         category=result.category,
         summary=result.summary,
         serious=result.serious,
+        modelId=settings.model_id,
+        promptVersion=prompt.prompt_version,
+    )
+
+
+@app.post("/internal/v1/step-suggestions", dependencies=[Depends(require_service_token)])
+async def create_step_suggestion(
+    request: StepSuggestionRequest,
+    llm: Annotated[LLMClient, Depends(get_llm_client)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    http_request: Request,
+) -> StepSuggestionResponse:
+    """할 일의 제목·설명으로 세부 단계를 제안한다 (A060). 아무것도 저장하지 않는다.
+
+    Raises:
+        ApiError: 422 모델 답이 2번 모두 형식에 맞지 않음, 503 모델 호출 실패.
+            어느 쪽도 빈 제안으로 바꿔 답하지 않는다
+    """
+    prompt = load_prompt("step_suggest", STEP_SUGGEST_PROMPT_VERSION)
+    try:
+        result = await run_step_suggestion(llm, request, prompt=prompt)
+    except ExtractionFailedError as error:
+        logger.warning(
+            "step_suggestion_failed requestId=%s roomId=%s error=%s",
+            get_request_id(http_request),
+            request.room_id,
+            type(error).__name__,
+        )
+        raise ApiError(422, error.code, "제안 결과를 읽지 못했습니다.") from None
+    except Exception as error:
+        logger.error(
+            "step_suggestion_failed requestId=%s roomId=%s error=%s",
+            get_request_id(http_request),
+            request.room_id,
+            _error_detail(error),
+        )
+        raise ApiError(
+            503, "DEPENDENCY_UNAVAILABLE", "AI 모델을 사용할 수 없습니다."
+        ) from None
+
+    # 버전만 남긴다. 제목, 설명, 단계 문장은 남기지 않는다 (ai.md 6, 7절)
+    logger.info(
+        "step_suggestion_done requestId=%s roomId=%s model=%s prompt=%s schema=%s",
+        get_request_id(http_request),
+        request.room_id,
+        settings.model_id,
+        prompt.prompt_version,
+        STEP_SUGGEST_SCHEMA_VERSION,
+    )
+    return StepSuggestionResponse(
+        stepTexts=result.step_texts,
         modelId=settings.model_id,
         promptVersion=prompt.prompt_version,
     )
