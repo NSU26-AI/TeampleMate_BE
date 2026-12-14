@@ -1,7 +1,8 @@
 /*
  * HttpAgentRunnerAdapter(POST /internal/v1/runs) 단위 테스트(이슈 #34 Task 2).
  * 스프링 컨텍스트 없이 JDK HttpServer 스텁에 RestClient를 붙인다. 스텁은 받은 요청을 적고 정한 응답을 돌려준다.
- * 계약: stopReason 3종은 같은 이름의 RunOutcome, 그 밖의 값과 200이 아닌 응답, 연결 실패, 시간 초과는
+ * 재개(POST /internal/v1/runs/{runId}/resume, 이슈 #51)는 경로만 다르고 본문·오류·로그 규칙이 run과 같다.
+ * 계약: stopReason 4종(INTERRUPTED 포함)은 같은 이름의 RunOutcome, 그 밖의 값과 200이 아닌 응답, 연결 실패, 시간 초과는
  *       ApiException(DEPENDENCY_UNAVAILABLE). 로그와 예외에는 context 값이 남지 않는다.
  */
 package com.teamplemate.agentrun.port;
@@ -36,6 +37,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
@@ -326,5 +328,74 @@ class HttpAgentRunnerAdapterTest {
 
         Map<String, Object> body = JsonPath.read(received.get(0).body(), "$");
         assertThat(body).containsEntry("context", Map.of("nowAt", "2026-12-14T11:00:00Z"));
+    }
+
+    // ---------------------------------------------------------------------------
+    // 중단 결과와 재개(이슈 #51)
+    // ---------------------------------------------------------------------------
+
+    @Test
+    @DisplayName("200 INTERRUPTED는 RunResult(INTERRUPTED)")
+    void interrupted() {
+        // 승인 대기로 멈춘 실행을 실패(모르는 값)로 처리하면 고충 실행이 FAILED가 되어 재개할 수 없다
+        responseBody = reply("INTERRUPTED");
+
+        assertThat(adapter().run(launch(Map.of()))).isEqualTo(new RunResult(RunOutcome.INTERRUPTED));
+    }
+
+    @Test
+    @DisplayName("resume은 POST /internal/v1/runs/{runId}/resume에 run과 같은 본문을 서비스 토큰과 함께 보낸다")
+    void resumePostsSameBodyToResumePath() {
+        RunLaunch launch = new RunLaunch(5L, 2L, TriggerType.COMPLAINT_BATCH, "complaint-3",
+                RunVisibility.PRIVATE, 7L, "room:2:private:7:complaint:3", Map.of("nowAt", "2026-12-14T11:00:00Z"));
+
+        adapter().run(launch);
+        assertThat(adapter().resume(launch)).isEqualTo(new RunResult(RunOutcome.COMPLETED));
+
+        assertThat(received).hasSize(2);
+        Received resume = received.get(1);
+        assertThat(resume.method()).isEqualTo("POST");
+        assertThat(resume.path()).isEqualTo("/internal/v1/runs/5/resume");
+        assertThat(resume.authorization()).isEqualTo("Bearer " + TOKEN);
+        assertThat(resume.contentType()).startsWith("application/json");
+        Map<String, Object> runBody = JsonPath.read(received.get(0).body(), "$");
+        Map<String, Object> resumeBody = JsonPath.read(resume.body(), "$");
+        assertThat(resumeBody).isEqualTo(runBody);
+    }
+
+    @Test
+    @DisplayName("resume의 실패(200 아님, 모르는 stopReason)는 DEPENDENCY_UNAVAILABLE이고 로그에 context와 본문이 남지 않는다")
+    void resumeFailureIsUnavailableWithoutLeak() {
+        RunLaunch launch = launch(Map.of("replyText", SECRET));
+        for (int s : new int[] {202, 409, 503}) {
+            status = s;
+            responseBody = "{\"detail\":\"" + SECRET + "\"}";
+
+            assertThatThrownBy(() -> adapter().resume(launch))
+                    .isInstanceOfSatisfying(ApiException.class, e -> {
+                        assertThat(e.code()).isEqualTo(ErrorCode.DEPENDENCY_UNAVAILABLE);
+                        assertThat(e.getCause()).isNull();
+                    });
+            assertThat(logs.list).extracting(ILoggingEvent::getFormattedMessage)
+                    .anyMatch(m -> m.contains("runId=1") && m.contains("status=" + s));
+        }
+        status = 200;
+        responseBody = reply("ERROR");
+
+        assertThatThrownBy(() -> adapter().resume(launch))
+                .isInstanceOfSatisfying(ApiException.class,
+                        e -> assertThat(e.code()).isEqualTo(ErrorCode.DEPENDENCY_UNAVAILABLE));
+        assertThat(logs.list).extracting(ILoggingEvent::getFormattedMessage).noneMatch(m -> m.contains(SECRET));
+    }
+
+    @Test
+    @DisplayName("실행 어댑터는 읽기 제한이 긴 aiRunRestClient 빈을 주입받는다")
+    void usesRunRestClientBean() {
+        // 검토를 3번 거치는 고충 실행은 공용 클라이언트의 90초를 넘는다. 300초 자체는 시간이 걸려 여기서 재지 않는다
+        Qualifier qualifier = HttpAgentRunnerAdapter.class.getConstructors()[0].getParameters()[0]
+                .getAnnotation(Qualifier.class);
+
+        assertThat(qualifier).isNotNull();
+        assertThat(qualifier.value()).isEqualTo("aiRunRestClient");
     }
 }

@@ -235,7 +235,7 @@ def test_REPLY_요청은_가짜_모델과_Spring으로_200_COMPLETED(overrides: 
     """REPLY 요청이 모델의 도구 선택 → Spring 호출 → 200 COMPLETED로 이어진다.
 
     응답은 stopReason, modelId, promptVersion 세 필드뿐이다(모델 ID는 설정값, 프롬프트는
-    team_manager.v1). Spring에는 요청의 runId와 roomId로 step=1 쓰기를 보낸다.
+    team_manager.v2). Spring에는 요청의 runId와 roomId로 step=1 쓰기를 보낸다.
 
     막는 사고: 요청이 그래프에 연결되지 않아 도구가 호출되지 않거나, 실행 기록에 필요한
     모델·프롬프트 버전이 응답에서 빠지는 것.
@@ -248,7 +248,7 @@ def test_REPLY_요청은_가짜_모델과_Spring으로_200_COMPLETED(overrides: 
     assert response.json() == {
         "stopReason": "COMPLETED",
         "modelId": "gemini-3.5-flash-lite",
-        "promptVersion": "team_manager.v1",
+        "promptVersion": "team_manager.v2",
     }
     assert tool.calls == [
         {"name": "save_reply_class", "payload": _REPLY_ARGS, "run_id": "987654",
@@ -602,7 +602,7 @@ def test_정상_실행_로그에는_runId_stopReason_버전만_있고_context_�
     response = client.post(_PATH, json=_payload(), headers=_AUTH)
 
     assert response.status_code == 200
-    for expected in ("987654", "COMPLETED", "team_manager.v1"):
+    for expected in ("987654", "COMPLETED", "team_manager.v2"):
         assert expected in caplog.text
     assert _SECRET_REPLY not in caplog.text
 
@@ -765,3 +765,140 @@ def test_그래프_안에서_난_ValueError는_500이고_409가_아니다(overri
 
     _assert_error(response, 500, "INTERNAL_ERROR")
     assert _SECRET_REPLY not in response.text
+
+
+# ───────────────────────── 고충 처리 실행과 재개 API (#51 Task 4) ─────────────────────────
+#
+# POST /internal/v1/runs         COMPLAINT_BATCH(PRIVATE) → 검토를 통과하면 200 INTERRUPTED
+# POST /internal/v1/runs/{id}/resume   승인 뒤 같은 본문(RunRequest)으로 재개 → 200 COMPLETED
+
+_COMPLAINT_THREAD = "room:7:private:3:complaint:5"
+_HASH = "a" * 64
+_REVIEW_PICK = ("review_proposal", {"text": "마감 이틀 전에 진행 상황을 공유한다", "options": ["찬성", "반대"]})
+_VOTE_PICK = ("create_rule_vote", {})
+
+
+def _complaint_payload(**overrides: Any) -> dict[str, Any]:
+    """Spring이 보내는 고충 처리 실행 요청(7번 방, 제보자 3, 고충 5). 내용은 가짜다."""
+    base = _payload(
+        runId="55", trigger="COMPLAINT_BATCH", triggerKey="complaint:5", visibility="PRIVATE",
+        privateMemberId="3", threadId=_COMPLAINT_THREAD,
+        context={"complaintId": "5", "category": "DELAY", "summary": "작업이 늦어집니다"},
+    )
+    return {**base, **overrides}
+
+
+def _resume_payload(**overrides: Any) -> dict[str, Any]:
+    """재개 요청: 시작 요청과 같은 본문에 승인된 제안(proposalId 등)이 context에 더해진다."""
+    payload = _complaint_payload()
+    payload["context"] = {
+        **payload["context"], "proposalId": "41", "proposalVersion": "2", "contentHash": _HASH,
+    }
+    return {**payload, **overrides}
+
+
+class FakeComplaintToolClient(FakeToolClient):
+    """call_tool에 더해 post()(A106·A107·A108)도 답하는 Spring 대역."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.posts: list[str] = []
+
+    async def post(self, path: str, payload: dict[str, Any], *, run_id: str, room_id: str,
+                   key: str, is_write: bool, timeout: Any = None) -> Any:
+        self.posts.append(path)
+        if path.endswith("/approval-requests"):
+            return {"id": "9", "proposalVersion": 2, "status": "PENDING"}
+        if path.endswith("/reviews"):
+            return {"passed": True, "failureReasons": []}
+        return {"id": "41", "version": 2, "contentHash": _HASH}
+
+
+def _resume_path(run_id: str = "55") -> str:
+    return f"{_PATH}/{run_id}/resume"
+
+
+def test_고충_PRIVATE_실행은_검토를_통과하면_200_INTERRUPTED(overrides: dict[Any, Any]) -> None:
+    client, llm, tool = _client(
+        overrides, FakeLLM(_REVIEW_PICK, _VOTE_PICK), FakeComplaintToolClient()
+    )
+
+    response = client.post(_PATH, json=_complaint_payload(), headers=_AUTH)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["stopReason"] == "INTERRUPTED"
+    assert body["promptVersion"] == "team_manager.v2"
+    assert set(body) == {"stopReason", "modelId", "promptVersion"}
+    assert len(llm.calls) == 1  # 멈춘 뒤 모델 호출 없음
+    assert sum(path.endswith("/approval-requests") for path in tool.posts) == 1
+    assert "작업이 늦어집니다" not in response.text  # 응답에 context 값이 없다
+
+
+def test_재개_요청은_200_COMPLETED이고_A108은_다시_불리지_않는다(overrides: dict[Any, Any]) -> None:
+    client, llm, tool = _client(
+        overrides, FakeLLM(_REVIEW_PICK, _VOTE_PICK, None), FakeComplaintToolClient()
+    )
+    assert client.post(_PATH, json=_complaint_payload(), headers=_AUTH).json()["stopReason"] == "INTERRUPTED"
+
+    response = client.post(_resume_path(), json=_resume_payload(), headers=_AUTH)
+
+    assert response.status_code == 200
+    assert response.json()["stopReason"] == "COMPLETED"
+    assert response.json()["promptVersion"] == "team_manager.v2"
+    assert [c["name"] for c in tool.calls] == ["create_rule_vote"]
+    assert sum(path.endswith("/approval-requests") for path in tool.posts) == 1
+
+
+def test_재개_요청도_토큰이_없거나_틀리면_401이고_아무것도_부르지_않는다(
+    overrides: dict[Any, Any],
+) -> None:
+    client, llm, tool = _client(overrides, FakeLLM(_VOTE_PICK), FakeComplaintToolClient())
+
+    for headers in ({}, {"Authorization": "Bearer wrong"}):
+        response = client.post(_resume_path(), json=_resume_payload(), headers=headers)
+        _assert_error(response, 401, "UNAUTHENTICATED")
+
+    _assert_nothing_called(llm, tool)
+
+
+def test_재개_경로와_본문의_runId가_다르면_409이고_아무것도_부르지_않는다(
+    overrides: dict[Any, Any],
+) -> None:
+    client, llm, tool = _client(overrides, FakeLLM(_VOTE_PICK), FakeComplaintToolClient())
+
+    response = client.post(_resume_path("56"), json=_resume_payload(), headers=_AUTH)
+
+    _assert_error(response, 409, "INVALID_STATE")
+    _assert_nothing_called(llm, tool)
+
+
+def test_대기_중이_아닌_실행의_재개는_409이고_context_값이_남지_않는다(
+    overrides: dict[Any, Any],
+) -> None:
+    """시작한 적 없는 실행을 재개하면 409다. 오류 응답에 요약 같은 context 값이 없다."""
+    client, llm, tool = _client(overrides, FakeLLM(_VOTE_PICK), FakeComplaintToolClient())
+
+    response = client.post(_resume_path(), json=_resume_payload(), headers=_AUTH)
+
+    _assert_error(response, 409, "INVALID_STATE")
+    assert "작업이 늦어집니다" not in response.text
+    _assert_nothing_called(llm, tool)
+
+
+@pytest.mark.parametrize("trigger", ["HOURLY", "REPLY", "ASSIGNMENT_REJECTED"])
+def test_고충이_아닌_PRIVATE_트리거는_422_UNSUPPORTED_TRIGGER(
+    overrides: dict[Any, Any], trigger: str
+) -> None:
+    """PRIVATE은 COMPLAINT_BATCH만 허용한다. 다른 트리거가 1:1 thread로 흘러 들어가는 것을 막는다."""
+    client, llm, tool = _client(overrides, None, FakeComplaintToolClient())
+
+    response = client.post(
+        _PATH,
+        json=_payload(trigger=trigger, visibility="PRIVATE", privateMemberId="3",
+                      threadId="room:7:private:3"),
+        headers=_AUTH,
+    )
+
+    _assert_error(response, 422, "UNSUPPORTED_TRIGGER")
+    _assert_nothing_called(llm, tool)

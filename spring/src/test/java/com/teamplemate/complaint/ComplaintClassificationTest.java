@@ -82,6 +82,8 @@ class ComplaintClassificationTest {
     private static final String FULL_NAME = "시험팀원가";
     private static final String NICKNAME = "테스트별명";
 
+    // 접수 시각(서버 시계)과 관계없이 모두 대상이 되는 기준 시각. 시각 경계는 ComplaintBatchTest가 확인한다
+    private static final Instant EVERY_RECEIVED = Instant.parse("2099-01-01T00:00:00Z");
     private static final String TOKEN = "test-service-token-only";
     private static final String CLASSIFY_PATH = "/internal/v1/complaint-classifications";
     private static final String OK_BODY = "{\"category\":\"ATTENDANCE\",\"summary\":\"회의 참석에 대한 고충\","
@@ -166,7 +168,7 @@ class ComplaintClassificationTest {
         long id = receive(ROOM, ME, RAW);
         classifier.answer(id, ComplaintCategory.WORKLOAD, "업무가 한쪽에 몰린다는 고충", false);
 
-        assertThat(service.classifyPending(ROOM)).isEqualTo(1);
+        assertThat(service.classifyDue(ROOM, EVERY_RECEIVED)).isEqualTo(1);
 
         assertThat(complaint(id)).containsEntry("category", "WORKLOAD")
                 .containsEntry("summary", "업무가 한쪽에 몰린다는 고충")
@@ -188,7 +190,7 @@ class ComplaintClassificationTest {
     void classifierCalledOutsideTransaction() {
         receive(ROOM, ME, RAW);
 
-        service.classifyPending(ROOM);
+        service.classifyDue(ROOM, EVERY_RECEIVED);
 
         assertThat(classifier.calls()).singleElement()
                 .extracting(FakeComplaintClassifierPort.Call::inTransaction).isEqualTo(false);
@@ -200,8 +202,8 @@ class ComplaintClassificationTest {
         long mine = receive(ROOM, ME, RAW);
         long otherRoom = receive(OTHER_ROOM, ME, RAW);
 
-        assertThat(service.classifyPending(ROOM)).isEqualTo(1);
-        assertThat(service.classifyPending(ROOM)).isZero();
+        assertThat(service.classifyDue(ROOM, EVERY_RECEIVED)).isEqualTo(1);
+        assertThat(service.classifyDue(ROOM, EVERY_RECEIVED)).isZero();
 
         assertThat(classifier.calls()).extracting(FakeComplaintClassifierPort.Call::complaintId)
                 .containsExactly(mine);
@@ -218,7 +220,7 @@ class ComplaintClassificationTest {
         long id = receive(ROOM, ME, RAW);
         classifier.answer(id, ComplaintCategory.UNVERIFIABLE, "상담이 필요한 고충", true);
 
-        assertThat(service.classifyPending(ROOM)).isEqualTo(1);
+        assertThat(service.classifyDue(ROOM, EVERY_RECEIVED)).isEqualTo(1);
 
         assertThat(complaint(id)).containsEntry("status", "RESOLVED").containsEntry("rule_proposal_id", null)
                 .containsEntry("category", "UNVERIFIABLE");
@@ -241,7 +243,7 @@ class ComplaintClassificationTest {
         assertThat(count("agent_runs")).isZero();
 
         // 끝난 고충은 다음 배치에서 다시 처리하지 않는다
-        assertThat(service.classifyPending(ROOM)).isZero();
+        assertThat(service.classifyDue(ROOM, EVERY_RECEIVED)).isZero();
         assertThat(count("messages where body = '" + COUNSEL_REPLY + "'")).isEqualTo(1);
     }
 
@@ -254,7 +256,7 @@ class ComplaintClassificationTest {
         jdbc.execute("alter table messages add constraint ck_test_counsel_reply "
                 + "check (position('이 내용은 팀에 올리지 않을게요' in body) = 0)");
 
-        assertThat(service.classifyPending(ROOM)).isEqualTo(1);
+        assertThat(service.classifyDue(ROOM, EVERY_RECEIVED)).isEqualTo(1);
 
         assertThat(complaint(serious)).containsEntry("status", "RECEIVED").containsEntry("category", null);
         assertThat(complaint(normal)).containsEntry("category", "DELAY");
@@ -272,7 +274,7 @@ class ComplaintClassificationTest {
         long id = receive(ROOM, ME, RAW);
         classifier.answer(id, ComplaintCategory.ATTENDANCE, summary, false);
 
-        assertThat(service.classifyPending(ROOM)).isEqualTo(1);
+        assertThat(service.classifyDue(ROOM, EVERY_RECEIVED)).isEqualTo(1);
 
         assertThat(complaint(id)).containsEntry("category", "ATTENDANCE")
                 .containsEntry("summary", ATTENDANCE_DEFAULT);
@@ -287,7 +289,7 @@ class ComplaintClassificationTest {
         long id = receive(ROOM, ME, RAW);
         classifier.answer(id, ComplaintCategory.valueOf(category), FULL_NAME + "에 대한 고충", false);
 
-        service.classifyPending(ROOM);
+        service.classifyDue(ROOM, EVERY_RECEIVED);
 
         assertThat((String) complaint(id).get("summary")).isNotBlank()
                 .doesNotContain(FULL_NAME)
@@ -303,7 +305,7 @@ class ComplaintClassificationTest {
         classifier.answer(whole, ComplaintCategory.ATTENDANCE, raw, false);
         classifier.answer(exactlyTen, ComplaintCategory.ATTENDANCE, "다라마바사아자차카타", false);
 
-        service.classifyPending(ROOM);
+        service.classifyDue(ROOM, EVERY_RECEIVED);
 
         assertThat(complaint(whole)).containsEntry("summary", ATTENDANCE_DEFAULT);
         assertThat(complaint(exactlyTen)).containsEntry("summary", ATTENDANCE_DEFAULT);
@@ -318,7 +320,7 @@ class ComplaintClassificationTest {
         classifier.answer(nine, ComplaintCategory.ATTENDANCE, "다라마바사아자차카", false);
         classifier.answer(own, ComplaintCategory.ATTENDANCE, "회의 참석이 고르지 않다는 고충", false);
 
-        service.classifyPending(ROOM);
+        service.classifyDue(ROOM, EVERY_RECEIVED);
 
         assertThat(complaint(nine)).containsEntry("summary", "다라마바사아자차카");
         assertThat(complaint(own)).containsEntry("summary", "회의 참석이 고르지 않다는 고충");
@@ -330,7 +332,7 @@ class ComplaintClassificationTest {
         long id = receive(ROOM, ME, "가짜  짧은\n원문");
         classifier.answer(id, ComplaintCategory.ATTENDANCE, "가짜 짧은 원문이라는 고충", false);
 
-        service.classifyPending(ROOM);
+        service.classifyDue(ROOM, EVERY_RECEIVED);
 
         assertThat(complaint(id)).containsEntry("summary", ATTENDANCE_DEFAULT);
     }
@@ -346,7 +348,7 @@ class ComplaintClassificationTest {
         memberNames.makeUnavailable();
         long messages = count("messages");
 
-        assertThat(service.classifyPending(ROOM)).isZero();
+        assertThat(service.classifyDue(ROOM, EVERY_RECEIVED)).isZero();
 
         assertThat(complaint(normal)).containsEntry("status", "RECEIVED")
                 .containsEntry("category", null)
@@ -356,7 +358,7 @@ class ComplaintClassificationTest {
         assertThat(output.getAll()).doesNotContain(RAW_MARKER);
 
         memberNames.clear();
-        assertThat(service.classifyPending(ROOM)).isEqualTo(1);
+        assertThat(service.classifyDue(ROOM, EVERY_RECEIVED)).isEqualTo(1);
     }
 
     @Test
@@ -366,7 +368,7 @@ class ComplaintClassificationTest {
         classifier.answer(serious, ComplaintCategory.ATTENDANCE, "상담이 필요한 고충", true);
         memberNames.makeUnavailable();
 
-        assertThat(service.classifyPending(ROOM)).isEqualTo(1);
+        assertThat(service.classifyDue(ROOM, EVERY_RECEIVED)).isEqualTo(1);
 
         assertThat(complaint(serious)).containsEntry("status", "RESOLVED")
                 .containsEntry("category", "ATTENDANCE")
@@ -390,7 +392,7 @@ class ComplaintClassificationTest {
         classifier.fail(failing, new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE));
         classifier.fail(unexpected, new IllegalStateException("예상하지 못한 시험용 오류"));
 
-        assertThat(service.classifyPending(ROOM)).isEqualTo(2);
+        assertThat(service.classifyDue(ROOM, EVERY_RECEIVED)).isEqualTo(2);
 
         assertThat(complaint(first)).containsEntry("category", "DELAY");
         assertThat(complaint(last)).containsEntry("category", "DELAY");
@@ -399,7 +401,7 @@ class ComplaintClassificationTest {
         }
 
         classifier.recover();
-        assertThat(service.classifyPending(ROOM)).isEqualTo(2);
+        assertThat(service.classifyDue(ROOM, EVERY_RECEIVED)).isEqualTo(2);
     }
 
     @Test
@@ -411,7 +413,7 @@ class ComplaintClassificationTest {
         classifier.answer(serious, ComplaintCategory.UNVERIFIABLE, "상담이 필요한 고충", true);
         classifier.fail(failing, new IllegalStateException("응답 본문 " + RAW));
 
-        assertThat(service.classifyPending(ROOM)).isEqualTo(2);
+        assertThat(service.classifyDue(ROOM, EVERY_RECEIVED)).isEqualTo(2);
 
         assertThat(output.getAll()).doesNotContain(RAW_MARKER);
     }

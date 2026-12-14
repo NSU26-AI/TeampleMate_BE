@@ -439,7 +439,7 @@ class ComplaintSchemaTest {
     }
 
     @Test
-    @DisplayName("다시 쓰기(rewrite)는 REVIEW_FAILED에서만 되고, 거절되면 version과 해시가 그대로다")
+    @DisplayName("다른 실행의 다시 쓰기(rewrite)는 REVIEW_FAILED에서만 되고, 거절되면 version과 해시가 그대로다")
     void rewriteOnlyAfterReviewFailure() {
         for (ProposalStatus from : EnumSet.complementOf(EnumSet.of(ProposalStatus.REVIEW_FAILED))) {
             RuleProposal proposal = proposalIn(from, ProposalSource.COMPLAINT);
@@ -452,6 +452,20 @@ class ComplaintSchemaTest {
             assertThat(proposal.getVersion()).isEqualTo(version);
             assertThat(proposal.getContentHash()).isEqualTo(hash);
         }
+    }
+
+    // 검토가 일시 장애로 실패해 DRAFT로 남은 초안 때문에 고충이 멈추지 않게 한다
+    @Test
+    @DisplayName("DRAFT는 그 초안을 쓴 실행이 다시 쓸 수 있고, 통과한 뒤에는 못 쓴다")
+    void sameRunRewritesDraft() {
+        RuleProposal proposal = proposalIn(ProposalStatus.DRAFT, ProposalSource.COMPLAINT);
+
+        proposal.rewrite(1L, "바꾼 문구", OPTIONS, EVIDENCE);
+
+        assertThat(proposal.getVersion()).isEqualTo(2);
+        assertThat(proposal.getStatus()).isEqualTo(ProposalStatus.DRAFT);
+        proposal.markPassed(Instant.parse("2026-12-14T00:00:00Z"));
+        assertInvalidState(ProposalStatus.REVIEW_PASSED, () -> proposal.rewrite(1L, "또 바꾼 문구", OPTIONS, EVIDENCE));
     }
 
     @Test

@@ -10,6 +10,7 @@
 package com.teamplemate.complaint;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 import com.jayway.jsonpath.JsonPath;
@@ -41,6 +42,8 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.CountDownLatch;
@@ -63,6 +66,8 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.DefaultMockMvcBuilder;
@@ -108,12 +113,14 @@ class RuleProposalApiTest {
     private final FakeMemberNamePort names;
     private final FakeAttendancePort attendance;
     private final FakeRoomSettingsPort settings;
+    private final TransactionTemplate transaction;
 
     @Autowired
     RuleProposalApiTest(WebApplicationContext context, JdbcTemplate jdbc, AgentRunService runs,
             TaskCreationService creation, TaskAssignmentService assignments, FakeRoomClockPort clock,
             FakeAssigneeCandidatePort candidates, FakePushPort push, FakeMemberNamePort names,
-            FakeAttendancePort attendance, FakeRoomSettingsPort settings) {
+            FakeAttendancePort attendance, FakeRoomSettingsPort settings, PlatformTransactionManager transactions) {
+        this.transaction = new TransactionTemplate(transactions);
         this.context = context;
         this.mvc = mockMvcWithFilters(context);
         this.jdbc = jdbc;
@@ -530,14 +537,72 @@ class RuleProposalApiTest {
         assertThat(count("rule_proposals where version = 1 and status = 'REVIEW_FAILED'")).isOne();
     }
 
+    // 초안 저장은 됐는데 검토(A107)가 일시 장애로 실패하면 모델이 review_proposal을 다시 부른다.
+    // 그때 A106이 거절하면 고충이 REVIEWING에 멈추므로, 쓴 실행은 검토 전 초안을 다시 쓸 수 있어야 한다
     @Test
-    @DisplayName("REVIEW_FAILED가 아닌 제안이 있으면 409이고 내용이 바뀌지 않는다")
+    @DisplayName("검토 전(DRAFT) 초안은 쓴 실행이 다시 쓰면 201이고 version이 오른다")
+    void sameRunRewritesDraft() throws Exception {
+        long complaint = readyComplaint();
+        long run = complaintRun(complaint, ME);
+        MockHttpServletResponse first = propose(draft(run, complaint));
+        assertThat(first.getStatus()).isEqualTo(201);
+
+        MockHttpServletResponse second = propose(with(draft(run, complaint), "text", "지각하면 미리 알리기"));
+
+        assertThat(second.getStatus()).isEqualTo(201);
+        assertThat(JsonPath.<String>read(text(second), "$.id")).isEqualTo(JsonPath.<String>read(text(first), "$.id"));
+        assertThat(JsonPath.<Integer>read(text(second), "$.version")).isEqualTo(2);
+        assertThat(JsonPath.<String>read(text(second), "$.status")).isEqualTo("DRAFT");
+        assertThat(JsonPath.<String>read(text(second), "$.contentHash"))
+                .isNotEqualTo(JsonPath.<String>read(text(first), "$.contentHash"));
+        assertThat(count("rule_proposals")).isOne();
+        assertThat(savedComplaint(complaint)).containsEntry("status", "REVIEWING");
+    }
+
+    // 다른 실행이 검토 중일 수 있는 초안을 바꾸지 못하게 한다
+    @Test
+    @DisplayName("다른 실행의 검토 전(DRAFT) 초안은 409이고 내용이 바뀌지 않는다")
+    void otherRunCannotRewriteDraft() throws Exception {
+        long complaint = readyComplaint();
+        assertThat(propose(draft(complaintRun(complaint, ME), complaint)).getStatus()).isEqualTo(201);
+        long other = runs.startPrivate(ROOM, TriggerType.HOURLY, "other-run-of-reporter", ME);
+
+        assertError(propose(with(draft(other, complaint), "text", "다른 문구")), 409, "INVALID_STATE");
+
+        assertThat(count("rule_proposals where version = 1 and text = '" + TEXT + "'")).isOne();
+    }
+
+    // 다시 쓰기가 제안 행을 잠그지 않으면, 방금 통과한 제안을 옛 상태(DRAFT)로 알고 덮어쓴다
+    @Test
+    @DisplayName("DATA_PATTERN 다시 쓰기는 진행 중인 검토 결과 저장을 기다린 뒤 통과한 제안을 409로 거절한다")
+    void dataPatternRewriteWaitsForReviewSave() throws Exception {
+        overdueTask(ROOM);
+        overdueTask(ROOM);
+        long run = teamRun(ROOM);
+        assertThat(propose(dataDraft(run)).getStatus()).isEqualTo(201);
+
+        try (ExecutorService pool = Executors.newSingleThreadExecutor()) {
+            Future<Integer> rewrite = transaction.execute(status -> {
+                // 검토 결과 저장이 제안 행을 바꾸고 아직 커밋하지 않은 상황
+                jdbc.update("update rule_proposals set status = 'REVIEW_PASSED'");
+                Future<Integer> pending = pool.submit(() -> propose(dataDraft(run)).getStatus());
+                assertThatThrownBy(() -> pending.get(1, TimeUnit.SECONDS)).isInstanceOf(TimeoutException.class);
+                return pending;
+            });
+            assertThat(rewrite.get(10, TimeUnit.SECONDS)).isEqualTo(409);
+        }
+        assertThat(count("rule_proposals where version = 1 and status = 'REVIEW_PASSED'")).isOne();
+    }
+
+    @Test
+    @DisplayName("검토를 통과했거나 끝난 제안은 쓴 실행이어도 409이고 내용이 바뀌지 않는다")
     void existingProposalConflicts() throws Exception {
         long complaint = readyComplaint();
         long run = complaintRun(complaint, ME);
         assertThat(propose(draft(run, complaint)).getStatus()).isEqualTo(201);
 
-        for (String status : new String[] {"DRAFT", "REVIEW_PASSED", "HELD"}) {
+        for (String status : new String[] {"REVIEW_PASSED", "AWAITING_APPROVAL", "APPROVED", "PUBLISHED",
+                "REJECTED", "EXPIRED", "HELD"}) {
             jdbc.update("update rule_proposals set status = ?", status);
             assertThat(propose(with(draft(run, complaint), "text", "다른 문구")).getStatus()).as(status).isEqualTo(409);
         }
@@ -573,19 +638,23 @@ class RuleProposalApiTest {
     }
 
     @Test
-    @DisplayName("DATA_PATTERN은 같은 실행에서 두 번째는 409, REVIEW_FAILED면 version 2")
+    @DisplayName("DATA_PATTERN은 같은 실행이면 DRAFT·REVIEW_FAILED를 다시 쓰고, 통과한 뒤에는 409")
     void dataPatternPerRun() throws Exception {
         overdueTask(ROOM);
         overdueTask(ROOM);
         long run = teamRun(ROOM);
         assertThat(propose(dataDraft(run)).getStatus()).isEqualTo(201);
 
-        assertError(propose(dataDraft(run)), 409, "INVALID_STATE");
+        MockHttpServletResponse again = propose(dataDraft(run));
+        assertThat(again.getStatus()).isEqualTo(201);
+        assertThat(JsonPath.<Integer>read(text(again), "$.version")).isEqualTo(2);
         jdbc.update("update rule_proposals set status = 'REVIEW_FAILED'");
         MockHttpServletResponse rewritten = propose(dataDraft(run));
 
         assertThat(rewritten.getStatus()).isEqualTo(201);
-        assertThat(JsonPath.<Integer>read(text(rewritten), "$.version")).isEqualTo(2);
+        assertThat(JsonPath.<Integer>read(text(rewritten), "$.version")).isEqualTo(3);
+        jdbc.update("update rule_proposals set status = 'REVIEW_PASSED'");
+        assertError(propose(dataDraft(run)), 409, "INVALID_STATE");
         assertThat(count("rule_proposals")).isOne();
     }
 
@@ -839,7 +908,7 @@ class RuleProposalApiTest {
                 .filter(bean -> !(bean instanceof FakeAttendancePort)).toList();
 
         assertThat(realAttendance).hasSize(1);
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> realAttendance.getFirst().countLate(ROOM, NOW))
+        assertThatThrownBy(() -> realAttendance.getFirst().countLate(ROOM, NOW))
                 .isInstanceOfSatisfying(ApiException.class,
                         e -> assertThat(e.code()).isEqualTo(ErrorCode.DEPENDENCY_UNAVAILABLE));
     }

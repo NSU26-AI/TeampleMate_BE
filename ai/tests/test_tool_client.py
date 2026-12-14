@@ -543,3 +543,76 @@ async def test_base_url_끝의_슬래시는_제거한다(suffix: str) -> None:
 
     assert str(spring.requests[0].url) == f"{_BASE_URL}/internal/v1/tools/get_workload"
 
+
+# --- post: 도구 API 밖의 내부 API(A106~A108)도 같은 규칙으로 부른다 (#51) ---
+
+_POST_PATH = "/internal/v1/rule-proposals"
+
+
+async def _post(spring: FakeSpring, *, is_write: bool = True, payload: dict[str, Any] | None = None) -> Any:
+    """FakeSpring에 연결한 클라이언트로 post를 한 번 부른다."""
+    from app.tools.client import SpringToolClient
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(spring)) as http:
+        client = SpringToolClient(http=http, base_url=_BASE_URL, service_token=_TOKEN)
+        return await client.post(
+            _POST_PATH,
+            {"text": "규칙"} if payload is None else payload,
+            run_id=_RUN_ID,
+            room_id=_ROOM_ID,
+            key="101:1:draft",
+            is_write=is_write,
+        )
+
+
+async def test_post는_준_경로와_키로_보내고_runId_roomId를_실행_값으로_채운다() -> None:
+    """경로와 Idempotency-Key는 호출한 쪽이 정하고, 방·실행은 컨텍스트 값이 우선한다."""
+    spring = FakeSpring(_ok({"id": "9"}))
+
+    result = await _post(spring, payload={"runId": "999", "roomId": "888", "text": "규칙"})
+
+    assert result == {"id": "9"}
+    [request] = spring.requests
+    assert request.method == "POST"
+    assert str(request.url) == f"{_BASE_URL}{_POST_PATH}"
+    assert request.headers["Authorization"] == f"Bearer {_TOKEN}"
+    assert spring.keys == ["101:1:draft"]
+    assert spring.bodies == [{"text": "규칙", "runId": _RUN_ID, "roomId": _ROOM_ID}]
+
+
+async def test_post의_쓰기는_결과가_불명이면_같은_키로_2번_보내고_알린다() -> None:
+    """call_tool과 같은 재시도 규칙이다."""
+    from app.tools.client import ToolResultUnknownError
+
+    spring = FakeSpring(_error(500, "INTERNAL_ERROR"), _error(500, "INTERNAL_ERROR"))
+
+    with pytest.raises(ToolResultUnknownError):
+        await _post(spring)
+
+    assert spring.keys == ["101:1:draft", "101:1:draft"]
+    assert spring.requests[0].content == spring.requests[1].content
+
+
+async def test_post의_읽기는_재시도하지_않는다() -> None:
+    """is_write=False면 5xx도 한 번만 보내고 ToolError다."""
+    from app.tools.client import ToolError
+
+    spring = FakeSpring(_error(500, "INTERNAL_ERROR"))
+
+    with pytest.raises(ToolError):
+        await _post(spring, is_write=False)
+
+    assert len(spring.requests) == 1
+
+
+async def test_post의_4xx는_재시도_없이_ToolError다() -> None:
+    """거절 코드는 그대로 전달한다."""
+    from app.tools.client import ToolError
+
+    spring = FakeSpring(_error(409, "INVALID_STATE"))
+
+    with pytest.raises(ToolError) as caught:
+        await _post(spring)
+
+    assert caught.value.code == "INVALID_STATE"
+    assert len(spring.requests) == 1

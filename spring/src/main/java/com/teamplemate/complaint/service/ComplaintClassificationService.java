@@ -1,7 +1,7 @@
 /*
  * 접수한(RECEIVED) 고충 중 아직 분류하지 않은 것을 AI로 분류한다.
  *
- * 누가 부르나: 고충 일괄 처리 배치(다음 이슈). 지금은 테스트만 부른다.
+ * 누가 부르나: ComplaintBatchService(고충 처리 시각의 배치).
  * 무엇을 부르나: 원문은 conversation의 MessageService, 분류는 ComplaintClassifierPort,
  *               팀원 이름은 MemberNamePort, 저장은 ComplaintClassificationWriter.
  *
@@ -17,6 +17,7 @@ import com.teamplemate.complaint.port.ComplaintClassifierPort.Classification;
 import com.teamplemate.complaint.port.MemberNamePort;
 import com.teamplemate.complaint.repository.ComplaintRepository;
 import com.teamplemate.conversation.service.MessageService;
+import java.time.Instant;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -45,15 +46,17 @@ public class ComplaintClassificationService {
     }
 
     /**
-     * 이 방의 분류 전 고충을 접수 순서대로 하나씩 분류한다. 실패한 건은 RECEIVED로 남겨 다음 배치에서
-     * 다시 시도하고, 다음 건을 계속한다.
+     * 이 방의 분류 전 고충을 접수 순서대로 하나씩 분류한다. 실패한 건은 RECEIVED로 남기고 다음 건을
+     * 계속한다. 재시도는 ComplaintBatchService가 처리 시각 직후 10분 창 안에서만 이 메서드를 부르는 동안에만
+     * 일어난다. 창이 지나면 다음 처리 시각의 창까지 분류하지 않는다(원문이 매분 외부로 나가는 것을 막기 위해서다).
      *
+     * @param cutoff 이 시각까지(같은 시각 포함) 접수한 고충만 분류한다. 접수 즉시 처리하지 않기 위한 기준이다(PRD F-13)
      * @return 분류를 저장한 건수
      */
-    public int classifyPending(long roomId) {
+    public int classifyDue(long roomId, Instant cutoff) {
         int classified = 0;
-        for (Complaint complaint : complaints.findByRoomIdAndStatusAndCategoryIsNullOrderById(
-                roomId, ComplaintStatus.RECEIVED)) {
+        for (Complaint complaint : complaints.findByRoomIdAndStatusAndCategoryIsNullAndCreatedAtLessThanEqualOrderById(
+                roomId, ComplaintStatus.RECEIVED, cutoff)) {
             try {
                 if (classify(complaint)) {
                     classified++;
