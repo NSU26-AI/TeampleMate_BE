@@ -16,11 +16,6 @@ public interface AgentRunRepository extends JpaRepository<AgentRun, Long> {
     Optional<AgentRun> findByRoomIdAndTriggerKindAndTriggerKey(long roomId, TriggerType triggerKind,
             String triggerKey);
 
-    /** 방을 따지지 않고 행 잠금으로 읽는다. 서버 안에서 실행의 상태를 바꿀 때만 쓴다(권한 확인용이 아니다). */
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("select r from AgentRun r where r.id = :id")
-    Optional<AgentRun> findByIdForUpdate(@Param("id") long id);
-
     /** 그 방의 실행을 행 잠금(SELECT ... FOR UPDATE)으로 읽는다. 다른 방의 실행은 없는 것으로 본다. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select r from AgentRun r where r.id = :id and r.roomId = :roomId")

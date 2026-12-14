@@ -22,6 +22,7 @@ import com.teamplemate.agentrun.entity.AgentStep;
 import com.teamplemate.agentrun.service.AgentRunService;
 import com.teamplemate.agentrun.service.TriggerType;
 import com.teamplemate.conversation.port.FakeMilestonePort;
+import com.teamplemate.shared.error.ApiException;
 import com.teamplemate.shared.port.FakeCurrentMemberPort;
 import com.teamplemate.shared.port.FakeRoomClockPort;
 import com.teamplemate.task.port.AssigneeCandidatePort.AssigneeProfile;
@@ -39,6 +40,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -58,6 +60,8 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.DefaultMockMvcBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -97,6 +101,7 @@ class ToolBudgetTest {
     private final FakeRoomClockPort clock;
     private final FakeAssigneeCandidatePort candidates;
     private final FakeMilestonePort milestones;
+    private final PlatformTransactionManager transactions;
 
     // 도구 호출 대상이 되는 ROOM의 할 일. 테스트마다 새로 만든다
     private long taskId;
@@ -104,7 +109,9 @@ class ToolBudgetTest {
     @Autowired
     ToolBudgetTest(WebApplicationContext context, JdbcTemplate jdbc, TaskCreationService creation,
             AgentRunService runs, FakeCurrentMemberPort currentMember, FakeRoomClockPort clock,
-            FakeAssigneeCandidatePort candidates, FakeMilestonePort milestones) {
+            FakeAssigneeCandidatePort candidates, FakeMilestonePort milestones,
+            PlatformTransactionManager transactions) {
+        this.transactions = transactions;
         this.mvc = mockMvcWithFilters(context);
         this.jdbc = jdbc;
         this.creation = creation;
@@ -168,6 +175,24 @@ class ToolBudgetTest {
                 .containsEntry("result_code", "OK")
                 // 쓰기 도구는 A101뿐이다
                 .containsEntry("is_write", tool.equals("propose_assignee"));
+    }
+
+    // 먼저 읽어 둔 실행 객체(JPA 1차 캐시)의 옛 상태로 덮어쓰면 한도 초과(LIMITED) 표시가 사라진다
+    @Test
+    @DisplayName("같은 트랜잭션에서 먼저 읽은 실행이라도 interrupt는 그사이 저장된 상태를 보고 INVALID_STATE로 거절한다")
+    void interruptReadsLatestState() {
+        long run = runs.start(ROOM, TriggerType.HOURLY, "stale");
+
+        assertThatThrownBy(() -> new TransactionTemplate(transactions).executeWithoutResult(status -> {
+            runs.requireRun(ROOM, run);
+            // 다른 스레드는 다른 DB 연결을 써서 바로 커밋한다
+            CompletableFuture.runAsync(
+                    () -> jdbc.update("update agent_runs set status = 'LIMITED' where id = ?", run)).join();
+            runs.interrupt(run);
+        })).isInstanceOf(ApiException.class);
+
+        assertThat(jdbc.queryForObject("select status from agent_runs where id = ?", String.class, run))
+                .isEqualTo("LIMITED");
     }
 
     @Test

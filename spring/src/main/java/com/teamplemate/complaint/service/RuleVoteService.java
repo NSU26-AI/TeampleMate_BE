@@ -16,6 +16,7 @@ import com.teamplemate.agentrun.service.RunContext;
 import com.teamplemate.complaint.dto.ProposalKeyRequest;
 import com.teamplemate.complaint.entity.Complaint;
 import com.teamplemate.complaint.entity.ProposalApproval;
+import com.teamplemate.complaint.entity.ProposalSource;
 import com.teamplemate.complaint.entity.ProposalStatus;
 import com.teamplemate.complaint.entity.RuleProposal;
 import com.teamplemate.complaint.port.MemberNamePort;
@@ -91,7 +92,7 @@ public class RuleVoteService {
      *
      * @throws ApiException INVALID_RUN_CAPABILITY(실행 없음), FORBIDDEN(허용하지 않는 트리거),
      *                      RESOURCE_NOT_FOUND(이 방에 없는 제안), APPROVAL_VERSION_MISMATCH,
-     *                      INVALID_STATE(검토·승인 기록 없음, 배치 시각 전, 이미 게시함),
+     *                      INVALID_STATE(검토·승인 기록 없음, 배치 시각 전, 이미 게시함, 더 새로운 데이터 패턴 제안이 있음),
      *                      VALIDATION_ERROR(팀원 이름), DEPENDENCY_UNAVAILABLE(이름 목록·투표 엔진)
      */
     @Transactional
@@ -111,6 +112,10 @@ public class RuleVoteService {
         Complaint complaint = complaintId == null
                 ? null
                 : complaints.findByIdForUpdate(complaintId).orElseThrow();
+        if (complaint == null) {
+            // 새 데이터 패턴 초안 저장(A106)과 겹치지 않게 같은 방 잠금을 먼저 잡는다
+            proposals.lockDataPattern(roomId);
+        }
         // 동시에 온 두 번째 요청은 여기서 기다린 뒤 PUBLISHED를 읽고 거절된다
         RuleProposal proposal = proposals.findByIdForUpdate(proposalId).orElseThrow();
         if (proposal.getVersion() != request.version() || !proposal.getContentHash().equals(request.contentHash())) {
@@ -152,6 +157,11 @@ public class RuleVoteService {
         ProposalStatus ready = complaint != null ? ProposalStatus.APPROVED : ProposalStatus.REVIEW_PASSED;
         if (!publishPolicy.canPublish(reviewed, complaint != null, consent, published)
                 || proposal.getStatus() != ready) {
+            throw new ApiException(ErrorCode.INVALID_STATE);
+        }
+        // 더 새로운 데이터 패턴 제안이 생겼으면 멈춰 있던 옛 제안은 올리지 않는다
+        if (complaint == null && proposals.existsByRoomIdAndSourceAndIdGreaterThan(proposal.getRoomId(),
+                ProposalSource.DATA_PATTERN, proposal.getId())) {
             throw new ApiException(ErrorCode.INVALID_STATE);
         }
 

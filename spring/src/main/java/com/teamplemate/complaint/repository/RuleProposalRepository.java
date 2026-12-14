@@ -39,6 +39,9 @@ public interface RuleProposalRepository extends JpaRepository<RuleProposal, Long
             Instant unfinishedSince, Collection<ProposalStatus> waiting, Collection<ProposalStatus> closed,
             Instant since);
 
+    /** 이 방에 주어진 제안보다 나중에 만든(ID가 큰) 같은 출처의 제안이 있는지. */
+    boolean existsByRoomIdAndSourceAndIdGreaterThan(long roomId, ProposalSource source, long id);
+
     /** 행을 잠그고(SELECT ... FOR UPDATE) 읽는다. 트랜잭션 안에서만 부른다. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select p from RuleProposal p where p.id = :id")

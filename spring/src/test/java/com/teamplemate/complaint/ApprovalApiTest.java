@@ -270,6 +270,71 @@ class ApprovalApiTest {
         assertThat(count("messages where kind = 'APPROVAL_CARD'")).isOne();
     }
 
+    // 응답을 못 받은 AI 서버가 같은 요청을 다시 보내는 경우다. 막으면 승인 대기 진입을 확인할 방법이 없다
+    @Test
+    @DisplayName("A108로 멈춘 실행이 같은 버전·해시로 다시 부르면 기존 승인을 201로 돌려주고 승인·카드는 늘지 않는다")
+    void interruptedRunCanRetry() throws Exception {
+        Draft draft = passedDraft();
+        long first = approvalId(requestApproval(draft));
+        clock.setRoomNow(ROOM, NOW.plus(Duration.ofHours(1)));
+
+        MockHttpServletResponse again = requestApproval(draft);
+
+        assertThat(again.getStatus()).isEqualTo(201);
+        assertThat(approvalId(again)).isEqualTo(first);
+        assertThat(OffsetDateTime.parse(JsonPath.<String>read(text(again), "$.expiresAt")).toInstant())
+                .isEqualTo(NOW.plus(TIMEOUT));
+        assertThat(count("proposal_approvals")).isOne();
+        assertThat(count("messages where kind = 'APPROVAL_CARD'")).isOne();
+        assertThat(column("select status from agent_runs where id = " + draft.runId())).isEqualTo("INTERRUPTED");
+    }
+
+    // 재시도 허용이 멈춘 실행에 다른 권한을 주면 안 된다
+    @Test
+    @DisplayName("멈춘 실행의 다른 도구·다른 버전·해시, 타인의 멈춘 실행, 그 밖의 상태의 실행은 403이다")
+    void interruptedRunAllowsOnlyRetry() throws Exception {
+        Draft draft = passedDraft();
+        approvalId(requestApproval(draft));
+
+        assertError(review(draft), 403, "INVALID_RUN_CAPABILITY");
+        assertError(call(approvalRequestUrl(draft), with(key(draft), "version", 2)), 403, "INVALID_RUN_CAPABILITY");
+        assertError(call(approvalRequestUrl(draft), with(key(draft), "contentHash", "0".repeat(64))), 403,
+                "INVALID_RUN_CAPABILITY");
+        long mates = runs.startPrivate(ROOM, TriggerType.COMPLAINT_BATCH, "mate-run", MATE);
+        runs.interrupt(mates);
+        assertError(requestApproval(draft.withRun(mates)), 403, "INVALID_RUN_CAPABILITY");
+        for (String status : new String[] {"SUCCEEDED", "FAILED", "LIMITED"}) {
+            jdbc.update("update agent_runs set status = ? where id = ?", status, draft.runId());
+            assertError(requestApproval(draft), 403, "INVALID_RUN_CAPABILITY");
+        }
+    }
+
+    @RepeatedTest(5)
+    @DisplayName("같은 실행의 A108 두 개가 동시에 오면 둘 다 201이고 승인·카드는 1건이다")
+    void concurrentSameRunRequests() throws Exception {
+        Draft draft = passedDraft();
+        CountDownLatch start = new CountDownLatch(1);
+
+        List<Integer> statuses = new ArrayList<>();
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            List<Future<MockHttpServletResponse>> results = new ArrayList<>();
+            for (int i = 0; i < 2; i++) {
+                results.add(pool.submit(() -> {
+                    start.await();
+                    return requestApproval(draft);
+                }));
+            }
+            start.countDown();
+            for (Future<MockHttpServletResponse> result : results) {
+                statuses.add(result.get().getStatus());
+            }
+        }
+
+        assertThat(statuses).containsExactly(201, 201);
+        assertThat(count("proposal_approvals")).isOne();
+        assertThat(count("messages where kind = 'APPROVAL_CARD'")).isOne();
+    }
+
     @Test
     @DisplayName("검토를 통과하지 않은 제안(DRAFT, REVIEW_FAILED)은 409 INVALID_STATE이고 승인과 카드를 만들지 않는다")
     void notPassedRejected() throws Exception {

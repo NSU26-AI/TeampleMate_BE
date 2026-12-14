@@ -1,7 +1,7 @@
 /*
  * 에이전트 실행(agent_runs)의 시작과 도구 호출 기록(agent_steps)을 맡는 서비스.
  *
- * 누가 부르나: 트리거를 만드는 쪽(start, startPrivate), 고충 처리(requireRun, interrupt), ToolCallAspect(reserveStep, completeStep, isComplaintBatch),
+ * 누가 부르나: 트리거를 만드는 쪽(start, startPrivate), 고충 처리(requireRun, lockRun, interrupt), ToolCallAspect(reserveStep, completeStep, isComplaintBatch),
  *              conversation의 메시지 응답 생성(traceableRunIds)과 판단 기록 조회.
  * 무엇을 부르나: agentrun의 repository, 방 시계(RoomClockPort).
  *
@@ -12,12 +12,15 @@ package com.teamplemate.agentrun.service;
 
 import com.teamplemate.agentrun.entity.AgentRun;
 import com.teamplemate.agentrun.entity.AgentStep;
+import com.teamplemate.agentrun.entity.RunStatus;
 import com.teamplemate.agentrun.entity.RunVisibility;
 import com.teamplemate.agentrun.repository.AgentRunRepository;
 import com.teamplemate.agentrun.repository.AgentStepRepository;
 import com.teamplemate.shared.error.ApiException;
 import com.teamplemate.shared.error.ErrorCode;
 import com.teamplemate.shared.port.RoomClockPort;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import java.util.Collection;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -35,7 +38,12 @@ public class AgentRunService {
     private final AgentStepRepository steps;
     private final RoomClockPort clock;
 
-    public AgentRunService(AgentRunRepository runs, AgentStepRepository steps, RoomClockPort clock) {
+    // JPA의 1차 캐시에 있는 객체를 DB 값으로 다시 읽을 때(refresh) 쓴다
+    private final EntityManager entityManager;
+
+    public AgentRunService(AgentRunRepository runs, AgentStepRepository steps, RoomClockPort clock,
+            EntityManager entityManager) {
+        this.entityManager = entityManager;
         this.runs = runs;
         this.steps = steps;
         this.clock = clock;
@@ -80,6 +88,26 @@ public class AgentRunService {
                 .orElseThrow(() -> new ApiException(ErrorCode.INVALID_RUN_CAPABILITY));
     }
 
+    /** 행을 잠그고 읽은 실행. interrupted가 true면 승인 등을 기다리며 멈춘 실행이다. */
+    public record LockedRun(RunContext context, boolean interrupted) {
+    }
+
+    /**
+     * A108 전용. 그 방의 실행 행을 잠그고 읽는다. 살아 있는 실행과 함께 멈춘(INTERRUPTED) 실행도 돌려주며,
+     * 멈춘 실행에 무엇을 허용할지는 부르는 쪽이 정한다. 잠그는 이유: 같은 실행의 요청 두 개가 동시에 오면
+     * 뒤의 요청이 앞의 요청이 남긴 INTERRUPTED를 읽어야 한다. 그래서 트랜잭션 안에서 가장 먼저 부른다.
+     *
+     * @throws ApiException 없거나, 다른 방이거나, 끝난 실행이면 INVALID_RUN_CAPABILITY
+     */
+    @Transactional
+    public LockedRun lockRun(long roomId, long runId) {
+        return runs.findForUpdate(runId, roomId)
+                .filter(run -> run.acceptsToolCalls() || run.getStatus() == RunStatus.INTERRUPTED)
+                .map(run -> new LockedRun(new RunContext(run.getTriggerKind(), run.getVisibility(),
+                        run.getPrivateMemberId(), run.getTriggerKey()), run.getStatus() == RunStatus.INTERRUPTED))
+                .orElseThrow(() -> new ApiException(ErrorCode.INVALID_RUN_CAPABILITY));
+    }
+
     /**
      * 실행을 멈춘다(INTERRUPTED). 멈춘 실행은 도구를 부를 수 없다.
      *
@@ -88,9 +116,10 @@ public class AgentRunService {
     @Transactional
     public void interrupt(long runId) {
         // reserveStep의 LIMITED 표시와 겹쳐 서로 덮어쓰지 않도록 행을 잠근다
-        runs.findByIdForUpdate(runId)
-                .orElseThrow(() -> new ApiException(ErrorCode.INVALID_STATE))
-                .markInterrupted();
+        AgentRun run = runs.findById(runId).orElseThrow(() -> new ApiException(ErrorCode.INVALID_STATE));
+        // 같은 트랜잭션에서 먼저 읽은 객체가 있으면 잠금 조회만으로는 옛 상태가 남는다. 잠그면서 DB 값을 다시 읽는다
+        entityManager.refresh(run, LockModeType.PESSIMISTIC_WRITE);
+        run.markInterrupted();
     }
 
     /** 고충 처리 실행인지. 이 실행에서는 AI가 쓴 문장을 판단 기록에 남기지 않는다. 없는 실행이면 false. */

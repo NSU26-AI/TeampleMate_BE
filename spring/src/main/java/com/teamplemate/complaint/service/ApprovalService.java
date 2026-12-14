@@ -84,6 +84,7 @@ public class ApprovalService {
     /**
      * A108. 검토를 통과한 고충 제안의 동의를 구하고, 확인 카드를 1:1로 보낸 뒤 실행을 멈춘다(INTERRUPTED).
      * 같은 버전의 요청이 이미 있으면 그 요청을 돌려주며 카드와 만료 시각은 바뀌지 않는다.
+     * 이 요청으로 이미 멈춘 실행이 같은 버전·해시로 다시 부르면(응답을 못 받은 재시도) 저장된 요청만 돌려준다.
      *
      * @throws ApiException INVALID_FIELD_COMBINATION(경로와 본문의 제안 ID가 다름), INVALID_RUN_CAPABILITY,
      *                      FORBIDDEN(트리거가 아니거나 제보자의 비공개 실행이 아님), RESOURCE_NOT_FOUND,
@@ -96,7 +97,12 @@ public class ApprovalService {
         }
         long roomId = Long.parseLong(request.roomId());
         long runId = Long.parseLong(request.runId());
-        RunContext run = runs.requireRun(roomId, runId);
+        // 실행 행을 먼저 잠근다. 동시에 온 같은 실행의 요청은 여기서 기다린 뒤 멈춘 상태를 읽는다
+        AgentRunService.LockedRun locked = runs.lockRun(roomId, runId);
+        RunContext run = locked.context();
+        if (locked.interrupted()) {
+            return existing(pathProposalId, roomId, run, request);
+        }
         if (!draftPolicy.isAllowedTrigger(run.trigger()) || run.visibility() != RunVisibility.PRIVATE) {
             throw new ApiException(ErrorCode.FORBIDDEN);
         }
@@ -127,6 +133,24 @@ public class ApprovalService {
         if (approval.getStatus() == ApprovalStatus.PENDING) {
             runs.interrupt(runId);
         }
+        return ApprovalResponseDto.of(approval, proposal);
+    }
+
+    // 멈춘 실행의 재시도. 제보자 본인의 실행이 저장된 요청과 같은 버전·해시를 가리킬 때만 돌려주고,
+    // 그 밖에는 멈춘 실행의 다른 도구 호출과 똑같이 403이다(존재 여부를 알려 주지 않는다)
+    private ApprovalResponseDto existing(long proposalId, long roomId, RunContext run, ProposalKeyRequest request) {
+        ApiException denied = new ApiException(ErrorCode.INVALID_RUN_CAPABILITY);
+        Long complaintId = proposals.findLinkByIdAndRoomId(proposalId, roomId)
+                .map(RuleProposalRepository.Link::getComplaintId)
+                .orElseThrow(() -> denied);
+        // 잠금 순서는 고충 -> 제안
+        Complaint complaint = complaints.findByIdForUpdate(complaintId).orElseThrow();
+        RuleProposal proposal = proposals.findByIdForUpdate(proposalId).orElseThrow();
+        ProposalApproval approval = approvals.findByProposalIdAndProposalVersion(proposalId, request.version())
+                .filter(found -> found.getContentHash().equals(request.contentHash())
+                        && Objects.equals(run.privateMemberId(), found.getReporterMemberId()))
+                .orElseThrow(() -> denied);
+        expireIfPast(new Locked(complaint, proposal, approval), roomId);
         return ApprovalResponseDto.of(approval, proposal);
     }
 

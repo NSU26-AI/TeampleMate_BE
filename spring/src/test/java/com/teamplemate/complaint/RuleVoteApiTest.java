@@ -488,6 +488,25 @@ class RuleVoteApiTest {
         assertThat(publishData(draft).getStatus()).isEqualTo(200);
     }
 
+    // 멈춰 있던 옛 초안이 새 제안과 나란히 팀에 올라가는 것을 막는다
+    @Test
+    @DisplayName("같은 방에 더 새로운 데이터 패턴 제안이 있으면 옛 데이터 패턴 제안은 409 INVALID_STATE이고 투표가 없다")
+    void rejectsOldDataPattern() throws Exception {
+        Draft old = passedDataDraft();
+        // 게시를 기다리는 제안이 새 초안을 막는 기간(14일)이 지난 뒤 새 초안을 만든다
+        Instant later = NOW.plus(Duration.ofDays(15));
+        clock.setRoomNow(ROOM, later);
+        long run = runs.start(ROOM, TriggerType.HOURLY, "hourly-data-later");
+        Draft newer = saved(run, call(PROPOSALS, draftBody(run, null)));
+        assertThat(review(newer).getStatus()).isEqualTo(200);
+        clock.setRoomNow(ROOM, BATCH.plus(Duration.ofDays(15)));
+
+        assertError(publishData(old), 409, "INVALID_STATE");
+        assertNotPublished();
+
+        assertThat(publishData(newer).getStatus()).isEqualTo(200);
+    }
+
     @Test
     @DisplayName("초안이 배치 전이어도 검토 통과가 21:00 이후면 데이터 패턴 제안은 다음 날 배치에 게시한다")
     void dataPatternUsesReviewTimeNotDraftTime() throws Exception {
