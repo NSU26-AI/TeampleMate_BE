@@ -196,6 +196,9 @@ class RoomPortAdapterTest {
 
         assertThat(displayNames.find(roomId, memberId)).contains("같은방별명");
         assertThat(displayNames.find(otherRoom, memberId)).isEmpty();
+        // 나간(LEFT) 팀원도 지난 기록을 부를 수 있도록 표시 이름은 그대로 돌려준다
+        long leftId = member(roomId, "나간별명", "LEFT");
+        assertThat(displayNames.find(roomId, leftId)).contains("나간별명");
     }
 
     @Test

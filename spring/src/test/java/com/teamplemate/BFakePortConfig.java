@@ -108,7 +108,7 @@ public class BFakePortConfig {
         return new FakeAgentRunnerPort();
     }
 
-    // 활성 방 목록(A 소유 포트). 기본 어댑터는 빈 목록이므로, 정기 점검 테스트가 Fake로 방을 정한다
+    // 활성 방 목록(A 소유 포트). 실제 어댑터는 rooms를 읽으므로, 정기 점검 테스트는 Fake로 대상 방을 정한다
     @Bean
     @Primary
     FakeActiveRoomPort fakeActiveRoomPort() {
