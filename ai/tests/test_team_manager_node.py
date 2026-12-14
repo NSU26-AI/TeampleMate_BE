@@ -526,6 +526,15 @@ def test_트리거별_오류_행동이_공통_규칙보다_우선하고_답장_�
     assert "어떤 조회가 실패해도" in intro and "save_reply_class" in intro and "반드시" in intro
 
 
+def test_REPLY의_판단_이유에는_담당자_이름과_답장_사유를_옮겨_적지_않는다() -> None:
+    """reasonSummary는 판단 기록(A078)으로 팀원이 볼 수 있다. 누가 왜 못 하는지가 남으면 안 된다."""
+    intro = _trigger_paragraph("REPLY").split("  * ")[0]
+
+    for keyword in ("reasonSummary", "담당자 이름, 못 하는 사유, 답장 내용을 옮겨 적지 않",
+                    "어떤 확인·처리를 위한 호출인지만", "팀원이 판단 기록을 볼 수 있"):
+        assert keyword in intro, keyword
+
+
 # ── 투표를 만들 수 없을 때의 알림, 마감 연기 시각 (#34) ──
 
 
