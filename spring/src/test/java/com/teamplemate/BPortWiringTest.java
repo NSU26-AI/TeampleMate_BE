@@ -12,7 +12,6 @@ import com.teamplemate.conversation.port.MilestonePort;
 import com.teamplemate.shared.error.ApiException;
 import com.teamplemate.shared.error.BApiExceptionHandler;
 import com.teamplemate.shared.error.ErrorCode;
-import com.teamplemate.shared.port.CurrentMemberPort;
 import com.teamplemate.shared.port.RoomClockPort;
 import com.teamplemate.task.port.AssigneeCandidatePort;
 import java.time.Instant;
@@ -33,16 +32,6 @@ class BPortWiringTest {
     @Autowired
     BPortWiringTest(ApplicationContext context) {
         this.context = context;
-    }
-
-    @Test
-    @DisplayName("A 연동 전 현재 사용자 확인은 거절")
-    void currentMemberRejected() {
-        CurrentMemberPort port = context.getBean(CurrentMemberPort.class);
-
-        assertThatThrownBy(() -> port.require(1L))
-                .isInstanceOfSatisfying(ApiException.class,
-                        e -> assertThat(e.code()).isEqualTo(ErrorCode.UNAUTHENTICATED));
     }
 
     @Test
