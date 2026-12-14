@@ -175,6 +175,8 @@ def test_모든_도구는_reasonSummary를_선택_인자로_갖는다(name):
     assert "reasonSummary" not in schema.get("required", [])
 
 
+_DUE = "2026-12-17T18:00:00+09:00"
+
 # 도구별로 reasonSummary 말고 필요한 최소 유효 인자
 _MINIMAL = {
     "list_risky_tasks": {},
@@ -188,8 +190,13 @@ _MINIMAL = {
         "vote": {
             "taskId": "1",
             "closesAt": "2026-12-15T18:00:00+09:00",
-            "options": [{"label": "연장", "action": "POSTPONE",
-                          "newDueAt": "2026-12-17T18:00:00+09:00"}],
+            "options": [
+                {"label": "연장", "action": "POSTPONE",
+                 "newDueAt": "2026-12-17T18:00:00+09:00"},
+                {"label": "담당 변경", "action": "HANDOVER", "targetMemberId": "3"},
+                {"label": "범위 축소", "action": "REDUCE_SCOPE",
+                 "remainingStepIds": ["1"], "newStepTexts": ["정리"]},
+            ],
         }
     },
 }
@@ -413,11 +420,21 @@ def test_create_reassign_vote_필수_필드_누락은_거절한다():
             _args("create_reassign_vote", vote={**base, "options": [bad_option]})
 
 
-_DUE = "2026-12-17T18:00:00+09:00"
+
+_FILLERS = {
+    "POSTPONE": {"label": "연장", "action": "POSTPONE", "newDueAt": _DUE},
+    "HANDOVER": {"label": "변경", "action": "HANDOVER", "targetMemberId": "3"},
+    "REDUCE_SCOPE": {"label": "축소", "action": "REDUCE_SCOPE",
+                     "remainingStepIds": ["1"], "newStepTexts": ["정리"]},
+}
 
 
 def _vote(*options):
+    """options가 1개면 나머지 종류를 유효한 선택지로 채워 3개로 만든다(검사 대상 하나만 두기 위함)."""
     base = _MINIMAL["create_reassign_vote"]["vote"]
+    if len(options) == 1:
+        used = options[0].get("action")
+        options = (*options, *[f for a, f in _FILLERS.items() if a != used][:2])
     return {**base, "options": list(options)}
 
 
@@ -513,3 +530,52 @@ def test_offset_없는_시각은_거절한다_newDueAt(bad):
 def test_offset_있는_시각은_통과한다(ok):
     """정상 경로: Z와 +HH:mm 모두 허용."""
     _args("create_reassign_vote", vote=_vote(_opt("POSTPONE", newDueAt=ok)))
+
+
+# ---------- options 구성: 세 종류 각 1개씩 정확히 3개 (Spring ReassignVotePort.Options) ----------
+
+def _raw_vote(options):
+    """채우기 없이 options를 그대로 쓴다."""
+    return {**_MINIMAL["create_reassign_vote"]["vote"], "options": options}
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        [],
+        [_FILLERS["POSTPONE"]],
+        [_FILLERS["POSTPONE"], _FILLERS["HANDOVER"]],
+        [*_FILLERS.values(), _FILLERS["POSTPONE"]],
+        [_FILLERS["POSTPONE"], _FILLERS["POSTPONE"], _FILLERS["HANDOVER"]],
+        [_FILLERS["POSTPONE"], _FILLERS["HANDOVER"], _FILLERS["HANDOVER"]],
+        [_FILLERS["HANDOVER"], _FILLERS["REDUCE_SCOPE"], _FILLERS["REDUCE_SCOPE"]],
+    ],
+    ids=["0개", "1개", "2개", "4개", "POSTPONE중복", "REDUCE_SCOPE누락", "POSTPONE누락"],
+)
+def test_options는_세_종류_각_1개씩_정확히_3개여야_한다(options):
+    """개수가 틀리거나 action이 중복·누락되면 Spring이 400을 낸다. AI에서 먼저 거절한다."""
+    with pytest.raises(ValidationError):
+        _args("create_reassign_vote", vote=_raw_vote(options))
+
+
+def test_options_순서와_관계없이_세_종류가_있으면_통과한다():
+    """정상 경로: 순서는 상관없다."""
+    _args("create_reassign_vote", vote=_raw_vote(
+        [_FILLERS["REDUCE_SCOPE"], _FILLERS["POSTPONE"], _FILLERS["HANDOVER"]]))
+
+
+# ---------- 시각은 문자열만 ----------
+
+@pytest.mark.parametrize("bad", [1797500400, 1797500400.5, True])
+def test_정수_시각은_거절한다_closesAt(bad):
+    """unix time 정수는 pydantic이 시각으로 바꿔 받으므로 따로 막는다."""
+    base = _MINIMAL["create_reassign_vote"]["vote"]
+    with pytest.raises(ValidationError):
+        _args("create_reassign_vote", vote={**base, "closesAt": bad})
+
+
+@pytest.mark.parametrize("bad", [1797500400, 1797500400.5, True])
+def test_정수_시각은_거절한다_newDueAt(bad):
+    """newDueAt도 문자열 ISO 8601만 받는다."""
+    with pytest.raises(ValidationError):
+        _args("create_reassign_vote", vote=_vote(_opt("POSTPONE", newDueAt=bad)))

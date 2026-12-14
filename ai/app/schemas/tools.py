@@ -19,7 +19,14 @@
 from enum import StrEnum
 from typing import Annotated, Self
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AwareDatetime,
+    BeforeValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    model_validator,
+)
 
 # 문자열로 직렬화한 BIGINT. Spring의 [1-9][0-9]{0,17}과 같다(1~18자리, 0 시작 금지).
 # Annotated[타입, 규칙]은 타입에 검증 규칙을 붙여 재사용하는 문법이다(Java의 @Pattern).
@@ -38,6 +45,16 @@ _ReasonSummary = Annotated[
 
 # 인자 모델 공통 설정: 정의하지 않은 필드를 거절하고, JSON으로 내보낼 때 camelCase를 쓴다
 _CONFIG = ConfigDict(extra="forbid", serialize_by_alias=True)
+def _require_iso_string(value: object) -> object:
+    """시각은 문자열만 받는다. 정수(unix time)는 pydantic이 시각으로 바꿔 받으므로 먼저 막는다."""
+    if not isinstance(value, str):
+        raise ValueError("시각은 offset을 포함한 ISO 8601 문자열이어야 합니다")
+    return value
+
+
+# BeforeValidator는 pydantic의 기본 변환보다 먼저 실행된다. 문자열이면 그대로 넘기고
+# AwareDatetime이 offset 없는 값("2026-12-17T18:00:00", 날짜만)을 거절한다
+_AwareTime = Annotated[AwareDatetime, BeforeValidator(_require_iso_string)]
 
 
 class _ToolArgs(BaseModel):
@@ -48,7 +65,7 @@ class _ToolArgs(BaseModel):
 
 
 class ListRiskyTasksArgs(_ToolArgs):
-    """마감이 가깝거나 진행이 막힌 위험 할 일 목록을 조회한다. 따로 넣을 값은 없다."""
+    """마감이 가깝거나 진행이 막힌 위험 할 일 목록을 조회한다. 필수 값은 없다."""
 
 
 class GetTaskDetailArgs(_ToolArgs):
@@ -58,7 +75,7 @@ class GetTaskDetailArgs(_ToolArgs):
 
 
 class GetMemberWorkloadArgs(_ToolArgs):
-    """방 팀원들의 현재 업무량과 남은 가용 시간을 조회한다. 따로 넣을 값은 없다."""
+    """방 팀원들의 현재 업무량과 남은 가용 시간을 조회한다. 필수 값은 없다."""
 
 
 class RankAssigneesArgs(_ToolArgs):
@@ -160,7 +177,7 @@ class ReassignVoteOption(BaseModel):
 
     label: _Text = Field(description="투표 화면에 보일 선택지 이름")
     action: ReassignAction
-    new_due_at: AwareDatetime | None = Field(
+    new_due_at: _AwareTime | None = Field(
         default=None, alias="newDueAt",
         description="POSTPONE의 새 마감. 시간대 offset을 포함한 ISO 8601")
     target_member_id: _Id | None = Field(
@@ -197,15 +214,25 @@ class ReassignVote(BaseModel):
     model_config = _CONFIG
 
     task_id: _Id = Field(alias="taskId", description="재배분할 할 일 ID")
-    closes_at: AwareDatetime = Field(
+    closes_at: _AwareTime = Field(
         alias="closesAt", description="투표 마감 시각. 시간대 offset을 포함한 ISO 8601")
     options: list[ReassignVoteOption] = Field(
-        min_length=1, description="투표 선택지 목록")
+        min_length=3, max_length=3,
+        description="투표 선택지. POSTPONE, HANDOVER, REDUCE_SCOPE를 각 1개씩 정확히 3개")
+
+    @model_validator(mode="after")
+    def _check_three_distinct_actions(self) -> Self:
+        # Spring ReassignVotePort.Options와 같다: 세 종류가 각 1개씩이 아니면 400이라
+        # AI에서 먼저 거절해 쓰기 한도(3회)를 낭비하지 않는다
+        if {o.action for o in self.options} != set(ReassignAction):
+            raise ValueError("options는 POSTPONE, HANDOVER, REDUCE_SCOPE를 각 1개씩 포함해야 합니다")
+        return self
 
 
 class CreateReassignVoteArgs(_ToolArgs):
     """위험한 할 일을 어떻게 할지 팀이 정하도록 재배분 투표를 만든다.
 
+    선택지는 POSTPONE, HANDOVER, REDUCE_SCOPE를 각 1개씩 정확히 3개 넣는다.
     특정 팀원을 탓하는 문구는 선택지 이름에 쓰지 않는다.
     """
 

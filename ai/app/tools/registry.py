@@ -48,7 +48,8 @@ TOOLS: dict[str, ToolSpec] = dict([
           RankAssigneesArgs, False),
     _spec("send_message",
           "팀 대화에 메시지를 보낸다. FOLLOWUP은 담당자에게 진행을 묻는 질문(같은 사람에게 "
-          "하루 1회까지), SUMMARY는 팀 전체 요약이다. 특정 팀원을 탓하는 말은 쓰지 않는다.",
+          "하루 1회까지), SUMMARY는 팀 전체 요약이다. 특정 담당자에게 묻는 것이면 FOLLOWUP, "
+          "팀 전체 현황 공유면 SUMMARY를 고른다. 특정 팀원을 탓하는 말은 쓰지 않는다.",
           SendMessageArgs, True),
     _spec("save_reply_class",
           "팀원의 답장을 DONE, PROGRESS, BLOCKED, CANNOT 중 하나로 분류해 저장한다. "
@@ -59,6 +60,7 @@ TOOLS: dict[str, ToolSpec] = dict([
           ProposeAssigneeArgs, True),
     _spec("create_reassign_vote",
           "위험한 할 일을 마감 연장, 담당 변경, 범위 축소 중에서 팀이 정하도록 투표를 만든다. "
+          "선택지는 POSTPONE, HANDOVER, REDUCE_SCOPE를 각 1개씩 정확히 3개 넣는다. "
           "먼저 상세와 업무량을 조회한 뒤에 쓴다.",
           CreateReassignVoteArgs, True),
 ])
