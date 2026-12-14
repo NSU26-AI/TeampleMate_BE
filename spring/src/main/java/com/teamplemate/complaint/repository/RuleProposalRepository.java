@@ -39,8 +39,19 @@ public interface RuleProposalRepository extends JpaRepository<RuleProposal, Long
             Instant unfinishedSince, Collection<ProposalStatus> waiting, Collection<ProposalStatus> closed,
             Instant since);
 
-    /** 이 방에 주어진 제안보다 나중에 만든(ID가 큰) 같은 출처의 제안이 있는지. */
-    boolean existsByRoomIdAndSourceAndIdGreaterThan(long roomId, ProposalSource source, long id);
+    /**
+     * 주어진 제안보다 나중에 만든(ID가 큰) 데이터 패턴 제안 중 옛 제안의 게시를 막는 것의 수.
+     * 게시했거나 게시를 기다리는 것, 그리고 unfinishedSince 뒤에 쓴 검토 전·실패 초안만 센다.
+     * draftedAt이 없으면 createdAt으로 본다.
+     */
+    @Query("select count(p) from RuleProposal p where p.roomId = :roomId and p.id > :id "
+            + "and p.source = com.teamplemate.complaint.entity.ProposalSource.DATA_PATTERN "
+            + "and (p.status in (com.teamplemate.complaint.entity.ProposalStatus.REVIEW_PASSED, "
+            + "com.teamplemate.complaint.entity.ProposalStatus.PUBLISHED) "
+            + "or (p.status in (com.teamplemate.complaint.entity.ProposalStatus.DRAFT, "
+            + "com.teamplemate.complaint.entity.ProposalStatus.REVIEW_FAILED) "
+            + "and coalesce(p.draftedAt, p.createdAt) > :unfinishedSince))")
+    long countSupersedingDataPattern(long roomId, long id, Instant unfinishedSince);
 
     /** 행을 잠그고(SELECT ... FOR UPDATE) 읽는다. 트랜잭션 안에서만 부른다. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)

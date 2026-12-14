@@ -47,7 +47,8 @@ public class RuleProposalService {
             ProposalStatus.AWAITING_APPROVAL, ProposalStatus.APPROVED);
     private static final Set<ProposalStatus> CLOSED = EnumSet.of(ProposalStatus.PUBLISHED, ProposalStatus.HELD);
     private static final Duration DATA_PATTERN_COOLDOWN = Duration.ofDays(14);
-    private static final Duration UNFINISHED_LIFETIME = Duration.ofHours(1);
+    // 게시 쪽(RuleVoteService)도 같은 기준으로 멈춘 초안을 가려낸다
+    static final Duration UNFINISHED_LIFETIME = Duration.ofHours(1);
 
     private final AgentRunService runs;
     private final ComplaintRepository complaints;

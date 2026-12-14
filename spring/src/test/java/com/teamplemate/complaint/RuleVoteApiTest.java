@@ -507,6 +507,43 @@ class RuleVoteApiTest {
         assertThat(publishData(newer).getStatus()).isEqualTo(200);
     }
 
+    // 검토에 실패해 보류됐거나 오래 멈춘 새 초안 때문에 통과한 옛 제안이 영영 막히지 않게 한다
+    @Test
+    @DisplayName("더 새로운 데이터 패턴 제안이 보류(HELD)·거절·만료됐거나 1시간 넘게 멈춘 초안이면 옛 제안을 게시한다")
+    void deadNewerDataPatternDoesNotBlock() throws Exception {
+        for (String dead : List.of("HELD", "REJECTED", "EXPIRED", "DRAFT", "REVIEW_FAILED")) {
+            reset();
+            Draft old = passedDataDraft();
+            insertNewerDataPattern(dead, BATCH.minus(Duration.ofHours(1)));
+            clock.setRoomNow(ROOM, BATCH);
+
+            assertThat(publishData(old).getStatus()).as(dead).isEqualTo(200);
+        }
+    }
+
+    @Test
+    @DisplayName("더 새로운 데이터 패턴 제안이 게시 대기·게시됨·1시간 안의 초안이면 옛 제안은 409다")
+    void liveNewerDataPatternBlocks() throws Exception {
+        for (String live : List.of("REVIEW_PASSED", "PUBLISHED", "DRAFT", "REVIEW_FAILED")) {
+            reset();
+            Draft old = passedDataDraft();
+            insertNewerDataPattern(live, BATCH.minus(Duration.ofHours(1)).plusSeconds(1));
+            clock.setRoomNow(ROOM, BATCH);
+
+            assertThat(publishData(old).getStatus()).as(live).isEqualTo(409);
+            assertThat(votes.calls()).as(live).isEmpty();
+        }
+    }
+
+    // 나중에 만든 데이터 패턴 제안 행을 원하는 상태로 바로 넣는다. draftedAt은 방 시각이다
+    private void insertNewerDataPattern(String status, Instant draftedAt) {
+        jdbc.update("insert into rule_proposals (room_id, source, agent_run_id, version, text, options, "
+                + "content_hash, status, evidence_snapshot, drafted_at, created_at, updated_at) "
+                + "select room_id, source, agent_run_id, version, text, options, content_hash, ?, "
+                + "evidence_snapshot, ?, now(), now() from rule_proposals order by id limit 1",
+                status, Timestamp.from(draftedAt));
+    }
+
     @Test
     @DisplayName("초안이 배치 전이어도 검토 통과가 21:00 이후면 데이터 패턴 제안은 다음 날 배치에 게시한다")
     void dataPatternUsesReviewTimeNotDraftTime() throws Exception {
@@ -540,6 +577,30 @@ class RuleVoteApiTest {
             assertError(call(TOOL, key(draft.withRun(run))), 403, "FORBIDDEN");
         }
 
+        assertNotPublished();
+    }
+
+    // 다른 팀원의 비공개 대화에서 도는 실행이 남의 고충 제안을 게시하면 제보 사실이 그 대화에 드러난다
+    @Test
+    @DisplayName("다른 팀원의 비공개 실행은 고충 제안을 게시할 수 없고(403), 팀 실행은 게시한다")
+    void rejectsOtherMembersPrivateRun() throws Exception {
+        Draft draft = approvedDraft();
+        clock.setRoomNow(ROOM, BATCH);
+
+        assertError(call(TOOL, key(draft.withRun(publishRun(ME + 1)))), 403, "FORBIDDEN");
+        assertNotPublished();
+
+        long teamRun = runs.start(ROOM, TriggerType.HOURLY, "hourly-publish");
+        assertThat(call(TOOL, key(draft.withRun(teamRun))).getStatus()).isEqualTo(200);
+    }
+
+    @Test
+    @DisplayName("데이터 패턴 제안은 비공개 실행에서 게시할 수 없다(403)")
+    void rejectsPrivateRunForDataPattern() throws Exception {
+        Draft draft = passedDataDraft();
+        clock.setRoomNow(ROOM, BATCH);
+
+        assertError(call(TOOL, key(draft.withRun(publishRun(ME)))), 403, "FORBIDDEN");
         assertNotPublished();
     }
 

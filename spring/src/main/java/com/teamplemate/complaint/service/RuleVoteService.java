@@ -11,6 +11,7 @@
  */
 package com.teamplemate.complaint.service;
 
+import com.teamplemate.agentrun.entity.RunVisibility;
 import com.teamplemate.agentrun.service.AgentRunService;
 import com.teamplemate.agentrun.service.RunContext;
 import com.teamplemate.complaint.dto.ProposalKeyRequest;
@@ -39,6 +40,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -87,12 +89,14 @@ public class RuleVoteService {
      * 조건을 모두 통과하면 투표를 열고 팀에 알린 뒤 제안(과 고충)을 PUBLISHED로 바꾼다.
      * 어느 단계에서 실패해도 함께 롤백된다.
      *
-     * 고충에서 나온 제안도 실행의 소유자는 따지지 않는다. 같은 방의 고충 처리·정기 점검 실행이면 게시할 수 있다
-     * (게시 여부는 저장된 검토·승인 기록이 정한다).
+     * 게시할 수 있는 실행은 같은 방의 고충 처리·정기 점검 실행 중 팀(TEAM) 실행이거나, 고충에서 나온
+     * 제안이면 제보자 본인의 비공개 실행이다. 다른 팀원의 비공개 실행이 게시하면 그 팀원의 1:1 판단 기록에
+     * 남의 고충 처리 흔적이 남는다.
      *
-     * @throws ApiException INVALID_RUN_CAPABILITY(실행 없음), FORBIDDEN(허용하지 않는 트리거),
+     * @throws ApiException INVALID_RUN_CAPABILITY(실행 없음), FORBIDDEN(허용하지 않는 트리거나 남의 비공개 실행),
      *                      RESOURCE_NOT_FOUND(이 방에 없는 제안), APPROVAL_VERSION_MISMATCH,
-     *                      INVALID_STATE(검토·승인 기록 없음, 배치 시각 전, 이미 게시함, 더 새로운 데이터 패턴 제안이 있음),
+     *                      INVALID_STATE(검토·승인 기록 없음, 배치 시각 전, 이미 게시함,
+     *                      살아 있거나 게시된 더 새로운 데이터 패턴 제안이 있음),
      *                      VALIDATION_ERROR(팀원 이름), DEPENDENCY_UNAVAILABLE(이름 목록·투표 엔진)
      */
     @Transactional
@@ -112,6 +116,11 @@ public class RuleVoteService {
         Complaint complaint = complaintId == null
                 ? null
                 : complaints.findByIdForUpdate(complaintId).orElseThrow();
+        // 비공개 실행은 그 소유자의 고충만 다룬다. 데이터 패턴 제안은 팀 실행만 게시한다
+        if (run.visibility() == RunVisibility.PRIVATE && (complaint == null
+                || !Objects.equals(run.privateMemberId(), complaint.getReporterMemberId()))) {
+            throw new ApiException(ErrorCode.FORBIDDEN);
+        }
         if (complaint == null) {
             // 새 데이터 패턴 초안 저장(A106)과 겹치지 않게 같은 방 잠금을 먼저 잡는다
             proposals.lockDataPattern(roomId);
@@ -159,9 +168,10 @@ public class RuleVoteService {
                 || proposal.getStatus() != ready) {
             throw new ApiException(ErrorCode.INVALID_STATE);
         }
-        // 더 새로운 데이터 패턴 제안이 생겼으면 멈춰 있던 옛 제안은 올리지 않는다
-        if (complaint == null && proposals.existsByRoomIdAndSourceAndIdGreaterThan(proposal.getRoomId(),
-                ProposalSource.DATA_PATTERN, proposal.getId())) {
+        // 더 새로운 데이터 패턴 제안이 살아 있거나 이미 게시됐으면 멈춰 있던 옛 제안은 올리지 않는다.
+        // 보류·거절·만료됐거나 1시간 넘게 검토를 끝내지 못한 새 제안은 옛 제안을 막지 않는다
+        if (complaint == null && proposals.countSupersedingDataPattern(proposal.getRoomId(), proposal.getId(),
+                now.minus(RuleProposalService.UNFINISHED_LIFETIME)) > 0) {
             throw new ApiException(ErrorCode.INVALID_STATE);
         }
 
