@@ -21,6 +21,7 @@ import com.teamplemate.shared.port.FakeReportRoomPort;
 import com.teamplemate.shared.port.FakeRoomClockPort;
 import com.teamplemate.task.port.FakeAssigneeCandidatePort;
 import com.teamplemate.task.port.FakeReassignVotePort;
+import com.teamplemate.task.port.FakeStepSuggestionPort;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
@@ -129,5 +130,12 @@ public class BFakePortConfig {
     @Primary
     FakeMeetingAttendancePort fakeMeetingAttendancePort() {
         return new FakeMeetingAttendancePort();
+    }
+
+    // AI 서버를 부르지 않는다. 실제 HTTP 어댑터는 HttpStepSuggestionAdapterTest가 따로 확인한다
+    @Bean
+    @Primary
+    FakeStepSuggestionPort fakeStepSuggestionPort() {
+        return new FakeStepSuggestionPort();
     }
 }
