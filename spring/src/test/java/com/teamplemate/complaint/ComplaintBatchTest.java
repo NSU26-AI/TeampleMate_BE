@@ -199,7 +199,8 @@ class ComplaintBatchTest {
     void 처리_시각_뒤_접수는_다음_날() {
         long onTime = receive(ROOM, ME, "2026-12-14T21:00:00");
         long late = receive(ROOM, MATE, "2026-12-14T21:00:01");
-        now(ROOM, "2026-12-14T22:00:00");
+        // 분류 창(처리 시각 + 10분) 안의 시각이어야 분류가 일어난다
+        now(ROOM, "2026-12-14T21:05:00");
 
         batch.process(ROOM);
         assertThat(runKeys()).containsExactly("complaint-" + onTime);
@@ -254,6 +255,71 @@ class ComplaintBatchTest {
         classifier.recover();
         batch.process(ROOM);
         assertThat(runKeys()).containsExactlyInAnyOrder("complaint-" + ok, "complaint-" + failing);
+    }
+
+    @Test
+    @DisplayName("처리 시각 직후 10분 창 안에서는 분류에 실패해도 매분 다시 시도한다")
+    void 창_안에서는_분류를_재시도한다() {
+        long failing = receive(ROOM, ME, "2026-12-14T10:00:00");
+        classifier.fail(failing, new IllegalStateException("AI 서버 응답 없음"));
+
+        now(ROOM, "2026-12-14T21:00:00");
+        batch.process(ROOM);
+        now(ROOM, "2026-12-14T21:05:00");
+        batch.process(ROOM);
+
+        assertThat(classifier.calls()).hasSize(2);
+    }
+
+    @Test
+    @DisplayName("처리 시각 + 10분 이후에는 분류가 계속 실패해도 1분 간격으로 돌려도 분류(원문 전송)를 하지 않는다")
+    void 창_밖에서는_분류를_호출하지_않는다() {
+        long failing = receive(ROOM, ME, "2026-12-14T10:00:00");
+        classifier.fail(failing, new IllegalStateException("형식 오류"));
+
+        for (int minute = 10; minute < 40; minute++) {
+            now(ROOM, "2026-12-14T21:" + String.format("%02d", minute) + ":00");
+            batch.process(ROOM);
+        }
+
+        assertThat(classifier.calls()).isEmpty();
+        assertThat(complaintStatus(failing)).isEqualTo("RECEIVED");
+    }
+
+    @Test
+    @DisplayName("창 경계: 처리 시각 정각은 포함하고 +10분 정각은 포함하지 않는다")
+    void 창_경계() {
+        receive(ROOM, ME, "2026-12-14T10:00:00");
+        classifier.fail(1L, new IllegalStateException("실패"));
+
+        now(ROOM, "2026-12-14T21:09:59");
+        batch.process(ROOM);
+        assertThat(classifier.calls()).hasSize(1);
+
+        now(ROOM, "2026-12-14T21:10:00");
+        batch.process(ROOM);
+        assertThat(classifier.calls()).hasSize(1);
+
+        classifier.clear();
+        now(ROOM, "2026-12-14T21:00:00");
+        batch.process(ROOM);
+        assertThat(classifier.calls()).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("창 밖에서도 이미 분류된 고충의 실행 시작, 승인 만료, 승인분 재개는 동작한다")
+    void 창_밖에서도_나머지_단계는_동작한다() {
+        long classified = classified(ROOM, ME, "2026-12-14T12:00:00");
+        Waiting expired = waiting(MATE, "AWAITING_APPROVAL", "PENDING", "2026-12-14T21:30:00", null);
+        Waiting approved = approved(ME, "2026-12-14T20:00:00");
+        now(ROOM, "2026-12-14T22:00:00");
+
+        batch.process(ROOM);
+
+        assertThat(classifier.calls()).isEmpty();
+        assertThat(runKeys()).contains("complaint-" + classified);
+        assertThat(complaintStatus(expired.complaintId())).isEqualTo("EXPIRED");
+        await().atMost(WAIT).untilAsserted(() -> assertThat(runner.resumes()).isNotEmpty());
     }
 
     @ParameterizedTest

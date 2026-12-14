@@ -25,6 +25,7 @@ import com.teamplemate.complaint.repository.ComplaintRepository;
 import com.teamplemate.complaint.repository.ProposalApprovalRepository;
 import com.teamplemate.complaint.repository.RuleProposalRepository;
 import com.teamplemate.shared.port.RoomClockPort;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.function.Consumer;
@@ -36,6 +37,16 @@ import org.springframework.stereotype.Service;
 public class ComplaintBatchService {
 
     private static final Logger log = LoggerFactory.getLogger(ComplaintBatchService.class);
+
+    /**
+     * 분류를 시도하는 창의 길이. 처리 시각(cutoff) 이상 cutoff + 10분 미만일 때만 분류한다.
+     * 이유: 분류가 실패한 고충은 RECEIVED로 남고, cutoff는 항상 과거라 창이 없으면 1분 스케줄러가 매분
+     * 다시 분류한다. 그때마다 고충 원문이 외부 LLM으로 나가므로, 형식 오류 같은 결정적 실패는 하루
+     * 1,440번 넘게 반복되어 쿼터를 쓰고 원문을 불필요하게 내보낸다. 그래서 처리 시각 직후 몇 번만 재시도한다.
+     * 한계: 처리 시각 뒤 10분 넘게 서버가 꺼져 있었다면 그 고충은 다음 처리 시각의 창까지 RECEIVED로 남는다.
+     * 이미 분류된 고충의 실행 시작과 나머지 단계는 창과 무관하게 매번 돈다.
+     */
+    private static final Duration CLASSIFY_WINDOW = Duration.ofMinutes(10);
 
     private final ComplaintRepository complaints;
     private final RuleProposalRepository proposals;
@@ -69,9 +80,13 @@ public class ComplaintBatchService {
      * cutoff(가장 최근에 지난 처리 시각)까지의 접수·승인만 처리해, 접수 직후에는 팀에 꺼내지 않는다.
      */
     public void process(long roomId) {
-        Instant cutoff = batchTimes.lastBatchAtOrBefore(clock.roomNow(roomId), settings.complaintBatchTime(roomId),
+        Instant roomNow = clock.roomNow(roomId);
+        Instant cutoff = batchTimes.lastBatchAtOrBefore(roomNow, settings.complaintBatchTime(roomId),
                 clock.roomZone(roomId));
-        classification.classifyDue(roomId, cutoff);
+        // 창 안(cutoff 정각 포함, cutoff + 10분 미포함)에서만 분류한다. 창 밖이면 건너뛰고 아래 단계는 그대로 돈다
+        if (roomNow.isBefore(cutoff.plus(CLASSIFY_WINDOW))) {
+            classification.classifyDue(roomId, cutoff);
+        }
         startRuns(roomId, cutoff);
         expireApprovals(roomId);
         // 만료 처리 뒤에 읽어야 방금 만료된 고충의 실행도 같은 회차에 닫힌다
