@@ -5,6 +5,7 @@
  */
 package com.teamplemate;
 
+import com.teamplemate.agentrun.port.FakeAgentRunnerPort;
 import com.teamplemate.complaint.port.FakeAttendancePort;
 import com.teamplemate.complaint.port.FakeComplaintClassifierPort;
 import com.teamplemate.complaint.port.FakeMemberNamePort;
@@ -97,5 +98,12 @@ public class BFakePortConfig {
     @Primary
     FakeReviewGatewayPort fakeReviewGatewayPort() {
         return new FakeReviewGatewayPort();
+    }
+
+    // AI 서버를 부르지 않는다. 실제 HTTP 어댑터는 HttpAgentRunnerAdapterTest가 따로 확인한다
+    @Bean
+    @Primary
+    FakeAgentRunnerPort fakeAgentRunnerPort() {
+        return new FakeAgentRunnerPort();
     }
 }
