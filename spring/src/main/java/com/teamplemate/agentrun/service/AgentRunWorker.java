@@ -32,8 +32,15 @@ public class AgentRunWorker {
     /** 실행 하나를 점유해 끝까지 돌리고 결과로 닫는다. 지정 실행기(agentRunExecutor)에서 돈다. */
     @Async("agentRunExecutor")
     public void execute(long runId) {
-        // 점유는 한 번만 성공한다. 빈 값이면 이미 다른 쪽이 돌리거나 없는 실행이다
-        Optional<RunLaunch> launch = runs.claim(runId);
+        // @Async void의 예외는 기본 핸들러가 전체를 로그에 남긴다(DB 오류에 값이 섞일 수 있음). 모두 여기서 삼킨다
+        Optional<RunLaunch> launch;
+        try {
+            // 점유는 한 번만 성공한다. 빈 값이면 이미 다른 쪽이 돌리거나 없는 실행이다
+            launch = runs.claim(runId);
+        } catch (RuntimeException e) {
+            logFailure("claim", runId, e);
+            return;
+        }
         if (launch.isEmpty()) {
             return;
         }
@@ -41,9 +48,26 @@ public class AgentRunWorker {
         try {
             outcome = runner.run(launch.get()).outcome();
         } catch (RuntimeException e) {
-            log.warn("에이전트 실행 실패: runId={}, 예외={}", runId, e.getClass().getSimpleName());
+            logFailure("run", runId, e);
             outcome = RunOutcome.ERROR;
         }
-        runs.finish(runId, outcome);
+        try {
+            runs.finish(runId, outcome);
+        } catch (RuntimeException e) {
+            logFailure("finish", runId, e);
+            // 실행이 RUNNING에 방치되지 않도록 FAILED로 닫는 시도를 한 번 더 한다. 실패하면 로그만 남긴다
+            if (outcome != RunOutcome.ERROR) {
+                try {
+                    runs.finish(runId, RunOutcome.ERROR);
+                } catch (RuntimeException retry) {
+                    logFailure("finish-retry", runId, retry);
+                }
+            }
+        }
+    }
+
+    // 실행 ID와 예외 클래스명만 남긴다(메시지·원인에 값이 섞일 수 있다)
+    private void logFailure(String step, long runId, RuntimeException e) {
+        log.warn("에이전트 실행 {} 실패: runId={}, 예외={}", step, runId, e.getClass().getSimpleName());
     }
 }

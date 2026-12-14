@@ -265,6 +265,20 @@ class AgentRunWorkerTest {
         });
     }
 
+    @ParameterizedTest
+    @EnumSource(value = RunOutcome.class, names = {"COMPLETED", "ERROR"})
+    @DisplayName("어댑터가 도는 동안 실행이 LIMITED로 바뀌면 COMPLETED·ERROR를 받아도 LIMITED가 유지된다")
+    void limitedDuringRunIsNotOverwritten(RunOutcome outcome) {
+        runner.returns(outcome);
+        // 호출 중에 도구 한도 초과(reserveStep)로 LIMITED가 된 상황을 재현한다
+        runner.onRun(l -> jdbc.update("update agent_runs set status = 'LIMITED' where id = ?", l.runId()));
+
+        long runId = tx.execute(s -> runs.start(ROOM, TriggerType.HOURLY, "h-limited-" + outcome));
+
+        await().atMost(WAIT).until(() -> runner.callCount() == 1 && executor.getActiveCount() == 0);
+        assertThat(status(runId)).isEqualTo("LIMITED");
+    }
+
     @Test
     @DisplayName("없는 실행 ID는 워커가 어댑터를 부르지 않고 조용히 끝난다")
     void missingRunIsIgnored() {

@@ -127,6 +127,8 @@ public class AgentRunService {
      *
      * REQUIRES_NEW: 리스너가 AFTER_COMMIT 단계에서 부를 때, 일반 REQUIRED는 이미 끝난 트랜잭션에 합류해
      * 변경이 커밋되지 않는다. 항상 새 트랜잭션으로 커밋한다.
+     * 주의: 호출자 트랜잭션과 분리된다. 같은 실행 행을 잠근 채(호출자 트랜잭션이 그 행을 잠근 상태로) 부르면
+     * 새 트랜잭션이 그 잠금을 기다려 교착하므로 금지한다.
      */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void finish(long runId, RunOutcome outcome) {

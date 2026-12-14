@@ -38,7 +38,13 @@ public class RunQueuedListener {
             worker.execute(event.runId());
         } catch (TaskRejectedException e) {
             log.warn("에이전트 실행기가 가득 참: runId={}", event.runId());
-            runs.finish(event.runId(), RunOutcome.ERROR);
+            try {
+                runs.finish(event.runId(), RunOutcome.ERROR);
+            } catch (RuntimeException failure) {
+                // 커넥션 고갈 등으로 닫기에 실패해도 start() 호출자(예: 고충 접수)로 예외를 퍼뜨리지 않는다
+                log.warn("거절된 실행을 닫지 못함: runId={}, 예외={}", event.runId(),
+                        failure.getClass().getSimpleName());
+            }
         }
     }
 }
