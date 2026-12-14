@@ -70,6 +70,8 @@ def test_privateMemberId는_선택이고_PRIVATE을_받는다() -> None:
 )
 def test_ID_필드는_Spring과_같은_형식만_받는다(field: str, bad: Any) -> None:
     """[1-9][0-9]{0,17} 문자열만 통과한다. 숫자형, 0 시작, 19자리는 거절한다."""
+    if field == "privateMemberId" and bad is None:
+        pytest.skip("privateMemberId의 null은 허용(생략과 같음). 짝 검사는 아래 테스트")
     with pytest.raises(ValidationError):
         RunRequest.model_validate(_body(**{field: bad}))
 
@@ -122,3 +124,38 @@ def test_RunResponse는_camelCase로_직렬화한다() -> None:
         "modelId": "gemini-3.5-flash-lite",
         "promptVersion": "team_manager.v1",
     }
+
+
+def test_Spring이_보내는_TEAM_본문은_privateMemberId_null이어도_통과한다() -> None:
+    """Spring 어댑터가 실제로 보내는 JSON 모양(HttpAgentRunnerAdapterTest가 고정)이 통과해야 한다."""
+    body = {
+        "runId": "101", "roomId": "7", "trigger": "HOURLY",
+        "triggerKey": "hourly:2026-12-14T10", "visibility": "TEAM",
+        "privateMemberId": None, "threadId": "room:7", "context": {},
+    }
+
+    request = RunRequest.model_validate(body)
+
+    assert request.private_member_id is None
+
+
+def test_PRIVATE에는_privateMemberId가_필수이고_TEAM에는_값을_줄_수_없다() -> None:
+    """짝이 안 맞으면 거절한다. 다른 사람의 1:1 대화가 팀 실행에 섞이는 것을 막는다."""
+    with pytest.raises(ValidationError):
+        RunRequest.model_validate(_body(visibility="PRIVATE", threadId="room:7:private:3"))
+    with pytest.raises(ValidationError):
+        RunRequest.model_validate(
+            _body(visibility="PRIVATE", privateMemberId=None, threadId="room:7:private:3")
+        )
+    with pytest.raises(ValidationError):
+        RunRequest.model_validate(_body(privateMemberId="3"))
+
+
+@pytest.mark.parametrize("field,bad", [
+    ("triggerKey", "x" * 151), ("triggerKey", "a b"), ("triggerKey", "a\nb"),
+    ("threadId", "room:7:other"), ("threadId", "room:abc"), ("threadId", "room:7\n"),
+])
+def test_triggerKey와_threadId는_길이와_형식을_제한한다(field: str, bad: str) -> None:
+    """허용 문자 밖이거나 너무 길면 거절한다."""
+    with pytest.raises(ValidationError):
+        RunRequest.model_validate(_body(**{field: bad}))
