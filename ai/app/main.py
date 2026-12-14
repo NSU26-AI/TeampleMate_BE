@@ -24,6 +24,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Annotated, Any
 
 import httpx
+import psycopg
 from fastapi import Depends, FastAPI, Request
 from google.genai import errors as genai_errors
 
@@ -35,9 +36,9 @@ from app.deps import (
     get_thread_locks,
     get_tool_client,
     require_service_token,
+    try_open_checkpointer,
 )
 from app.errors import ApiError, get_request_id, register_error_handlers
-from app.graphs.checkpoint import open_checkpointer
 from app.graphs.locks import ThreadLocks
 from app.llm.client import ExtractionFailedError, LLMClient
 from app.nodes.classifier import (
@@ -52,6 +53,7 @@ from app.nodes.reviewer import (
 )
 from app.nodes.team_manager import (
     TEAM_MANAGER_PROMPT_VERSION,
+    RunConflictError,
     UnsupportedRunError,
     run_team_manager,
 )
@@ -101,26 +103,23 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     있으므로 예외는 클래스 이름만 로그에 남긴다.
     """
     application.state.thread_locks = ThreadLocks()
-    # AsyncExitStack은 여러 자원을 열고, 종료 때 연 순서의 반대로 한꺼번에 닫아 준다
+    # AsyncExitStack은 여러 자원을 열고, 종료 때 연 순서의 반대로 한꺼번에 닫아 준다.
+    # 체크포인터를 나중에 다시 열 때(get_checkpointer)도 이 스택에 넣어 같이 닫는다
     async with AsyncExitStack() as stack:
+        application.state.exit_stack = stack
         http_client = httpx.AsyncClient(timeout=_SPRING_HTTP_TIMEOUT_SECONDS)
         stack.push_async_callback(http_client.aclose)
         application.state.http_client = http_client
 
         # DATABASE_URL이 없으면 접속을 시도하지 않는다(테스트와 로컬 기동)
-        database_url = Settings().database_url
+        database_url = get_settings().database_url
         if database_url:
-            try:
-                application.state.checkpointer = await stack.enter_async_context(
-                    open_checkpointer(database_url)
-                )
-            except Exception as error:
-                logger.error("checkpointer_unavailable error=%s", type(error).__name__)
+            await try_open_checkpointer(application, database_url)
         try:
             yield
         finally:
             # 종료 후 닫힌 연결을 가리키지 않게 상태를 지운다(없으면 get_checkpointer가 503)
-            for name in ("checkpointer", "http_client", "thread_locks"):
+            for name in ("checkpointer", "http_client", "thread_locks", "exit_stack"):
                 if hasattr(application.state, name):
                     delattr(application.state, name)
 
@@ -277,7 +276,7 @@ async def create_run(
     Raises:
         ApiError: 422 UNSUPPORTED_TRIGGER(모르거나 미지원 트리거, PRIVATE 실행),
             422 EXTRACTION_FAILED(모델 답이 2번 모두 형식에 맞지 않음),
-            503 모델 호출 등 실패. 응답에는 프롬프트와 스택, context 값을 넣지 않는다
+            409 INVALID_STATE(이미 쓴 run_id 등), 503 Spring·모델·DB 불가, 500 예상 못 한 오류. 응답에는 프롬프트와 스택, context 값을 넣지 않는다
     """
     prompt = load_prompt("team_manager", TEAM_MANAGER_PROMPT_VERSION)
     try:
@@ -308,7 +307,19 @@ async def create_run(
             type(error).__name__,
         )
         raise ApiError(422, error.code, "모델 답을 읽지 못했습니다.") from None
-    except Exception as error:
+    except RunConflictError as error:
+        # 이미 쓴 run_id 등. 같은 요청을 다시 보내도 같은 결과이므로 Spring이 재시도하지 않게 409
+        logger.warning(
+            "run_conflict requestId=%s runId=%s error=%s",
+            get_request_id(http_request),
+            request.run_id,
+            type(error).__name__,
+        )
+        raise ApiError(
+            409, "INVALID_STATE", "이 실행은 이미 시작했거나 대상이 맞지 않습니다."
+        ) from None
+    except (httpx.HTTPError, genai_errors.APIError, psycopg.Error) as error:
+        # 의존 서비스(Spring 도구 API, Gemini, PostgreSQL) 쪽 문제. 메시지는 남기지 않는다
         logger.error(
             "run_failed requestId=%s runId=%s error=%s",
             get_request_id(http_request),
@@ -316,8 +327,17 @@ async def create_run(
             _error_detail(error),
         )
         raise ApiError(
-            503, "DEPENDENCY_UNAVAILABLE", "AI 모델을 사용할 수 없습니다."
+            503, "DEPENDENCY_UNAVAILABLE", "의존 서비스를 사용할 수 없습니다."
         ) from None
+    except Exception as error:
+        # 예상하지 못한 예외. 메시지·스택에 context 값이 섞일 수 있어 클래스 이름만 남긴다
+        logger.error(
+            "run_failed requestId=%s runId=%s error=%s",
+            get_request_id(http_request),
+            request.run_id,
+            _error_detail(error),
+        )
+        raise ApiError(500, "INTERNAL_ERROR", "요청을 처리하지 못했습니다.") from None
 
     # runId, 끝난 이유, 버전만 남긴다. context 값과 프롬프트는 남기지 않는다 (ai.md 6, 7절)
     logger.info(

@@ -7,21 +7,27 @@ app.dependency_overrides로 이 함수들을 바꿔 끼운다.
 lifespan이 app.state에 두고, 여기 함수는 request.app.state에서 꺼내 준다.
 """
 
+import asyncio
+import logging
 import secrets
+from contextlib import AsyncExitStack
 from functools import lru_cache
 from typing import Annotated
 
 from typing import Any
 
-from fastapi import Depends, Header, Request
+from fastapi import Depends, FastAPI, Header, Request
 from google import genai
 from google.genai import types
 
 from app.config import Settings
 from app.errors import ApiError
+from app.graphs.checkpoint import open_checkpointer
 from app.graphs.locks import ThreadLocks
 from app.llm.client import LLMClient
 from app.tools.client import SpringToolClient
+
+logger = logging.getLogger(__name__)
 
 # 모델 호출 한 번의 시간 제한(ms). SDK 기본값은 제한이 없어 응답 없는 호출이 Spring의
 # 요청을 계속 붙잡는다. SDK는 retry_options를 주지 않으면 재시도하지 않으므로, 이 값이
@@ -119,16 +125,57 @@ def get_tool_client(
     )
 
 
-def get_checkpointer(request: Request) -> Any:
-    """앱 시작 때 연 체크포인터(PostgresSaver)를 돌려준다.
+async def try_open_checkpointer(application: FastAPI, database_url: str) -> bool:
+    """체크포인터를 열어 application.state에 두고, 성공 여부를 돌려준다. 실패해도 예외를 올리지 않는다.
 
-    DB에 접속하지 못했거나 DATABASE_URL이 없으면 lifespan이 None으로 두므로, 서버는 뜨되
-    이 의존성을 쓰는 요청만 503이 된다. 상태를 저장하지 못하는 채로 실행하지 않기 위해서다.
+    lifespan(앱 시작)과 get_checkpointer(재시도)가 함께 쓴다. 연결을 닫을 책임은
+    application.state.exit_stack(lifespan이 만든 AsyncExitStack)이 진다. 접속 문자열에는
+    비밀번호가 있으므로 실패 로그에는 예외 클래스 이름만 남긴다.
+    """
+    stack: AsyncExitStack | None = getattr(application.state, "exit_stack", None)
+    if stack is None:
+        # lifespan 없이 불린 경우(테스트 등). 닫아 줄 곳이 없어 스택만 만들어 둔다
+        stack = AsyncExitStack()
+        application.state.exit_stack = stack
+    try:
+        application.state.checkpointer = await stack.enter_async_context(
+            open_checkpointer(database_url)
+        )
+    except Exception as error:
+        logger.error("checkpointer_unavailable error=%s", type(error).__name__)
+        return False
+    return True
+
+
+async def get_checkpointer(
+    request: Request,
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> Any:
+    """앱이 열어 둔 체크포인터(PostgresSaver)를 돌려준다. 없으면 한 번 다시 열어 본다.
+
+    시작 때 DB가 잠깐 불가했어도 앱 재시작 없이 복구되도록, 체크포인터가 없고 DATABASE_URL이
+    있으면 잠금 안에서 다시 열기를 시도한다. 잠금은 동시에 온 요청들이 연결을 여러 개
+    여는 것을 막는다.
+
+    한계: 이미 열린 연결이 나중에 끊기는 경우는 다루지 않는다(재연결·풀은 이번 범위 밖).
 
     Raises:
-        ApiError: 503. 체크포인터가 열려 있지 않음
+        ApiError: 503. DATABASE_URL이 없거나 다시 열기에 실패함
     """
-    saver = getattr(request.app.state, "checkpointer", None)
+    application = request.app
+    saver = getattr(application.state, "checkpointer", None)
+    if saver is not None:
+        return saver
+    if settings.database_url:
+        lock = getattr(application.state, "checkpointer_lock", None)
+        if lock is None:
+            lock = asyncio.Lock()
+            application.state.checkpointer_lock = lock
+        async with lock:
+            # 잠금을 기다리는 동안 다른 요청이 이미 열었을 수 있다
+            saver = getattr(application.state, "checkpointer", None)
+            if saver is None and await try_open_checkpointer(application, settings.database_url):
+                saver = application.state.checkpointer
     if saver is None:
         raise ApiError(503, "DEPENDENCY_UNAVAILABLE", "데이터베이스를 사용할 수 없습니다.")
     return saver

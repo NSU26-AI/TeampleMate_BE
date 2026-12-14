@@ -470,10 +470,10 @@ def test_모델_형식_오류_2회는_422_EXTRACTION_FAILED(overrides: dict[Any,
 @pytest.mark.parametrize(
     "failure",
     [
-        RuntimeError(_SECRET_REPLY),
         errors.APIError(429, {"error": {"message": _SECRET_REPLY, "status": _SECRET_REPLY}}),
     ],
-    ids=["일반_예외", "SDK_API_오류"],
+    # 임의의 RuntimeError는 500이다(아래 매핑 테스트)
+    ids=["SDK_API_오류"],
 )
 def test_모델_호출_실패는_503이고_원문이_남지_않는다(
     overrides: dict[Any, Any], caplog: pytest.LogCaptureFixture, failure: Exception
@@ -658,3 +658,68 @@ def test_실행은_주입된_get_thread_locks의_잠금으로_threadId를_보호
 
     assert response.status_code == 200
     assert guarded == ["room:7"]
+
+
+# ── 예외 → 상태 코드 매핑 (409 / 503 / 500) ──
+
+
+def test_이미_쓴_run_id는_409이고_context_값이_남지_않는다(
+    overrides: dict[Any, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    """같은 thread에서 같은 runId를 다시 보내면 409 INVALID_STATE다(재시도해도 같은 결과).
+
+    막는 사고: 중복 요청이 503으로 알려져 Spring이 끝없이 재시도하는 것.
+    """
+    caplog.set_level(logging.DEBUG)
+    client, llm, tool = _client(overrides)
+    assert client.post(_PATH, json=_payload(), headers=_AUTH).status_code == 200
+    first_calls = len(tool.calls)
+
+    response = client.post(_PATH, json=_payload(), headers=_AUTH)
+
+    _assert_error(response, 409, "INVALID_STATE")
+    assert len(tool.calls) == first_calls
+    assert _SECRET_REPLY not in response.text
+    assert _SECRET_REPLY not in caplog.text
+
+
+def test_Spring_호출_실패는_503이다(
+    overrides: dict[Any, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    """도구 호출 중 httpx 오류가 새어 나오면 503 DEPENDENCY_UNAVAILABLE이다."""
+    import httpx
+
+    caplog.set_level(logging.DEBUG)
+
+    class DownTool(FakeToolClient):
+        async def call_tool(self, *args: Any, **kwargs: Any) -> Any:
+            raise httpx.ConnectError(_SECRET_REPLY)
+
+    client, _, _ = _client(overrides, tool=DownTool())
+
+    response = client.post(_PATH, json=_payload(), headers=_AUTH)
+
+    _assert_error(response, 503, "DEPENDENCY_UNAVAILABLE")
+    assert _SECRET_REPLY not in response.text
+    assert _SECRET_REPLY not in caplog.text
+    assert "ConnectError" in caplog.text
+
+
+def test_예상_못_한_예외는_500이고_메시지가_남지_않는다(
+    overrides: dict[Any, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    """모델 호출 중 임의의 RuntimeError는 500 INTERNAL_ERROR다. 응답과 로그에는 클래스 이름만."""
+    caplog.set_level(logging.DEBUG)
+
+    class Boom(FakeLLM):
+        async def choose_tool(self, **kwargs: Any) -> Any:
+            raise RuntimeError(_SECRET_REPLY)
+
+    client, _, _ = _client(overrides, llm=Boom())
+
+    response = client.post(_PATH, json=_payload(), headers=_AUTH)
+
+    _assert_error(response, 500, "INTERNAL_ERROR")
+    assert _SECRET_REPLY not in response.text
+    assert _SECRET_REPLY not in caplog.text
+    assert "RuntimeError" in caplog.text
