@@ -26,11 +26,14 @@ import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import java.time.Instant;
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -38,6 +41,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class AgentRunService {
+
+    private static final Logger log = LoggerFactory.getLogger(AgentRunService.class);
 
     private static final int MAX_TOOL_CALLS = 8;
     private static final int MAX_WRITE_CALLS = 3;
@@ -51,8 +56,13 @@ public class AgentRunService {
     // JPA의 1차 캐시에 있는 객체를 DB 값으로 다시 읽을 때(refresh) 쓴다
     private final EntityManager entityManager;
 
+    // 트리거별 문맥 제공자(conversation, task 등이 구현). 비어 있어도 동작한다
+    private final List<TriggerContextProvider> contextProviders;
+
     public AgentRunService(AgentRunRepository runs, AgentStepRepository steps, RoomClockPort clock,
-            EntityManager entityManager, ApplicationEventPublisher publisher) {
+            EntityManager entityManager, ApplicationEventPublisher publisher,
+            List<TriggerContextProvider> contextProviders) {
+        this.contextProviders = contextProviders;
         this.publisher = publisher;
         this.entityManager = entityManager;
         this.runs = runs;
@@ -116,7 +126,27 @@ public class AgentRunService {
                 ? "room:" + run.getRoomId() + ":private:" + run.getPrivateMemberId()
                 : "room:" + run.getRoomId();
         return Optional.of(new RunLaunch(run.getId(), run.getRoomId(), run.getTriggerKind(), run.getTriggerKey(),
-                run.getVisibility(), run.getPrivateMemberId(), threadId, Map.of()));
+                run.getVisibility(), run.getPrivateMemberId(), threadId, contextOf(run)));
+    }
+
+    /**
+     * 트리거에 맞는 제공자로 AI 문맥을 만든다. 제공자가 없으면 빈 맵이다.
+     * 제공자는 예외 대신 빈 맵을 돌려주는 것이 계약이지만, 예상 못 한 예외가 나도 claim 전체를 죽이지 않는다:
+     * 문맥 없이도 에이전트가 도구로 조회할 수 있기 때문이다. 로그에는 클래스 이름만 남긴다(원문 노출 방지).
+     */
+    private Map<String, String> contextOf(AgentRun run) {
+        return contextProviders.stream()
+                .filter(provider -> provider.supports(run.getTriggerKind()))
+                .findFirst()
+                .map(provider -> {
+                    try {
+                        return provider.contextFor(run.getRoomId(), run.getTriggerKey());
+                    } catch (RuntimeException e) {
+                        log.warn("트리거 문맥 생성 실패: runId={}, 예외={}", run.getId(), e.getClass().getName());
+                        return Map.<String, String>of();
+                    }
+                })
+                .orElse(Map.of());
     }
 
     /**

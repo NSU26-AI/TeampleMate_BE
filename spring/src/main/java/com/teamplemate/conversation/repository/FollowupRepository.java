@@ -11,6 +11,9 @@ import org.springframework.data.jpa.repository.Lock;
 
 public interface FollowupRepository extends JpaRepository<Followup, Long> {
 
+    /** 이 답장 메시지가 첫 답장으로 기록된 팔로업 행(잠금 없이 읽기). REPLY 문맥 제공자가 쓴다. */
+    Optional<Followup> findByRoomIdAndReplyMessageId(long roomId, long replyMessageId);
+
     /** 이 방에서 이 사람에게 질문한 기록 전부. 하루 1건이라 많지 않다. */
     List<Followup> findByRoomIdAndMemberId(long roomId, long memberId);
 

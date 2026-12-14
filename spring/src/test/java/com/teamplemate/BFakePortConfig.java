@@ -14,6 +14,7 @@ import com.teamplemate.complaint.port.FakeRoomSettingsPort;
 import com.teamplemate.conversation.port.FakeMemberDisplayNamePort;
 import com.teamplemate.conversation.port.FakeMilestonePort;
 import com.teamplemate.conversation.port.FakePushPort;
+import com.teamplemate.shared.port.FakeActiveRoomPort;
 import com.teamplemate.shared.port.FakeCurrentMemberPort;
 import com.teamplemate.shared.port.FakeRoomClockPort;
 import com.teamplemate.task.port.FakeAssigneeCandidatePort;
@@ -105,5 +106,12 @@ public class BFakePortConfig {
     @Primary
     FakeAgentRunnerPort fakeAgentRunnerPort() {
         return new FakeAgentRunnerPort();
+    }
+
+    // 활성 방 목록(A 소유 포트). 기본 어댑터는 빈 목록이므로, 정기 점검 테스트가 Fake로 방을 정한다
+    @Bean
+    @Primary
+    FakeActiveRoomPort fakeActiveRoomPort() {
+        return new FakeActiveRoomPort();
     }
 }
