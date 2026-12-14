@@ -1,7 +1,7 @@
 /*
  * 점유한 실행을 AI 서버에서 돌리거나 재개하는 비동기 워커(이슈 #34, #51).
  * @Async는 프록시로 동작하므로 self-invocation을 피해 별도 빈으로 둔다(spring.md).
- * 누가 부르나: RunQueuedListener(커밋 뒤, execute), 고충 배치(resume).
+ * 누가 부르나: RunQueuedListener(커밋 뒤, execute), 고충 배치(시작하지 못한 실행의 execute, resume).
  * 무엇을 부르나: AgentRunService.claim/claimResume/finish, AgentRunnerPort.run/resume.
  *
  * 흐름: claim 또는 claimResume(점유 못 하면 끝) -> port.run 또는 port.resume -> finish(결과).

@@ -27,9 +27,9 @@ import com.teamplemate.complaint.repository.RuleProposalRepository;
 import com.teamplemate.shared.port.RoomClockPort;
 import java.time.Instant;
 import java.util.List;
+import java.util.function.Consumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.core.task.TaskRejectedException;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -80,46 +80,56 @@ public class ComplaintBatchService {
     }
 
     // 분류까지 끝난 접수 고충마다 제보자 소유의 비공개 실행을 만든다. 키가 고충 ID라 고충당 하나다.
-    // 심각한 고충은 분류 때 RESOLVED가 되어 여기에 오지 않는다
+    // 심각한 고충은 분류 때 RESOLVED가 되어 여기에 오지 않는다.
+    // 새로 만든 실행은 커밋 뒤에 자동으로 시작된다(RunQueuedListener). 이미 있는데 아직 QUEUED면
+    // 실행기 포화 등으로 시작하지 못한 것이라 다시 제출한다. 두 번 제출돼도 claim이 한 번만 시작시킨다
     private void startRuns(long roomId, Instant cutoff) {
-        for (Complaint complaint : complaints.findByRoomIdAndStatusAndCategoryIsNotNullAndCreatedAtLessThanEqualOrderById(
-                roomId, ComplaintStatus.RECEIVED, cutoff)) {
-            runs.startPrivate(roomId, TriggerType.COMPLAINT_BATCH, "complaint-" + complaint.getId(),
-                    complaint.getReporterMemberId());
-        }
+        forEachComplaint(roomId, complaints.findByRoomIdAndStatusAndCategoryIsNotNullAndCreatedAtLessThanEqualOrderById(
+                roomId, ComplaintStatus.RECEIVED, cutoff), complaint -> {
+                    String key = "complaint-" + complaint.getId();
+                    runs.findQueued(roomId, TriggerType.COMPLAINT_BATCH, key).ifPresentOrElse(worker::execute,
+                            () -> runs.startPrivate(roomId, TriggerType.COMPLAINT_BATCH, key,
+                                    complaint.getReporterMemberId()));
+                });
     }
 
     // 승인 만료는 처리 시각과 관계없이 24시간이 지나면 적용한다
     private void expireApprovals(long roomId) {
-        for (Complaint complaint : withProposal(roomId, ComplaintStatus.AWAITING_APPROVAL)) {
-            approvalService.expireIfOverdue(complaint.getRuleProposalId());
-        }
+        forEachComplaint(roomId, withProposal(roomId, ComplaintStatus.AWAITING_APPROVAL),
+                complaint -> approvalService.expireIfOverdue(complaint.getRuleProposalId()));
     }
 
     // 거절·만료된 고충의 멈춘 실행은 재개할 일이 없어 닫는다. 이미 닫힌 실행은 closeInterrupted가 건너뛴다
     private void closeEndedRuns(long roomId) {
-        for (Complaint complaint : withProposal(roomId, ComplaintStatus.REJECTED, ComplaintStatus.EXPIRED)) {
-            runs.closeInterrupted(proposalOf(complaint).getAgentRunId());
-        }
+        forEachComplaint(roomId, withProposal(roomId, ComplaintStatus.REJECTED, ComplaintStatus.EXPIRED),
+                complaint -> runs.closeInterrupted(proposalOf(complaint).getAgentRunId()));
     }
 
     // 승인된 고충은 승인 뒤에 처리 시각이 한 번 지나야 재개한다(PRD F-20 "다음 고충 처리 시각에 게시")
     private void resumeApproved(long roomId, Instant cutoff) {
-        for (Complaint complaint : withProposal(roomId, ComplaintStatus.APPROVED)) {
+        forEachComplaint(roomId, withProposal(roomId, ComplaintStatus.APPROVED), complaint -> {
             RuleProposal proposal = proposalOf(complaint);
             boolean due = approvals
                     .findFirstByProposalIdAndStatusOrderByIdDesc(proposal.getId(), ApprovalStatus.APPROVED)
                     .filter(approval -> !approval.getRespondedAt().isAfter(cutoff))
                     .isPresent();
-            // 이미 재개했거나 끝난 실행은 건너뛴다. 중복 재개는 워커의 claimResume이 한 번 더 막는다
-            if (!due || !runs.isInterrupted(proposal.getAgentRunId())) {
-                continue;
-            }
-            try {
+            // 이미 재개했거나 끝난 실행은 건너뛴다. 중복 재개는 워커의 claimResume이 한 번 더 막는다.
+            // 실행기가 가득 차 거절되면 실행은 INTERRUPTED로 남아 다음 주기에 다시 시도한다
+            if (due && runs.isInterrupted(proposal.getAgentRunId())) {
                 worker.resume(proposal.getAgentRunId());
-            } catch (TaskRejectedException e) {
-                // 실행기가 가득 찼다. 실행은 INTERRUPTED로 남아 다음 주기에 다시 시도한다
-                log.warn("고충 실행 재개 거절: roomId={}, runId={}", roomId, proposal.getAgentRunId());
+            }
+        });
+    }
+
+    // 고충 하나씩 처리한다. 하나의 예외(실행기 포화 TaskRejectedException 포함)가 다른 고충과 뒤 단계를
+    // 막지 않게 여기서 잡는다. 로그에는 ID와 예외 클래스만 남긴다(메시지에 고충 내용이 섞일 수 있다)
+    private void forEachComplaint(long roomId, List<Complaint> targets, Consumer<Complaint> step) {
+        for (Complaint complaint : targets) {
+            try {
+                step.accept(complaint);
+            } catch (RuntimeException e) {
+                log.warn("고충 배치 처리 실패: roomId={}, complaintId={}, 예외={}", roomId, complaint.getId(),
+                        e.getClass().getSimpleName());
             }
         }
     }

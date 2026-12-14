@@ -452,6 +452,39 @@ class ComplaintBatchTest {
         assertThat(runKeys()).contains("complaint-" + otherComplaint);
     }
 
+    @Test
+    @DisplayName("고충 하나의 처리 실패는 같은 방의 다른 고충과 뒤 단계를 막지 않고, 로그에는 ID와 예외 클래스만 남는다")
+    void 고충_하나의_실패가_뒤_단계를_막지_않는다(CapturedOutput output) {
+        // 제안 상태가 어긋나 만료 처리에서 예외가 나는 고충
+        Waiting broken = waiting(ME, "AWAITING_APPROVAL", "PENDING", "2026-12-14T09:00:00", null);
+        jdbc.update("update rule_proposals set status = 'DRAFT' where id = ?", broken.proposalId());
+        Waiting expired = waiting(MATE, "AWAITING_APPROVAL", "PENDING", "2026-12-14T09:00:00", null);
+        Waiting approved = approved(ME, "2026-12-14T15:00:00");
+        now(ROOM, "2026-12-14T21:00:00");
+
+        assertThatCode(() -> batch.process(ROOM)).doesNotThrowAnyException();
+
+        assertThat(complaintStatus(expired.complaintId())).isEqualTo("EXPIRED");
+        assertThat(runStatus(expired.runId())).isEqualTo("SUCCEEDED");
+        await().atMost(WAIT).untilAsserted(() -> assertThat(runStatus(approved.runId())).isEqualTo("SUCCEEDED"));
+        assertThat(output.getAll())
+                .contains("complaintId=" + broken.complaintId(), "ApiException")
+                .doesNotContain(RAW_MARKER);
+    }
+
+    @Test
+    @DisplayName("승인 상태인데 제안이 없는 고충의 문맥은 예외 없이 빈 맵이다")
+    void 제안이_없는_승인_고충의_문맥은_빈_맵() {
+        long id = classified(ROOM, ME, "2026-12-14T10:00:00");
+        setComplaintStatus(id, "APPROVED");
+        TriggerContextProvider provider = providers.stream()
+                .filter(found -> found.supports(TriggerType.COMPLAINT_BATCH))
+                .findFirst()
+                .orElseThrow();
+
+        assertThat(provider.contextFor(ROOM, "complaint-" + id)).isEmpty();
+    }
+
     // ---------------------------------------------------------------------------
     // 실행 문맥
     // ---------------------------------------------------------------------------

@@ -17,6 +17,7 @@ import com.teamplemate.complaint.repository.ComplaintRepository;
 import com.teamplemate.complaint.repository.RuleProposalRepository;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.springframework.stereotype.Component;
@@ -43,7 +44,8 @@ public class ComplaintContextProvider implements TriggerContextProvider {
 
     /**
      * @return {complaintId, category, summary}, APPROVED면 {proposalId, proposalVersion, contentHash} 추가.
-     *         키 형식이 다르거나, 다른 방이거나, 없거나, 분류 전이면 빈 맵
+     *         키 형식이 다르거나, 다른 방이거나, 없거나, 분류 전이거나,
+     *         APPROVED인데 제안이 없으면 빈 맵
      */
     @Override
     @Transactional(readOnly = true)
@@ -64,7 +66,13 @@ public class ComplaintContextProvider implements TriggerContextProvider {
         context.put("summary", complaint.getSummary());
         if (complaint.getStatus() == ComplaintStatus.APPROVED) {
             // 승인 뒤에 내용을 바꾸면 승인이 무효라, 지금 제안의 값이 곧 승인받은 값이다
-            RuleProposal proposal = proposals.findById(complaint.getRuleProposalId()).orElseThrow();
+            RuleProposal proposal = Optional.ofNullable(complaint.getRuleProposalId())
+                    .flatMap(proposals::findById)
+                    .orElse(null);
+            // 게시에 필요한 값 없이 재개 문맥을 주지 않는다. 계약대로 예외 대신 빈 맵이다
+            if (proposal == null) {
+                return Map.of();
+            }
             context.put("proposalId", String.valueOf(proposal.getId()));
             context.put("proposalVersion", String.valueOf(proposal.getVersion()));
             context.put("contentHash", proposal.getContentHash());

@@ -7,7 +7,7 @@
  *
  * 누가 부르나: 트리거를 만드는 쪽(start, startPrivate), 고충 처리(requireRun, lockRun, interrupt), ToolCallAspect(reserveStep, completeStep, handlesComplaint),
  *              conversation의 메시지 응답 생성(traceableRunIds)과 판단 기록 조회. 실행 워커(claim, claimResume, finish).
- *              고충 배치(startPrivate, closeInterrupted, isInterrupted).
+ *              고충 배치(findQueued, startPrivate, closeInterrupted, isInterrupted).
  * 무엇을 부르나: agentrun의 repository, 방 시계(RoomClockPort).
  *
  * 지키는 규칙: 실행 한 번에 도구 8회·쓰기 3회(PRD, CLAUDE.md 7절).
@@ -101,6 +101,17 @@ public class AgentRunService {
                 .map(AgentRun::getId)
                 .orElseGet(() -> queue(
                         AgentRun.queue(roomId, trigger, triggerKey, RunVisibility.PRIVATE, memberId)));
+    }
+
+    /**
+     * 같은 방·트리거·키의 실행이 아직 시작되지 않은(QUEUED) 채 있으면 그 ID를 돌려준다.
+     * 실행기 포화로 시작하지 못한 실행을 만든 쪽이 다시 제출할 때 쓴다. 중복 시작은 claim이 막는다.
+     */
+    @Transactional(readOnly = true)
+    public Optional<Long> findQueued(long roomId, TriggerType trigger, String triggerKey) {
+        return runs.findByRoomIdAndTriggerKindAndTriggerKey(roomId, trigger, triggerKey)
+                .filter(run -> run.getStatus() == RunStatus.QUEUED)
+                .map(AgentRun::getId);
     }
 
     /** 새 실행을 저장하고, ID가 확정된 뒤 RunQueued를 낸다(기존 실행을 돌려줄 때는 부르지 않는다). */
@@ -324,7 +335,10 @@ public class AgentRunService {
                 .orElse(false);
     }
 
-    /** 고충 처리(COMPLAINT_BATCH) 실행인지. 팀 메시지의 판단 기록을 막을 때 쓴다. 없는 실행이면 false. */
+    /**
+     * 고충 처리(COMPLAINT_BATCH) 실행인지. 팀 메시지의 판단 기록을 막을 때와, 시작이 거절된 실행을
+     * 닫을지 정할 때(RunQueuedListener) 쓴다. 없는 실행이면 false.
+     */
     @Transactional(readOnly = true)
     public boolean isComplaintBatch(long runId) {
         return runs.findById(runId)
