@@ -48,7 +48,7 @@ class RunRequest(BaseModel):
 
     @model_validator(mode="after")
     def _check_private_member(self) -> Self:
-        """visibility와 privateMemberId의 짝을 맞춘다.
+        """visibility, privateMemberId, threadId의 일관성을 맞춘다.
 
         Spring은 TEAM 실행에 "privateMemberId": null을 명시해 보낸다(null과 생략은 같다).
         PRIVATE이면 제보자 ID가 필수이고, TEAM인데 값이 있으면 다른 사람의 1:1 대화로
@@ -58,6 +58,15 @@ class RunRequest(BaseModel):
             raise ValueError("PRIVATE 실행에는 privateMemberId가 필요합니다")
         if self.visibility == "TEAM" and self.private_member_id is not None:
             raise ValueError("TEAM 실행에는 privateMemberId를 줄 수 없습니다")
+        # thread와 공개 범위가 어긋나면 팀 실행이 1:1 체크포인트를 읽거나, 1:1 실행이 다른
+        # 제보자의 thread로 갈 수 있다. Spring AgentRunService.claim이 만드는 규칙과 같다
+        expected = (
+            f"room:{self.room_id}:private:{self.private_member_id}"
+            if self.visibility == "PRIVATE"
+            else f"room:{self.room_id}"
+        )
+        if self.thread_id != expected:
+            raise ValueError("threadId가 roomId, visibility, privateMemberId와 맞지 않습니다")
         return self
 
 

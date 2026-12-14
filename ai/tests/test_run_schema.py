@@ -66,12 +66,10 @@ def test_privateMemberId는_선택이고_PRIVATE을_받는다() -> None:
 
 @pytest.mark.parametrize("field", ["runId", "roomId", "privateMemberId"])
 @pytest.mark.parametrize(
-    "bad", ["0", "01", "", "abc", "-1", "1" * 19, 42, None], ids=repr
+    "bad", ["0", "01", "", "abc", "-1", "1" * 19, 42], ids=repr
 )
 def test_ID_필드는_Spring과_같은_형식만_받는다(field: str, bad: Any) -> None:
     """[1-9][0-9]{0,17} 문자열만 통과한다. 숫자형, 0 시작, 19자리는 거절한다."""
-    if field == "privateMemberId" and bad is None:
-        pytest.skip("privateMemberId의 null은 허용(생략과 같음). 짝 검사는 아래 테스트")
     with pytest.raises(ValidationError):
         RunRequest.model_validate(_body(**{field: bad}))
 
@@ -159,3 +157,35 @@ def test_triggerKey와_threadId는_길이와_형식을_제한한다(field: str, 
     """허용 문자 밖이거나 너무 길면 거절한다."""
     with pytest.raises(ValidationError):
         RunRequest.model_validate(_body(**{field: bad}))
+
+
+@pytest.mark.parametrize("field", ["runId", "roomId"])
+def test_runId와_roomId는_null을_거절한다(field: str) -> None:
+    """필수 ID는 null이면 안 된다(privateMemberId만 null 허용)."""
+    with pytest.raises(ValidationError):
+        RunRequest.model_validate(_body(**{field: None}))
+
+
+def test_thread와_공개_범위가_맞으면_통과한다() -> None:
+    """Spring 모양 본문: TEAM은 room:{roomId}, PRIVATE은 room:{roomId}:private:{memberId}."""
+    team = RunRequest.model_validate(_body(privateMemberId=None))
+    private = RunRequest.model_validate(
+        _body(visibility="PRIVATE", privateMemberId="3", threadId="room:7:private:3")
+    )
+
+    assert team.thread_id == "room:7"
+    assert private.thread_id == "room:7:private:3"
+
+
+@pytest.mark.parametrize("overrides", [
+    {"threadId": "room:7:private:3"},  # TEAM인데 1:1 thread
+    {"visibility": "PRIVATE", "privateMemberId": "3", "threadId": "room:7"},  # PRIVATE인데 팀 thread
+    {"visibility": "PRIVATE", "privateMemberId": "3", "threadId": "room:7:private:99"},  # 다른 멤버
+    {"threadId": "room:8"},  # 다른 방 (TEAM)
+    {"visibility": "PRIVATE", "privateMemberId": "3", "threadId": "room:8:private:3"},  # 다른 방 (PRIVATE)
+], ids=["team-private-thread", "private-team-thread", "private-other-member", "team-other-room",
+        "private-other-room"])
+def test_thread가_공개_범위와_어긋나면_거절한다(overrides: dict[str, Any]) -> None:
+    """팀 실행이 1:1 체크포인트를 쓰거나 다른 제보자 thread로 가는 것을 막는다."""
+    with pytest.raises(ValidationError):
+        RunRequest.model_validate(_body(**overrides))
