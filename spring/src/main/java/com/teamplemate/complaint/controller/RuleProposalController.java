@@ -56,7 +56,8 @@ public class RuleProposalController {
     }
 
     /** A105. Idempotency-Key는 필수지만 아직 저장하지 않는다(#23). */
-    @AgentTool(name = "send_private_message", write = true, defaultReason = "본인에게 1:1 답장을 보냈습니다.")
+    @AgentTool(name = "send_private_message", write = true, keepsAiReason = false,
+            defaultReason = "본인에게 1:1 답장을 보냈습니다.")
     @PostMapping("/tools/send_private_message")
     public MessageResponse sendPrivateMessage(@RequestHeader("Idempotency-Key") @NotBlank String idempotencyKey,
             @RequestBody @Valid PrivateReplyRequest request) {
@@ -65,7 +66,8 @@ public class RuleProposalController {
     }
 
     /** A104. 검토·승인·시각·이름은 서비스가 확인한다. Idempotency-Key는 필수지만 아직 저장하지 않는다(#23). */
-    @AgentTool(name = "create_rule_vote", write = true, defaultReason = "팀 규칙 투표를 열었습니다.")
+    @AgentTool(name = "create_rule_vote", write = true, keepsAiReason = false,
+            defaultReason = "팀 규칙 투표를 열었습니다.")
     @PostMapping("/tools/create_rule_vote")
     public VoteResponse createRuleVote(@RequestHeader("Idempotency-Key") @NotBlank String idempotencyKey,
             @RequestBody @Valid ProposalKeyRequest request) {
@@ -84,7 +86,8 @@ public class RuleProposalController {
      * A107. 검토 에이전트를 하위 에이전트로 부르는 도구라 8회 예산에는 들고 쓰기 3회에는 들지 않는다(API 명세 6절).
      * Idempotency-Key는 필수지만 아직 저장하지 않는다(#23). 같은 버전의 재요청은 저장된 결과를 돌려준다.
      */
-    @AgentTool(name = "review_proposal", defaultReason = "규칙 초안을 독립 검토에 맡겼습니다.")
+    @AgentTool(name = "review_proposal", keepsAiReason = false,
+            defaultReason = "규칙 초안을 독립 검토에 맡겼습니다.")
     @PostMapping("/rule-proposals/{proposalId}/reviews")
     public ReviewResultResponse review(@PathVariable long proposalId,
             @RequestHeader("Idempotency-Key") @NotBlank String idempotencyKey,

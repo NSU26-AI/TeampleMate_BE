@@ -1,7 +1,7 @@
 /*
  * 에이전트 실행(agent_runs)의 시작과 도구 호출 기록(agent_steps)을 맡는 서비스.
  *
- * 누가 부르나: 트리거를 만드는 쪽(start, startPrivate), 고충 처리(requireRun, lockRun, interrupt), ToolCallAspect(reserveStep, completeStep, isComplaintBatch),
+ * 누가 부르나: 트리거를 만드는 쪽(start, startPrivate), 고충 처리(requireRun, lockRun, interrupt), ToolCallAspect(reserveStep, completeStep, handlesComplaint),
  *              conversation의 메시지 응답 생성(traceableRunIds)과 판단 기록 조회.
  * 무엇을 부르나: agentrun의 repository, 방 시계(RoomClockPort).
  *
@@ -122,7 +122,19 @@ public class AgentRunService {
         run.markInterrupted();
     }
 
-    /** 고충 처리 실행인지. 이 실행에서는 AI가 쓴 문장을 판단 기록에 남기지 않는다. 없는 실행이면 false. */
+    /**
+     * 고충 내용을 다룰 수 있는 실행(비공개 실행 또는 고충 처리 트리거)인지. 이 실행에서는 AI가 쓴 문장을
+     * 판단 기록에 남기지 않는다. 없는 실행이면 false.
+     */
+    @Transactional(readOnly = true)
+    public boolean handlesComplaint(long runId) {
+        return runs.findById(runId)
+                .map(run -> run.getVisibility() == RunVisibility.PRIVATE
+                        || run.getTriggerKind() == TriggerType.COMPLAINT_BATCH)
+                .orElse(false);
+    }
+
+    /** 고충 처리(COMPLAINT_BATCH) 실행인지. 팀 메시지의 판단 기록을 막을 때 쓴다. 없는 실행이면 false. */
     @Transactional(readOnly = true)
     public boolean isComplaintBatch(long runId) {
         return runs.findById(runId)

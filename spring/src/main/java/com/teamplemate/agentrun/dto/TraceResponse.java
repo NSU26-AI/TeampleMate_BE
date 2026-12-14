@@ -12,9 +12,9 @@ import java.util.List;
  * @param trigger     에이전트가 깨어난 이유(TriggerType 이름)
  * @param steps       호출 순번대로 정렬한 도구 호출
  * @param finalAction 마지막으로 성공한 쓰기의 이유. 없으면 "추가 행동 없음"
- * @param review      검토 결과(openapi ReviewSummary). 고충 흐름을 만들기 전이라 항상 null이다
+ * @param review      이 실행이 쓴 초안의 최신 검토 결과. 없거나, 팀 기록에서 고충에서 나온 제안이면 null
  */
-public record TraceResponse(String trigger, List<Step> steps, String finalAction, Object review) {
+public record TraceResponse(String trigger, List<Step> steps, String finalAction, ReviewSummary review) {
 
     /**
      * 도구 호출 한 건.
