@@ -247,6 +247,31 @@ class AuthFlowIntegrationTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items").isArray());
     }
 
+    @Test void kakaoLoginThenIssuesAndReplaysRoomInvite() throws Exception {
+        Cookie refreshCookie = login();
+        String access = json.readTree(refresh(refreshCookie, csrf(refreshCookie)).getResponse().getContentAsString())
+                .get("accessToken").asString();
+        var created = mvc.perform(post("/api/v1/rooms").header("Authorization", "Bearer " + access)
+                        .header("Idempotency-Key", java.util.UUID.randomUUID().toString()).contentType("application/json")
+                        .content("""
+                                {"name":"초대 발급 방","deadlineAt":"2027-01-01T00:00:00Z",
+                                 "nickname":"방장별명","shareSchedule":true,"acceptContributionNotice":true}
+                                """))
+                .andExpect(status().isCreated()).andReturn().getResponse();
+        String roomId = json.readTree(created.getContentAsString()).get("id").asString();
+        String key = java.util.UUID.randomUUID().toString();
+        var first = mvc.perform(post("/api/v1/rooms/" + roomId + "/invites").header("Authorization", "Bearer " + access)
+                        .header("Idempotency-Key", key))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.id").isString())
+                .andExpect(jsonPath("$.url").isString()).andExpect(jsonPath("$.expiresAt").isString())
+                .andReturn().getResponse();
+        var second = mvc.perform(post("/api/v1/rooms/" + roomId + "/invites").header("Authorization", "Bearer " + access)
+                        .header("Idempotency-Key", key)).andExpect(status().isCreated()).andReturn().getResponse();
+        assertThat(json.readTree(second.getContentAsString())).isEqualTo(json.readTree(first.getContentAsString()));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM room_invites WHERE room_id = ?", Integer.class, Long.parseLong(roomId)))
+                .isEqualTo(1);
+    }
+
     @Test void kakaoLoginThenListsRoomMembers() throws Exception {
         Cookie refreshCookie = login();
         String access = json.readTree(refresh(refreshCookie, csrf(refreshCookie)).getResponse().getContentAsString())

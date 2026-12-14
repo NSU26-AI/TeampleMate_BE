@@ -2,7 +2,7 @@
 
 Java 21과 PostgreSQL이 필요하다. API 계약은 공유 문서의 A001~A006을 따른다.
 
-방 생성 A021도 구현되어 있다. 요청·응답과 재요청 검증은 [방 생성 안내](../ROOM_CREATION.md)를 참고한다. 방 목록·홈 조회는 아래 안내를 참고하며 초대는 후속 작업이다.
+방 생성 A021도 구현되어 있다. 요청·응답과 재요청 검증은 [방 생성 안내](../ROOM_CREATION.md)를 참고한다. 방 목록·홈 조회와 초대 링크 발급은 아래 안내를 참고한다. 초대 미리보기와 입장은 후속 작업이다.
 
 B 외부 API의 방 멤버 권한은 실제 JWT와 활성 멤버로 확인한다. 반환값·오류·검증 방법은 [방 멤버 권한 안내](../ROOM_ACCESS.md)를 참고한다.
 
@@ -78,6 +78,26 @@ TEST_DATABASE_PASSWORD=local-test-only \
 실제 카카오 콘솔 설정과 브라우저 로그인은 앱 키·배포 주소를 준비한 뒤 별도로 확인해야 한다.
 
 참고: [카카오 로그인 REST API 공식 문서](https://developers.kakao.com/docs/ko/kakaologin/rest-api)
+
+## 초대 링크 발급
+
+A026 `POST /api/v1/rooms/{roomId}/invites`는 활성 방장만 호출한다. access JWT와 `Idempotency-Key`가 필수이며 요청 본문은 보내지 않는다. 성공하면 `201`과 `{id, url, expiresAt}`를 반환한다. ID는 문자열이고 만료 시각은 UTC offset이 포함된 ISO 8601이다.
+
+`INVITE_TOKEN_SECRET`에 인증 키들과 별도로 생성한 최소 32바이트의 난수를 설정한다(`openssl rand -hex 32`). 설정이 없거나 짧거나 인증 키와 같으면 초대 발급만 `503 DEPENDENCY_UNAVAILABLE`로 거절한다. 발급된 URL은 `FRONTEND_ORIGIN/invites/{token}`이며 프론트의 초대 화면에서 처리할 경로다. 이 변경에는 해당 화면·A028 미리보기·A029 입장이 포함되지 않는다. QR 이미지는 프론트가 이 URL로 만든다.
+
+링크는 서버 UTC 시각 기준 7일간 유효하고 데모 방 시각에는 영향을 받지 않는다. 새 키로 발급해도 기존 링크는 유지한다. 폐기는 A027에서 구현한다. 같은 방장·방·키의 재요청은 24시간 동안 같은 `201` 응답을 반환하며, 재요청에도 현재 방장 권한을 확인한다. 동시 요청은 `409 REQUEST_IN_PROGRESS`가 될 수 있으며 첫 요청 완료 후 같은 키로 다시 요청한다.
+
+토큰은 전용 비밀키의 HMAC-SHA256으로 만들고 `room_invites`에는 SHA-256 해시만 저장한다. 멱등 기록에는 ID·만료 시각·URL 접두사만 저장하며 토큰·URL 원문을 저장하지 않는다. 같은 키와 저장한 만료 시각으로 토큰을 재구성하므로 `INVITE_TOKEN_SECRET`은 모든 서버에서 동일하게 유지한다. 키를 바꾸면 기존 멱등 응답 재구성이 실패할 수 있으며 이때 잘못된 링크 대신 503을 반환한다. 기존 원문 링크의 해시 기록은 변경하지 않는다.
+
+```bash
+curl -X POST "http://localhost:8080/api/v1/rooms/$ROOM_ID/invites" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Idempotency-Key: $INVITE_REQUEST_KEY"
+```
+
+로그인과 방 생성 후 본인의 `ACCESS_TOKEN`·`ROOM_ID`와 새 `INVITE_REQUEST_KEY`로 호출한다. 같은 키로 다시 요청해 응답 세 필드가 같고 DB 행이 늘지 않는지 확인한다. 다른 키로 발급한 뒤 기존 초대의 `revoked_at`이 NULL인지 확인한다. 미인증·탈퇴 사용자는 401, 일반 멤버·LEFT·다른 방 방장·없는 방은 403이며 잘못된 방 ID·키·요청 본문은 400이다. 토큰·URL은 로그나 이슈에 붙이지 않는다.
+
+새 Flyway 파일 `V202612142355__a_create_room_invites.sql`을 적용해야 한다. 자동 검증은 `./gradlew test --tests com.teamplemate.room.RoomInviteApiTest --tests com.teamplemate.room.service.InviteLinksTest`로 실행한다. 실제 JWT·PostgreSQL에서 권한·멱등·동시 요청·실패 롤백·7일 만료·해시 저장·DB 제약을 검증한다. `./scripts/test-auth-integration.sh`에는 Fake 카카오 로그인→방 생성→초대 발급·재요청 흐름이 포함된다.
 
 ## 내 방 목록
 
