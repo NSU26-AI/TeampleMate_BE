@@ -1,7 +1,7 @@
 /*
  * 에이전트 실행(agent_runs)의 시작과 도구 호출 기록(agent_steps)을 맡는 서비스.
  *
- * 누가 부르나: 트리거를 만드는 쪽(start), ToolCallAspect(reserveStep, completeStep, isComplaintBatch),
+ * 누가 부르나: 트리거를 만드는 쪽(start, startPrivate), 고충 처리(requireRun, interrupt), ToolCallAspect(reserveStep, completeStep, isComplaintBatch),
  *              conversation의 메시지 응답 생성(traceableRunIds)과 판단 기록 조회.
  * 무엇을 부르나: agentrun의 repository, 방 시계(RoomClockPort).
  *
@@ -44,14 +44,53 @@ public class AgentRunService {
     /**
      * 트리거에 대한 실행을 만든다. 같은 방·트리거·키의 실행이 있으면 그 ID를 돌려준다.
      * 동시에 처음 만드는 두 호출 중 하나는 DB의 UNIQUE(uq_agent_runs_trigger)에 걸려 예외가 난다(중복 실행은 없다).
-     * 여기서 만드는 실행은 항상 TEAM이다. 제보자 소유의 PRIVATE 실행이 필요한 고충 처리(COMPLAINT_BATCH)는
-     * 아직 이 메서드로 만들지 않는다.
+     * 여기서 만드는 실행은 항상 TEAM이다. 제보자 소유의 PRIVATE 실행은 startPrivate로 만든다.
      */
     @Transactional
     public long start(long roomId, TriggerType trigger, String triggerKey) {
         return runs.findByRoomIdAndTriggerKindAndTriggerKey(roomId, trigger, triggerKey)
                 .orElseGet(() -> runs.save(AgentRun.queue(roomId, trigger, triggerKey, RunVisibility.TEAM, null)))
                 .getId();
+    }
+
+    /**
+     * 한 팀원 소유의 비공개(PRIVATE) 실행을 만든다(고충 처리). 같은 방·트리거·키의 실행이 있으면 그 ID를 돌려준다.
+     * 키가 같으면 소유자를 다시 비교하지 않으므로, 부르는 쪽은 고충 ID처럼 소유자가 정해지는 키를 써야 한다.
+     * 동시 호출의 처리는 start와 같다.
+     */
+    @Transactional
+    public long startPrivate(long roomId, TriggerType trigger, String triggerKey, long memberId) {
+        return runs.findByRoomIdAndTriggerKindAndTriggerKey(roomId, trigger, triggerKey)
+                .orElseGet(() -> runs.save(
+                        AgentRun.queue(roomId, trigger, triggerKey, RunVisibility.PRIVATE, memberId)))
+                .getId();
+    }
+
+    /**
+     * 그 방의 살아 있는(QUEUED, RUNNING) 실행의 문맥을 돌려준다. 내부 도구가 호출 허용 여부를 판단할 때 쓴다.
+     *
+     * @throws ApiException 없거나, 다른 방이거나, 끝났거나 멈춘 실행이면 INVALID_RUN_CAPABILITY
+     */
+    @Transactional(readOnly = true)
+    public RunContext requireRun(long roomId, long runId) {
+        return runs.findById(runId)
+                .filter(run -> run.getRoomId() == roomId && run.acceptsToolCalls())
+                .map(run -> new RunContext(run.getTriggerKind(), run.getVisibility(), run.getPrivateMemberId(),
+                        run.getTriggerKey()))
+                .orElseThrow(() -> new ApiException(ErrorCode.INVALID_RUN_CAPABILITY));
+    }
+
+    /**
+     * 실행을 멈춘다(INTERRUPTED). 멈춘 실행은 도구를 부를 수 없다.
+     *
+     * @throws ApiException 없거나 QUEUED·RUNNING이 아니면 INVALID_STATE
+     */
+    @Transactional
+    public void interrupt(long runId) {
+        // reserveStep의 LIMITED 표시와 겹쳐 서로 덮어쓰지 않도록 행을 잠근다
+        runs.findByIdForUpdate(runId)
+                .orElseThrow(() -> new ApiException(ErrorCode.INVALID_STATE))
+                .markInterrupted();
     }
 
     /** 고충 처리 실행인지. 이 실행에서는 AI가 쓴 문장을 판단 기록에 남기지 않는다. 없는 실행이면 false. */

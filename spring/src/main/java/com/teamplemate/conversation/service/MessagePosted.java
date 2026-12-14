@@ -1,5 +1,5 @@
 /*
- * "팀 메시지를 저장했다"는 내부 이벤트. MessageService가 내고 MessagePushListener가 커밋 후에 받는다.
+ * "메시지를 저장했다"는 내부 이벤트. MessageService가 내고 MessagePushListener가 커밋 후에 받는다.
  */
 package com.teamplemate.conversation.service;
 

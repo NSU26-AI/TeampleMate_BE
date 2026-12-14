@@ -1,0 +1,115 @@
+-- B 도메인 complaint 컨텍스트의 테이블(ERD 3절, 이슈 #30).
+--   complaints         : 제보자 전용 고충 접수와 처리 상태
+--   rule_proposals     : 규칙 제안 초안과 버전
+--   proposal_reviews   : 검토 에이전트의 검토 결과
+--   proposal_approvals : 제보자의 게시 동의
+--
+-- 방·팀원·투표(A 도메인)를 가리키는 컬럼은 FK 없이 bigint로 둔다. FK의 삭제 규칙은 기본값(삭제 거절)이다.
+-- ERD와 다른 점: complaints.category는 NULL 허용(접수 때는 분류 전), rule_proposals.agent_run_id 추가(계획 Task 1).
+
+create table complaints (
+    id                    bigint generated always as identity primary key,
+    room_id               bigint      not null,
+    -- 제보자. 팀에게는 절대 노출하지 않는다
+    reporter_member_id    bigint      not null,
+    -- 원문은 이 PRIVATE 메시지에만 있다
+    source_message_id     bigint      not null
+        constraint fk_complaints_source_message references messages (id),
+    category              varchar(30)
+        constraint ck_complaints_category
+            check (category in ('ATTENDANCE', 'DELAY', 'WORKLOAD', 'NO_RESPONSE', 'UNVERIFIABLE')),
+    -- 에이전트에게 주는 최소 요약. 원문을 넣지 않는다
+    summary               text,
+    status                varchar(30) not null
+        constraint ck_complaints_status
+            check (status in ('RECEIVED', 'VERIFIED', 'UNVERIFIED', 'REVIEWING', 'AWAITING_APPROVAL',
+                              'APPROVED', 'REJECTED', 'EXPIRED', 'PUBLISHED', 'RESOLVED')),
+    -- 확인한 기록과 계산 값. 원문을 넣지 않는다
+    verification_snapshot jsonb,
+    -- FK는 rule_proposals를 만든 뒤에 건다(두 테이블이 서로를 가리킨다)
+    rule_proposal_id      bigint
+        constraint uq_complaints_rule_proposal unique,
+    next_check_at         timestamptz,
+    created_at            timestamptz not null,
+    updated_at            timestamptz not null
+);
+
+-- 미확인 고충의 재확인 대상을 찾는다
+create index ix_complaints_status_next_check on complaints (status, next_check_at);
+
+create table rule_proposals (
+    id                bigint generated always as identity primary key,
+    room_id           bigint      not null,
+    -- 팀 공개 응답에는 넣지 않는다
+    source            varchar(20) not null
+        constraint ck_rule_proposals_source check (source in ('COMPLAINT', 'DATA_PATTERN')),
+    -- 고충 하나에서 제안은 하나. 데이터 패턴 제안은 NULL
+    complaint_id      bigint
+        constraint fk_rule_proposals_complaint references complaints (id)
+        constraint uq_rule_proposals_complaint unique,
+    -- 초안을 쓴 에이전트 실행
+    agent_run_id      bigint      not null
+        constraint fk_rule_proposals_agent_run references agent_runs (id),
+    -- 문구·선택지·근거가 바뀌면 늘어난다(낙관적 락이 아니라 업무 버전)
+    version           integer     not null,
+    text              text        not null,
+    options           jsonb       not null,
+    -- 검토와 승인이 어떤 내용을 본 것인지 고정하는 SHA-256
+    content_hash      char(64)    not null,
+    status            varchar(30) not null
+        constraint ck_rule_proposals_status
+            check (status in ('DRAFT', 'REVIEW_FAILED', 'REVIEW_PASSED', 'AWAITING_APPROVAL', 'APPROVED',
+                              'REJECTED', 'EXPIRED', 'PUBLISHED', 'HELD')),
+    evidence_snapshot jsonb       not null,
+    -- 투표(A 도메인) ID. 한 투표는 한 제안에만 연결된다
+    published_vote_id bigint
+        constraint uq_rule_proposals_published_vote unique,
+    created_at        timestamptz not null,
+    updated_at        timestamptz not null
+);
+
+alter table complaints
+    add constraint fk_complaints_rule_proposal foreign key (rule_proposal_id) references rule_proposals (id);
+
+create table proposal_reviews (
+    id               bigint generated always as identity primary key,
+    proposal_id      bigint       not null
+        constraint fk_proposal_reviews_proposal references rule_proposals (id),
+    proposal_version integer      not null,
+    content_hash     char(64)     not null,
+    -- 최초 검토 0, 재작성 뒤 1, 2
+    attempt          integer      not null,
+    passed           boolean      not null,
+    failure_reasons  jsonb        not null,
+    review_run_key   varchar(100) not null
+        constraint uq_proposal_reviews_run_key unique,
+    created_at       timestamptz  not null,
+    updated_at       timestamptz  not null,
+    constraint uq_proposal_reviews_attempt unique (proposal_id, proposal_version, attempt)
+);
+
+create table proposal_approvals (
+    id                 bigint generated always as identity primary key,
+    proposal_id        bigint      not null
+        constraint fk_proposal_approvals_proposal references rule_proposals (id),
+    proposal_version   integer     not null,
+    content_hash       char(64)    not null,
+    reporter_member_id bigint      not null,
+    status             varchar(20) not null
+        constraint ck_proposal_approvals_status
+            check (status in ('PENDING', 'APPROVED', 'REJECTED', 'EXPIRED')),
+    -- 요청 후 24시간
+    expires_at         timestamptz not null,
+    responded_at       timestamptz,
+    created_at         timestamptz not null,
+    updated_at         timestamptz not null,
+    constraint uq_proposal_approvals_version unique (proposal_id, proposal_version)
+);
+
+-- 승인 테이블이 생겼으므로 메시지의 승인 카드 ID에 FK를 건다
+alter table messages
+    add constraint fk_messages_approval foreign key (approval_id) references proposal_approvals (id);
+
+-- 비공개 실행에는 소유자가 있고, 팀 실행에는 없다(AgentRun.queue의 규칙을 DB도 지킨다)
+alter table agent_runs
+    add constraint ck_agent_runs_private_owner check ((visibility = 'PRIVATE') = (private_member_id is not null));

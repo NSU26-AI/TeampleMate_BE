@@ -198,17 +198,13 @@ class ConversationSchemaTest {
     }
 
     @Test
-    @DisplayName("투표(A 도메인)와 승인 ID, 방·팀원 ID에는 FK를 걸지 않는다")
+    @DisplayName("투표(A 도메인)와 방·팀원 ID에는 FK를 걸지 않는다")
     void externalReferencesHaveNoForeignKey() {
         long roomId = newRoom();
         long teamMessageId = insertMessage(roomId, 1);
-        long privateMessageId = insertMessage(roomId, 2, "PRIVATE", MEMBER_ID, "AGENT", "APPROVAL_CARD");
 
         assertThatCode(() -> jdbc.update("update messages set vote_id = ?, sender_member_id = ? where id = ?",
                 MISSING_ID, MISSING_ID, teamMessageId))
-                .doesNotThrowAnyException();
-        assertThatCode(() -> jdbc.update("update messages set approval_id = ? where id = ?",
-                MISSING_ID, privateMessageId))
                 .doesNotThrowAnyException();
     }
 
