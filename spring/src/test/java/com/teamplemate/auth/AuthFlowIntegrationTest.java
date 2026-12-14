@@ -200,6 +200,30 @@ class AuthFlowIntegrationTest {
                 .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN"));
     }
 
+    @Test void kakaoLoginRefreshThenRoomCreationUsesAuthenticatedUser() throws Exception {
+        Cookie refreshCookie = login();
+        var tokenResponse = refresh(refreshCookie, csrf(refreshCookie)).getResponse();
+        assertThat(tokenResponse.getStatus()).isEqualTo(200);
+        String access = json.readTree(tokenResponse.getContentAsString()).get("accessToken").asString();
+        String key = java.util.UUID.randomUUID().toString();
+        String body = """
+                {"name":"로그인 연동 방","deadlineAt":"2027-01-01T21:00:00+09:00",
+                 "nickname":"방장별명","shareSchedule":true,"acceptContributionNotice":true}
+                """;
+        var created = mvc.perform(post("/api/v1/rooms").header("Authorization", "Bearer " + access)
+                        .header("Idempotency-Key", key).contentType("application/json").content(body))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.version").value(1))
+                .andReturn().getResponse();
+        String roomId = json.readTree(created.getContentAsString()).get("id").asString();
+        assertThat(jdbc.queryForObject("""
+                SELECT u.kakao_subject FROM rooms r JOIN room_members m ON m.id = r.owner_member_id
+                JOIN users u ON u.id = m.user_id WHERE r.id = ?
+                """, String.class, Long.parseLong(roomId))).isEqualTo("1234567890123456");
+        mvc.perform(post("/api/v1/rooms").header("Authorization", "Bearer " + access)
+                        .header("Idempotency-Key", key).contentType("application/json").content(body))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.id").value(roomId));
+    }
+
     @Test void authenticationErrorsUseCommonBodyAndNoStore() throws Exception {
         mvc.perform(get("/api/v1/users/me")).andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"))
