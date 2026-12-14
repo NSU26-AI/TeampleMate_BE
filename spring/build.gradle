@@ -20,6 +20,8 @@ repositories {
 dependencies {
 	// 웹(REST) 계층
 	implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+	implementation 'org.springframework.boot:spring-boot-starter-security'
+	implementation 'org.springframework.boot:spring-boot-starter-oauth2-resource-server'
 	// AOP: 에이전트 도구 호출의 실행 검증·한도·기록을 Aspect(ToolCallAspect)로 감싼다
 	implementation 'org.springframework.boot:spring-boot-starter-aspectj'
 	// DB 기반: JPA 엔티티, 입력 검증, Flyway 마이그레이션(스키마는 Flyway로만 바꾼다)
@@ -32,6 +34,7 @@ dependencies {
 	runtimeOnly 'org.postgresql:postgresql'
 
 	testImplementation 'org.springframework.boot:spring-boot-starter-test'
+	testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
 	// 통합 테스트는 H2 대신 Testcontainers의 실제 PostgreSQL(pgvector 이미지)로 한다
 	testImplementation 'org.springframework.boot:spring-boot-testcontainers'
 	testImplementation 'org.testcontainers:testcontainers-postgresql'
@@ -41,4 +44,32 @@ dependencies {
 
 tasks.named('test') {
 	useJUnitPlatform()
+	exclude '**/auth/*IntegrationTest.class'
+}
+
+tasks.register('integrationTest', Test) {
+    description = 'Runs authentication integration tests against TEST_DATABASE_URL.'
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform()
+    include '**/auth/*IntegrationTest.class'
+    shouldRunAfter tasks.named('test')
+    outputs.upToDateWhen { false }
+}
+
+// DB 준비는 애플리케이션을 띄우지 않으므로 카카오·JWT 설정이 필요 없다.
+sourceSets {
+    dbMigration {
+        compileClasspath += sourceSets.main.runtimeClasspath
+        runtimeClasspath += sourceSets.main.runtimeClasspath
+    }
+}
+
+tasks.register('migrateDb', JavaExec) {
+    description = 'Validates and applies shared Flyway migrations without starting the API.'
+    group = 'database'
+    classpath = sourceSets.dbMigration.runtimeClasspath
+    mainClass = 'com.teamplemate.db.DatabaseMigration'
+    systemProperty 'db.migration.outOfOrder', providers.gradleProperty('allowOutOfOrder').getOrElse('false')
 }

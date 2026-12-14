@@ -1,0 +1,74 @@
+# Spring API — 카카오 로그인
+
+Java 21과 PostgreSQL이 필요하다. API 계약은 공유 문서의 A001~A006을 따른다.
+
+## 로컬 실행
+
+1. 저장소 루트의 [팀 공통 로컬 DB 안내](../LOCAL_DATABASE.md)에 따라 `./scripts/db-up.sh`를 실행한다. 같은 커밋의 공통 Flyway SQL로 DB와 테이블을 준비한다.
+2. `.env.example`을 `.env`로 복사해 값을 채운다. 서명 키 3개는 `openssl rand -hex 32`를 **각각 실행**해 서로 다르게 만든다. 예시 파일에는 실제 키를 넣지 않는다.
+3. 카카오 앱에서 카카오 로그인을 활성화하고 REST API 키, Client Secret 설정을 확인한다. Redirect URI를 `KAKAO_REDIRECT_URI`와 정확히 일치하게 등록한다. 닉네임을 받으려면 프로필 닉네임 동의 항목도 설정한다. 닉네임이 없거나 2~10자 조건에 맞지 않으면 기본 닉네임 `카카오사용자`로 가입한다.
+4. 환경변수를 주입하고 실행한다. Spring Boot는 `.env`를 자동으로 읽지 않는다. 아래 명령은 직접 작성한 `.env`를 셸에서 읽는다. 공백 등이 들어간 값은 셸 규칙에 맞게 따옴표로 감싼다.
+
+```bash
+set -a
+source .env
+set +a
+./gradlew bootRun
+```
+
+Flyway가 최초 실행 시 테이블을 만들고 Hibernate는 스키마를 검증한다. `local` 프로필만 HTTP 쿠키를 허용하며 관련 URL은 localhost/127.0.0.1이어야 한다. 운영은 `local` 프로필을 사용하지 않고 모든 인증 URL에 HTTPS를 설정한다. 프론트 Origin에는 경로나 마지막 `/`를 붙이지 않는다.
+
+## 프론트 연동
+
+| 순서 | 요청 | 결과 |
+|---|---|---|
+| 1 | GET `/api/v1/auth/kakao/authorize` | `{authorizeUrl}`로 브라우저 이동 |
+| 2 | 카카오 → GET `/api/v1/auth/kakao/callback?code=...&state=...` | refresh 쿠키 설정, 고정 로그인 완료 URL로 303 |
+| 3 | GET `/api/v1/auth/csrf` | `{csrfToken}` |
+| 4 | POST `/api/v1/auth/refresh`, `X-CSRF-Token` | `{accessToken, tokenType: "Bearer", expiresIn: 900}` |
+| 5 | GET `/api/v1/users/me`, `Authorization: Bearer ...` | `{id, nickname, skills, notificationEnabled}` |
+| 6 | POST `/api/v1/auth/logout`, `X-CSRF-Token` | 세션 폐기·refresh 쿠키 만료, 204 |
+
+- authorize·csrf·refresh·logout을 포함해 쿠키가 필요한 요청은 `credentials: 'include'`로 보낸다.
+- csrf·refresh·logout은 허용한 프론트 Origin을 검사한다. 브라우저가 동일 Origin GET에서 `Origin`을 생략하면 csrf는 `Sec-Fetch-Site: same-origin` 또는 허용된 `Referer`를 확인한다. refresh·logout은 `Origin`과 `X-CSRF-Token` 모두 필수다. 브라우저는 Origin 헤더를 관리한다.
+- refresh는 매번 회전된다. 다음 refresh·logout 전에 csrf를 다시 요청한다. 여러 탭에서 동시에 재발급하면 하나만 성공하므로 프론트에서도 재발급 요청을 직렬화한다.
+- 최초 가입 후 프로필 확인 화면 연결은 프론트에서 담당한다. 프로필 수정 API는 이번 범위에 없다.
+- URL로 access JWT나 refresh 토큰을 전달하지 않는다. 응답은 `Cache-Control: no-store`다.
+- access JWT 수명은 15분, refresh는 마지막 발급부터 14일, state는 5분이다. 로그아웃은 refresh 세션을 폐기하며 발급된 access JWT는 만료까지 유효하다. 탈퇴 상태 사용자는 프로필 조회·재발급·로그인을 거부한다.
+
+## 배포 설정
+
+운영 쿠키는 `__Host-tm_state`, `__Host-tm_refresh`이며 HttpOnly, Secure, Path=/, Domain 생략으로 발급한다. 로컬은 `tm_state`, `tm_refresh`를 사용한다. state 쿠키는 카카오에서 돌아오는 최상위 GET을 위해 항상 SameSite=Lax다.
+
+refresh 쿠키는 기본 SameSite=Lax다. 프론트와 API가 서로 다른 site라면 `AUTH_COOKIE_SAME_SITE=None`과 HTTPS가 필요하다. 브라우저의 타사 쿠키 제한까지 고려하면 같은 site 배포를 권장한다. CORS와 Origin은 `FRONTEND_ORIGIN` 하나만 정확히 허용한다. `FRONTEND_LOGIN_SUCCESS_URI`도 이 Origin 안에 있어야 한다.
+
+인가 코드·토큰·키를 로그에 남기지 않는다. 역방향 프록시에서도 callback의 쿼리 문자열, Authorization·Cookie 헤더, 토큰 응답 본문을 기록하지 않도록 설정한다. 카카오 토큰 교환·사용자 정보 조회는 연결 3초·응답 5초 제한을 두며 외부 오류 원문을 클라이언트에 반환하지 않는다.
+
+## 테스트
+
+기존 도메인의 Testcontainers 통합 테스트와 인증 단위 테스트를 실행한다. Docker가 필요하다.
+
+```bash
+./gradlew test
+```
+
+Docker가 실행 중이면 다음 스크립트가 임시 pgvector/PostgreSQL 17 컨테이너를 만들고 단위·통합 테스트 후 제거한다. 호스트 포트는 자동 배정하고 localhost에만 노출한다.
+
+```bash
+./scripts/test-auth-integration.sh
+```
+
+이미 준비한 테스트 DB를 사용할 수도 있다. **통합 테스트는 테이블을 비우므로 `oauth_test`라는 전용 DB만 사용한다.** 테스트는 해당 DB 이름을 컨텍스트 초기화 전에 검사한다.
+
+```bash
+TEST_DATABASE_URL=jdbc:postgresql://localhost:55439/oauth_test \
+TEST_DATABASE_USERNAME=oauth_test \
+TEST_DATABASE_PASSWORD=local-test-only \
+./gradlew integrationTest
+```
+
+통합 테스트는 Flyway·JPA 검증, 로그인→CSRF→refresh→프로필→logout, 쿠키·CORS·Origin 검증, 동시 가입, 동시 refresh, 실패 시 롤백을 확인한다. 카카오 HTTP 요청은 단위 테스트에서 `MockRestServiceServer`로 검증한다. 테스트 결과는 `build/reports/tests/test/index.html`, `build/reports/tests/integrationTest/index.html`에 생성된다.
+
+실제 카카오 콘솔 설정과 브라우저 로그인은 앱 키·배포 주소를 준비한 뒤 별도로 확인해야 한다.
+
+참고: [카카오 로그인 REST API 공식 문서](https://developers.kakao.com/docs/ko/kakaologin/rest-api)

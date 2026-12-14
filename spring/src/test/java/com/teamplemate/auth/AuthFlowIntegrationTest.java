@@ -1,0 +1,302 @@
+package com.teamplemate.auth;
+
+import com.teamplemate.auth.port.KakaoPort;
+import com.teamplemate.auth.service.AuthSessionService;
+import com.teamplemate.shared.error.AuthException;
+import com.teamplemate.shared.security.AccessTokens;
+import com.teamplemate.shared.security.TokenSecrets;
+import com.teamplemate.user.service.UserService;
+import jakarta.servlet.http.Cookie;
+import java.util.List;
+import java.util.concurrent.*;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.HttpHeaders;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import tools.jackson.databind.ObjectMapper;
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+@org.springframework.context.annotation.Import(AuthFlowIntegrationTest.InternalProbe.class)
+class AuthFlowIntegrationTest {
+    private static final String ORIGIN = "https://app.example.test";
+    private static final String REFRESH = "__Host-tm_refresh";
+    private static final String STATE = "__Host-tm_state";
+    @Autowired MockMvc mvc;
+    @Autowired ObjectMapper json;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired AuthSessionService sessions;
+    @Autowired UserService users;
+    @MockitoBean KakaoPort kakao;
+    @MockitoSpyBean AccessTokens accessTokens;
+
+    @org.springframework.test.context.DynamicPropertySource
+    static void database(org.springframework.test.context.DynamicPropertyRegistry registry) {
+        String url = System.getenv("TEST_DATABASE_URL");
+        assertThat(url).as("Destructive tests require a dedicated database named oauth_test")
+                .matches("jdbc:postgresql://[^/]+/oauth_test(?:[?].*)?");
+        registry.add("spring.datasource.url", () -> url);
+    }
+
+    @BeforeEach void setup() {
+        jdbc.execute("TRUNCATE auth_sessions, user_skills, users RESTART IDENTITY CASCADE");
+        when(kakao.authorizeUrl(anyString())).thenAnswer(i -> "https://kauth.kakao.com/oauth/authorize?state=" + i.getArgument(0));
+        when(kakao.exchange(anyString())).thenReturn(new KakaoPort.Identity("1234567890123456", "소현"));
+    }
+
+    private Cookie start() throws Exception {
+        var response = mvc.perform(get("/api/v1/auth/kakao/authorize"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.authorizeUrl").isString())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andReturn().getResponse();
+        return response.getCookie(STATE);
+    }
+    private MvcResult callback(Cookie state) throws Exception {
+        return mvc.perform(get("/api/v1/auth/kakao/callback").cookie(state)
+                .param("code", "test-code").param("state", state.getValue().split("[.]")[0])
+                .param("redirect_uri", "https://evil.test").param("returnTo", "https://evil.test")).andReturn();
+    }
+    private Cookie login() throws Exception {
+        var result = callback(start());
+        assertThat(result.getResponse().getStatus()).isEqualTo(303);
+        return result.getResponse().getCookie(REFRESH);
+    }
+    private String csrf(Cookie refresh) throws Exception {
+        var result = mvc.perform(get("/api/v1/auth/csrf").cookie(refresh).header("Origin", ORIGIN))
+                .andExpect(status().isOk()).andReturn();
+        return json.readTree(result.getResponse().getContentAsString()).get("csrfToken").asString();
+    }
+    private MvcResult refresh(Cookie refresh, String csrf) throws Exception {
+        return mvc.perform(post("/api/v1/auth/refresh").cookie(refresh)
+                .header("Origin", ORIGIN).header("X-CSRF-Token", csrf)).andReturn();
+    }
+    private int count(String table) { return jdbc.queryForObject("SELECT count(*) FROM " + table, Integer.class); }
+
+    @Test void loginRefreshProfileLogoutFlowMatchesContract() throws Exception {
+        Cookie state = start();
+        assertThat(state.isHttpOnly()).isTrue();
+        assertThat(state.getSecure()).isTrue();
+        assertThat(state.getPath()).isEqualTo("/");
+        assertThat(state.getDomain()).isNull();
+        assertThat(state.getAttribute("SameSite")).isEqualTo("Lax");
+        var callback = callback(state).getResponse();
+        assertThat(callback.getStatus()).isEqualTo(303);
+        assertThat(callback.getHeader("Location")).isEqualTo(ORIGIN + "/login/complete");
+        assertThat(callback.getCookie(STATE).getMaxAge()).isZero();
+        assertThat(callback.getHeaders(HttpHeaders.SET_COOKIE)).hasSize(2);
+        Cookie original = callback.getCookie(REFRESH);
+        assertThat(original).isNotNull();
+        assertThat(original.isHttpOnly()).isTrue();
+        assertThat(original.getSecure()).isTrue();
+        assertThat(original.getDomain()).isNull();
+        assertThat(original.getMaxAge()).isEqualTo(14 * 24 * 60 * 60);
+        String stored = jdbc.queryForObject("SELECT refresh_token_hash FROM auth_sessions", String.class);
+        assertThat(stored).isEqualTo(TokenSecrets.hash(original.getValue())).isNotEqualTo(original.getValue());
+        String originalCsrf = csrf(original);
+        var rotated = refresh(original, originalCsrf).getResponse();
+        assertThat(rotated.getStatus()).isEqualTo(200);
+        Cookie next = rotated.getCookie(REFRESH);
+        assertThat(next.getValue()).isNotEqualTo(original.getValue());
+        var token = json.readTree(rotated.getContentAsString());
+        assertThat(token.get("tokenType").asString()).isEqualTo("Bearer");
+        assertThat(token.get("expiresIn").asLong()).isEqualTo(900);
+        String access = token.get("accessToken").asString();
+        mvc.perform(get("/api/v1/users/me").header("Authorization", "Bearer " + access))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.id").value("1"))
+                .andExpect(jsonPath("$.nickname").value("소현"))
+                .andExpect(jsonPath("$.skills").isEmpty()).andExpect(jsonPath("$.notificationEnabled").value(true))
+                .andExpect(jsonPath("$.kakaoSubject").doesNotExist());
+        assertThat(refresh(original, originalCsrf).getResponse().getStatus()).isEqualTo(401);
+        assertThat(refresh(next, originalCsrf).getResponse().getStatus()).isEqualTo(403);
+        String nextCsrf = csrf(next);
+        var loggedOut = mvc.perform(post("/api/v1/auth/logout").cookie(next).header("Origin", ORIGIN)
+                        .header("X-CSRF-Token", nextCsrf)).andExpect(status().isNoContent()).andReturn().getResponse();
+        assertThat(loggedOut.getContentAsString()).isEmpty();
+        assertThat(loggedOut.getCookie(REFRESH).getMaxAge()).isZero();
+        assertThat(loggedOut.getCookie(REFRESH).getPath()).isEqualTo(original.getPath());
+        assertThat(refresh(next, nextCsrf).getResponse().getStatus()).isEqualTo(401);
+        mvc.perform(get("/api/v1/auth/csrf").cookie(next).header("Origin", ORIGIN)).andExpect(status().isUnauthorized());
+        // Access JWTs deliberately remain valid until their short expiry after logout.
+        mvc.perform(get("/api/v1/users/me").header("Authorization", "Bearer " + access)).andExpect(status().isOk());
+    }
+
+    @Test void invalidStateDoesNotContactKakaoAndClearsCookie() throws Exception {
+        var response = mvc.perform(get("/api/v1/auth/kakao/callback").param("code", "secret-code").param("state", "bad"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_OAUTH_STATE"))
+                .andExpect(jsonPath("$.requestId").isNotEmpty()).andExpect(jsonPath("$.fieldErrors").isArray())
+                .andReturn().getResponse();
+        assertThat(response.getCookie(STATE).getMaxAge()).isZero();
+        verify(kakao, never()).exchange(anyString());
+        assertThat(count("users")).isZero();
+    }
+
+    @Test void cancelledLoginAndProviderFailureDoNotCreateSession() throws Exception {
+        Cookie state = start();
+        mvc.perform(get("/api/v1/auth/kakao/callback").cookie(state).param("state", state.getValue().split("[.]")[0])
+                        .param("error", "access_denied")).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("KAKAO_LOGIN_CANCELLED"));
+        verify(kakao, never()).exchange(anyString());
+        when(kakao.exchange(anyString())).thenThrow(new AuthException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                "KAKAO_LOGIN_FAILED", "카카오 로그인을 완료하지 못했습니다."));
+        assertThat(callback(start()).getResponse().getStatus()).isEqualTo(502);
+        assertThat(count("auth_sessions")).isZero();
+    }
+
+    @Test void missingOriginCsrfAndWrongSessionCsrfAreRejected() throws Exception {
+        Cookie refresh = login();
+        String csrf = csrf(refresh);
+        mvc.perform(post("/api/v1/auth/refresh").cookie(refresh).header("X-CSRF-Token", csrf)).andExpect(status().isForbidden());
+        mvc.perform(post("/api/v1/auth/refresh").cookie(refresh).header("Origin", ORIGIN)).andExpect(status().isForbidden());
+        mvc.perform(post("/api/v1/auth/logout").cookie(refresh).header("Origin", ORIGIN)).andExpect(status().isForbidden());
+        Cookie another = login();
+        assertThat(refresh(another, csrf).getResponse().getStatus()).isEqualTo(403);
+        mvc.perform(get("/api/v1/auth/csrf").cookie(refresh)).andExpect(status().isForbidden());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM auth_sessions WHERE revoked_at IS NOT NULL", Integer.class)).isZero();
+    }
+
+    @Test void sameOriginBrowserCanReadCsrfWithoutOriginHeader() throws Exception {
+        Cookie refresh = login();
+        mvc.perform(get("/api/v1/auth/csrf").cookie(refresh).header("Sec-Fetch-Site", "same-origin"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.csrfToken").isString());
+        mvc.perform(get("/api/v1/auth/csrf").cookie(refresh).header("Referer", ORIGIN + "/login/complete"))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/v1/auth/csrf").cookie(refresh).header("Referer", "https://evil.test/page"))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test void corsAllowsOnlyConfiguredOriginAndHeaders() throws Exception {
+        mvc.perform(options("/api/v1/auth/refresh").header("Origin", ORIGIN)
+                        .header("Access-Control-Request-Method", "POST").header("Access-Control-Request-Headers", "X-CSRF-Token"))
+                .andExpect(status().isOk()).andExpect(header().string("Access-Control-Allow-Origin", ORIGIN))
+                .andExpect(header().string("Access-Control-Allow-Credentials", "true"));
+        mvc.perform(options("/api/v1/auth/refresh").header("Origin", "https://evil.test")
+                        .header("Access-Control-Request-Method", "POST"))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN"));
+        mvc.perform(post("/api/v1/auth/refresh").header("Origin", "https://app.example.test.evil.test"))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN"));
+        mvc.perform(options("/api/v1/auth/refresh").header("Origin", ORIGIN)
+                        .header("Access-Control-Request-Method", "POST").header("Access-Control-Request-Headers", "X-Unknown"))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN"));
+    }
+
+    @Test void authenticationErrorsUseCommonBodyAndNoStore() throws Exception {
+        mvc.perform(get("/api/v1/users/me")).andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"))
+                .andExpect(jsonPath("$.requestId").isNotEmpty()).andExpect(jsonPath("$.fieldErrors").isArray())
+                .andExpect(header().string("Cache-Control", "no-store"));
+        mvc.perform(get("/api/v1/users/me").header("Authorization", "Bearer invalid"))
+                .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
+        mvc.perform(post("/api/v1/auth/refresh").header("Origin", ORIGIN))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @org.springframework.web.bind.annotation.RestController
+    static class InternalProbe {
+        @org.springframework.web.bind.annotation.GetMapping("/internal/v1/auth-security-probe")
+        public String probe() { return "ok"; }
+    }
+
+    @Test void internalServiceTokenIsHandledByExistingFilterInsteadOfJwt() throws Exception {
+        mvc.perform(get("/internal/v1/auth-security-probe")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/internal/v1/auth-security-probe")
+                        .header("Authorization", "Bearer auth-integration-internal-test-token"))
+                .andExpect(status().isOk()).andExpect(content().string("ok"));
+        Cookie refresh = login();
+        var token = json.readTree(refresh(refresh, csrf(refresh)).getResponse().getContentAsString()).get("accessToken").asString();
+        mvc.perform(get("/internal/v1/auth-security-probe").header("Authorization", "Bearer " + token))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test void duplicateRefreshCookiesAreRejected() throws Exception {
+        Cookie refresh = login();
+        mvc.perform(get("/api/v1/auth/csrf").cookie(refresh, new Cookie(REFRESH, TokenSecrets.random()))
+                        .header("Origin", ORIGIN)).andExpect(status().isUnauthorized());
+    }
+
+    @Test void expiredRefreshIsRejected() throws Exception {
+        Cookie refresh = login();
+        String csrf = csrf(refresh);
+        jdbc.update("UPDATE auth_sessions SET created_at = now() - interval '2 days', expires_at = now() - interval '1 day'");
+        assertThat(refresh(refresh, csrf).getResponse().getStatus()).isEqualTo(401);
+        mvc.perform(get("/api/v1/auth/csrf").cookie(refresh).header("Origin", ORIGIN)).andExpect(status().isUnauthorized());
+    }
+
+    @Test void existingUserKeepsEditedProfileAndMissingNicknameGetsDefault() throws Exception {
+        login();
+        jdbc.update("UPDATE users SET nickname = '수정이름', notification_enabled = false");
+        jdbc.update("INSERT INTO user_skills(user_id, skill_key) VALUES (1, 'SPRING'), (1, 'FIGMA')");
+        login();
+        assertThat(count("users")).isEqualTo(1);
+        assertThat(users.profile(1).nickname()).isEqualTo("수정이름");
+        assertThat(users.profile(1).notificationEnabled()).isFalse();
+        assertThat(users.profile(1).skills()).containsExactly("FIGMA", "SPRING");
+        when(kakao.exchange(anyString())).thenReturn(new KakaoPort.Identity("42", null));
+        login();
+        long newId = jdbc.queryForObject("SELECT id FROM users WHERE kakao_subject = ?", Long.class, "42");
+        assertThat(users.profile(newId).nickname()).isEqualTo("카카오사용자");
+    }
+
+    @Test void withdrawnUserCannotSignInRefreshOrReadProfile() throws Exception {
+        Cookie refresh = login();
+        String csrf = csrf(refresh);
+        String access = accessTokens.issue(1).accessToken();
+        jdbc.update("UPDATE users SET status = 'WITHDRAWN'");
+        assertThat(callback(start()).getResponse().getStatus()).isEqualTo(401);
+        assertThat(refresh(refresh, csrf).getResponse().getStatus()).isEqualTo(401);
+        mvc.perform(get("/api/v1/users/me").header("Authorization", "Bearer " + access)).andExpect(status().isUnauthorized());
+    }
+
+    @Test void concurrentRefreshSucceedsOnlyOnce() throws Exception {
+        Cookie refresh = login();
+        String csrf = csrf(refresh);
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var gate = new CountDownLatch(1);
+            Callable<Boolean> call = () -> {
+                gate.await();
+                try { sessions.refresh(refresh.getValue(), csrf, ORIGIN); return true; }
+                catch (AuthException e) { assertThat(e.status().value()).isEqualTo(401); return false; }
+            };
+            var a = executor.submit(call); var b = executor.submit(call); gate.countDown();
+            assertThat(List.of(a.get(10, TimeUnit.SECONDS), b.get(10, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(true, false);
+        }
+        assertThat(count("auth_sessions")).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM auth_sessions WHERE revoked_at IS NULL", Integer.class)).isEqualTo(1);
+    }
+
+    @Test void concurrentFirstLoginCreatesOnlyOneUser() throws Exception {
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var gate = new CountDownLatch(1);
+            Callable<String> call = () -> { gate.await(); return sessions.login("concurrent", "신규사용자"); };
+            var a = executor.submit(call); var b = executor.submit(call); gate.countDown();
+            assertThat(a.get(10, TimeUnit.SECONDS)).isNotEqualTo(b.get(10, TimeUnit.SECONDS));
+        }
+        assertThat(count("users")).isEqualTo(1);
+        assertThat(count("auth_sessions")).isEqualTo(2);
+    }
+
+    @Test void refreshFailureRollsBackRevocationAndNewSession() throws Exception {
+        Cookie refresh = login();
+        String csrf = csrf(refresh);
+        doThrow(new IllegalStateException("test issuance failure")).when(accessTokens).issue(anyLong());
+        assertThatThrownBy(() -> sessions.refresh(refresh.getValue(), csrf, ORIGIN)).isInstanceOf(IllegalStateException.class);
+        assertThat(count("auth_sessions")).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT revoked_at IS NULL FROM auth_sessions", Boolean.class)).isTrue();
+        doCallRealMethod().when(accessTokens).issue(anyLong());
+        assertThat(sessions.refresh(refresh.getValue(), csrf, ORIGIN).token().accessToken()).isNotBlank();
+    }
+}
