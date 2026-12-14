@@ -496,7 +496,7 @@ def test_모델_호출_실패는_503이고_원문이_남지_않는다(
 
 
 async def test_LLM_클라이언트는_요청마다_새로_만든다(monkeypatch: pytest.MonkeyPatch) -> None:
-    """429 재시도 1회 상한은 LLMClient 객체에 둔다. 객체를 공유하면 서버 전체에서 1회가 된다."""
+    """429·503 재시도 1회 상한은 LLMClient 객체에 둔다. 객체를 공유하면 서버 전체에서 1회가 된다."""
     from app import deps
     from app.config import Settings
 
@@ -507,7 +507,7 @@ async def test_LLM_클라이언트는_요청마다_새로_만든다(monkeypatch:
 
 
 def test_SDK_자체_재시도는_설정하지_않는다(monkeypatch: pytest.MonkeyPatch) -> None:
-    """retry_options를 주면 SDK가 429를 스스로 다시 불러 LLMClient의 재시도와 겹친다."""
+    """retry_options를 주면 SDK가 429·503을 스스로 다시 불러 LLMClient의 재시도와 겹친다."""
     from app import deps
 
     created: dict[str, Any] = {}
