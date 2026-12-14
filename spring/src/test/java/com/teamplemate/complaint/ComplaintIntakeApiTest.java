@@ -19,6 +19,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import com.jayway.jsonpath.JsonPath;
 import com.teamplemate.BFakePortConfig;
 import com.teamplemate.PostgresTestConfig;
+import com.teamplemate.agentrun.service.AgentRunService;
+import com.teamplemate.agentrun.service.TriggerType;
 import com.teamplemate.conversation.port.FakePushPort;
 import com.teamplemate.shared.port.FakeCurrentMemberPort;
 import com.teamplemate.shared.port.FakeRoomClockPort;
@@ -72,15 +74,17 @@ class ComplaintIntakeApiTest {
     private final FakeCurrentMemberPort currentMember;
     private final FakeRoomClockPort clock;
     private final FakePushPort push;
+    private final AgentRunService runs;
 
     @Autowired
     ComplaintIntakeApiTest(WebApplicationContext context, JdbcTemplate jdbc, FakeCurrentMemberPort currentMember,
-            FakeRoomClockPort clock, FakePushPort push) {
+            FakeRoomClockPort clock, FakePushPort push, AgentRunService runs) {
         this.mvc = MockMvcBuilders.webAppContextSetup(context).build();
         this.jdbc = jdbc;
         this.currentMember = currentMember;
         this.clock = clock;
         this.push = push;
+        this.runs = runs;
     }
 
     @BeforeEach
@@ -336,6 +340,27 @@ class ComplaintIntakeApiTest {
         assertThat(second.getStatus()).isEqualTo(200);
         assertThat(JsonPath.<List<String>>read(text(second), "$.items[*].body")).containsExactly("첫 번째 시험 문장");
         assertThat(JsonPath.<String>read(text(second), "$.nextCursor")).isNull();
+    }
+
+    // 본인의 비공개 실행이 만든 1:1 메시지에서는 판단 기록 보기 버튼이 보여야 한다. 팀 목록은 별도 규칙(A070)이 막는다
+    @Test
+    @DisplayName("A072는 본인 PRIVATE 실행이 만든 메시지에 traceAvailable=true를 주고, 실행이 없는 메시지는 false다")
+    void myPrivateMessagesShowTraceButton() throws Exception {
+        signIn(ME);
+        sendOk("시험 문장");
+        long run = runs.startPrivate(ROOM, TriggerType.COMPLAINT_BATCH, "trace-button", ME);
+        jdbc.update("insert into messages (room_id, sequence, visibility, private_member_id, sender_kind, kind, "
+                + "body, agent_run_id, created_at, updated_at) values (?, "
+                + "(select coalesce(max(sequence), 0) + 1 from messages where room_id = ? and visibility = 'PRIVATE' "
+                + "and private_member_id = ?), 'PRIVATE', ?, 'AGENT', 'PRIVATE_REPLY', '실행 답장', ?, now(), now())",
+                ROOM, ROOM, ME, ME, run);
+
+        MockHttpServletResponse response = perform(get(privateUrl(ROOM)));
+
+        assertThat(JsonPath.<List<String>>read(text(response), "$.items[*].body"))
+                .startsWith("실행 답장");
+        assertThat(JsonPath.<List<Boolean>>read(text(response), "$.items[*].traceAvailable"))
+                .startsWith(true).contains(false);
     }
 
     @Test

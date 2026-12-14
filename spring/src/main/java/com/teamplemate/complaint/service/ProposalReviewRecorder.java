@@ -6,6 +6,7 @@
  */
 package com.teamplemate.complaint.service;
 
+import com.teamplemate.agentrun.entity.RunVisibility;
 import com.teamplemate.agentrun.service.AgentRunService;
 import com.teamplemate.agentrun.service.RunContext;
 import com.teamplemate.complaint.dto.ProposalKeyRequest;
@@ -70,7 +71,7 @@ public class ProposalReviewRecorder {
     /**
      * 실행 권한과 버전을 확인하고 검토에 넘길 값을 모은다.
      *
-     * @throws ApiException INVALID_RUN_CAPABILITY(실행 없음), FORBIDDEN(트리거가 아니거나 고충 제보자의 실행이 아님),
+     * @throws ApiException INVALID_RUN_CAPABILITY(실행 없음), FORBIDDEN(트리거가 아니거나 고충 제보자의 실행이 아님, 데이터 패턴 제안을 비공개 실행으로 검토),
      *                      RESOURCE_NOT_FOUND(이 방에 없는 제안), APPROVAL_VERSION_MISMATCH, INVALID_STATE
      */
     @Transactional(readOnly = true)
@@ -83,6 +84,11 @@ public class ProposalReviewRecorder {
         RuleProposal proposal = proposals.findById(Long.parseLong(request.proposalId()))
                 .filter(found -> found.getRoomId() == roomId)
                 .orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
+        // 고충이 없는 데이터 패턴 제안은 팀 실행만 다룬다(A106과 같은 규칙). 비공개 실행이 열렸다는 사실과
+        // 제안이 연결되면 고충 처리 중이라는 것이 드러난다
+        if (proposal.getComplaintId() == null && run.visibility() == RunVisibility.PRIVATE) {
+            throw new ApiException(ErrorCode.FORBIDDEN);
+        }
         // 고충에서 나온 제안은 제보자의 비공개 실행만 다룬다. 다른 실행이 알면 제보 사실이 새어 나간다
         if (proposal.getComplaintId() != null) {
             long reporter = complaints.findById(proposal.getComplaintId()).orElseThrow().getReporterMemberId();

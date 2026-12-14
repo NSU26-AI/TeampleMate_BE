@@ -22,6 +22,7 @@ import com.teamplemate.shared.error.ErrorCode;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -56,11 +57,13 @@ public class MessageQueryService {
         int size = size(limit);
         // 다음 페이지가 있는지 알려고 1건을 더 읽는다
         return toPage(messages.findByRoomIdAndVisibilityAndSequenceLessThanOrderBySequenceDesc(roomId,
-                Visibility.TEAM, before(cursor), Limit.of(size + 1)), size);
+                Visibility.TEAM, before(cursor), Limit.of(size + 1)), size, runs::traceableRunIds);
     }
 
     /**
      * 한 팀원의 1:1 대화를 최신순 한 페이지(A072). cursor, limit, 예외는 page와 같다.
+     *
+     * 본인의 비공개 실행이 만든 메시지는 traceAvailable이 true다(본인에게만 보이는 목록이다).
      *
      * @param memberId 대화의 주인. 반드시 인증에서 얻은 본인 ID를 넘긴다(요청 값으로 받지 않는다)
      */
@@ -68,19 +71,21 @@ public class MessageQueryService {
     public MessagePage privatePage(long roomId, long memberId, String cursor, Integer limit) {
         int size = size(limit);
         return toPage(messages.findByRoomIdAndVisibilityAndPrivateMemberIdAndSequenceLessThanOrderBySequenceDesc(
-                roomId, Visibility.PRIVATE, memberId, before(cursor), Limit.of(size + 1)), size);
+                roomId, Visibility.PRIVATE, memberId, before(cursor), Limit.of(size + 1)), size,
+                ids -> runs.traceableRunIdsForOwner(ids, memberId));
     }
 
-    // size+1건까지 읽은 결과를 응답 한 페이지로 바꾼다
-    private MessagePage toPage(List<Message> found, int size) {
+    // size+1건까지 읽은 결과를 응답 한 페이지로 바꾼다.
+    // traceable은 실행 ID들 중 판단 기록을 열 수 있는 것을 고른다(팀 목록과 본인 1:1 목록의 규칙이 다르다)
+    private MessagePage toPage(List<Message> found, int size, Function<List<Long>, Set<Long>> traceable) {
         List<Message> page = found.subList(0, Math.min(size, found.size()));
         String nextCursor = found.size() > size ? String.valueOf(page.get(size - 1).getSequence()) : null;
 
-        Set<Long> traceable = runs.traceableRunIds(
+        Set<Long> traceableIds = traceable.apply(
                 page.stream().map(Message::getAgentRunId).filter(Objects::nonNull).distinct().toList());
         List<MessageResponse> items = page.stream()
                 .map(message -> MessageResponse.of(message,
-                        message.getAgentRunId() != null && traceable.contains(message.getAgentRunId())))
+                        message.getAgentRunId() != null && traceableIds.contains(message.getAgentRunId())))
                 .toList();
         return new MessagePage(items, nextCursor);
     }

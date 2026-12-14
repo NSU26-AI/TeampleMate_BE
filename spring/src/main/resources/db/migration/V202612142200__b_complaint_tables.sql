@@ -6,6 +6,8 @@
 --
 -- 방·팀원·투표(A 도메인)를 가리키는 컬럼은 FK 없이 bigint로 둔다. FK의 삭제 규칙은 기본값(삭제 거절)이다.
 -- ERD와 다른 점: complaints.category는 NULL 허용(접수 때는 분류 전), rule_proposals.agent_run_id 추가(계획 Task 1).
+-- 이 파일은 이슈 #30의 마이그레이션을 하나로 합친 것이다: 위 4개 테이블, messages 순번 인덱스 분리,
+-- rule_proposals의 closed_at·drafted_at·passed_at 컬럼. 아직 배포되지 않아 합쳤다.
 
 create table complaints (
     id                    bigint generated always as identity primary key,
@@ -124,3 +126,22 @@ alter table messages drop constraint uq_messages_room_sequence;
 create unique index uq_messages_team_sequence on messages (room_id, sequence) where visibility = 'TEAM';
 create unique index uq_messages_private_sequence
     on messages (room_id, private_member_id, sequence) where visibility = 'PRIVATE';
+
+-- ============================================================================
+-- rule_proposals 보조 시각 컬럼 3개(closed_at, drafted_at, passed_at)
+-- ============================================================================
+
+-- 규칙 제안이 끝난(PUBLISHED, HELD) 방 시각. ERD에 없는 컬럼이다(이슈 #30).
+-- 데이터 패턴 제안을 끝난 지 14일 안에 다시 올리지 않으려면 그 시각이 필요하다.
+-- updated_at은 서버 시계라 데모 시간 이동(F-17)을 따르지 않아 따로 둔다.
+alter table rule_proposals add column closed_at timestamptz;
+
+-- 지금 버전의 초안을 쓴 방 시각(이슈 #30). ERD에 없는 컬럼이다.
+-- 게시되지 못하고 멈춘 데이터 패턴 초안을 시간이 지나면 무시하려면 필요하다.
+-- created_at은 서버 시계라 데모 시간 이동(F-17)을 따르지 않는다.
+-- NULL이면 created_at으로 본다(이 컬럼 전에 저장한 행).
+alter table rule_proposals add column drafted_at timestamptz;
+
+-- 검토를 통과한 방 시각. 데이터 패턴 제안은 동의할 제보자가 없어 이 시각이 게시 배치의 기준이다(A104).
+-- proposal_reviews.created_at은 서버 시계라 데모 시간 이동(F-17)이 반영되지 않아 따로 둔다.
+alter table rule_proposals add column passed_at timestamptz;

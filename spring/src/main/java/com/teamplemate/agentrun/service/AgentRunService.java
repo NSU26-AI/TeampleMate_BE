@@ -22,6 +22,7 @@ import com.teamplemate.shared.port.RoomClockPort;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import java.util.Collection;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
@@ -152,6 +153,21 @@ public class AgentRunService {
         return runs.findAllById(runIds).stream()
                 .filter(run -> run.getVisibility() == RunVisibility.TEAM
                         && run.getTriggerKind() != TriggerType.COMPLAINT_BATCH)
+                .map(AgentRun::getId)
+                .collect(Collectors.toSet());
+    }
+
+    /**
+     * 본인의 1:1 대화(A072)에서 "판단 기록 보기"를 열 수 있는 실행의 ID.
+     * 이 팀원의 비공개(PRIVATE) 실행은 본인에게만 보이는 목록이므로 열 수 있다.
+     * 그 밖의 실행은 팀 목록과 같은 규칙(traceableRunIds)을 따른다. 남의 비공개 실행은 절대 포함하지 않는다.
+     */
+    @Transactional(readOnly = true)
+    public Set<Long> traceableRunIdsForOwner(Collection<Long> runIds, long ownerMemberId) {
+        return runs.findAllById(runIds).stream()
+                .filter(run -> run.getVisibility() == RunVisibility.PRIVATE
+                        ? Objects.equals(run.getPrivateMemberId(), ownerMemberId)
+                        : run.getTriggerKind() != TriggerType.COMPLAINT_BATCH)
                 .map(AgentRun::getId)
                 .collect(Collectors.toSet());
     }

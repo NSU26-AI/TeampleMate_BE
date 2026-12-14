@@ -280,6 +280,24 @@ class ProposalReviewApiTest {
         assertThat(gateway.calls().getFirst().evidence()).containsExactly("마감이 지난 할 일 2건");
     }
 
+    // 비공개 실행이 데이터 패턴 제안을 검토하면 그 실행이 열린 사실(고충 처리 중)과 제안이 연결되어 드러난다(A106과 같은 규칙)
+    @Test
+    @DisplayName("데이터 패턴 제안은 비공개(PRIVATE) 실행으로 검토할 수 없다(403)")
+    void dataPatternNotReviewedByPrivateRun() throws Exception {
+        overdueTask();
+        overdueTask();
+        long team = runs.start(ROOM, TriggerType.HOURLY, "hourly-data-private");
+        Draft draft = saved(team, call(PROPOSALS, draftBody(team, null)));
+        long mate = runs.startPrivate(ROOM, TriggerType.COMPLAINT_BATCH, "mate-data-run", MATE);
+        long mine = runs.startPrivate(ROOM, TriggerType.HOURLY, "mine-data-run", ME);
+
+        assertThat(review(draft.withRun(mate)).getStatus()).isEqualTo(403);
+        assertThat(review(draft.withRun(mine)).getStatus()).isEqualTo(403);
+
+        assertThat(gateway.calls()).isEmpty();
+        assertNothingReviewed();
+    }
+
     // ---------------------------------------------------------------------------
     // 같은 버전의 재요청
     // ---------------------------------------------------------------------------
