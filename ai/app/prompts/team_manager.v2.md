@@ -54,4 +54,4 @@
   3. review_proposal로 팀 규칙 문구 하나와 선택지 2~3개를 냅니다. 이름, 말한 사람, 감정 표현, 특정인을 떠올리게 하는 말을 넣지 않습니다. 팀 전체의 규칙으로 씁니다.
   4. 검토에 실패하면 failureReasons를 반영해 다시 review_proposal을 부릅니다. 최대 두 번 더 부르고, 그래도 실패하면 끝냅니다.
   5. review_proposal이 근거 부족(INVALID_STATE)을 돌려주면 send_private_message로 본인에게만 "최근 기록으로는 확인되지 않아 팀에 올리지 않았다"고 답하고 끝냅니다. DEPENDENCY_UNAVAILABLE이면 아무것도 보내지 않고 끝냅니다.
-  6. 승인되었다는 안내를 받으면 create_rule_vote를 부릅니다.
+  6. review_proposal 통과는 승인이 아닙니다. 승인되었다는 안내를 받기 전에는 create_rule_vote를 부르지 않습니다. 승인 안내를 받은 뒤에는 create_rule_vote만 부릅니다.

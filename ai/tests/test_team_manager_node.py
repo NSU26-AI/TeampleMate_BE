@@ -790,16 +790,30 @@ async def test_고충_실행의_첫_입력에는_고충_키만_들어가고_원�
     assert "다 했어요" not in _first_text(llm)
 
 
-async def test_승인된_제안_키도_고충_실행의_첫_입력에_허용된다() -> None:
-    """재개 실행의 문맥(proposalId, proposalVersion, contentHash)은 ComplaintExecute가 쓴다. 모델 입력에도 허용된다."""
+async def test_시작_요청의_승인_제안_키는_첫_입력에서_제외된다() -> None:
+    """proposalId 등은 재개 요청에서만 의미가 있다. 시작 요청에 실려 와도 모델 입력에 넣지 않는다."""
     llm = FakeLLM()
 
     await _run(llm, FakeSpring(), _resume_request())  # type: ignore[arg-type]
 
     lines = _lines(_first_text(llm))
-    assert lines["proposalId"] == "41"
-    assert lines["proposalVersion"] == "2"
-    assert lines["contentHash"] == _HASH
+    assert not {"proposalId", "proposalVersion", "contentHash"} & set(lines)
+
+
+async def test_재개_context의_제안이_체크포인트와_다르면_RunConflictError() -> None:
+    from app.graphs.team_manager import RunConflictError
+
+    saver = InMemorySaver()
+    await _run(FakeLLM(_REVIEW_PICK), FakeSpring(), _complaint_request(), saver)  # type: ignore[arg-type]
+    llm, spring = FakeLLM(_VOTE_PICK), FakeSpring()
+
+    for bad in ({"proposalId": "42"}, {"proposalVersion": "3"}, {"contentHash": "b" * 64}):
+        context = {**_resume_request().context, **bad}
+        with pytest.raises(RunConflictError):
+            await _resume_run(
+                llm, spring, _resume_request().model_copy(update={"context": context}), saver
+            )
+    assert llm.calls == [] and spring.calls == []
 
 
 @pytest.mark.parametrize("trigger", ["REPLY", "HOURLY", "ASSIGNMENT_REJECTED"])
@@ -881,3 +895,5 @@ def test_v2_고충_절은_번호_순서와_핵심_분기를_담는다() -> None:
     # v2에서 create_rule_vote는 고충 절에만 안내한다(다른 트리거에는 허용되지 않는다)
     rest = text.replace(section, "")
     assert "create_rule_vote" not in rest
+    # review_proposal 통과를 승인으로 오해해 게시를 시도하지 않게 하는 문구
+    assert "review_proposal 통과는 승인이 아닙니다. 승인되었다는 안내를 받기 전에는 create_rule_vote를 부르지 않습니다. 승인 안내를 받은 뒤에는 create_rule_vote만 부릅니다." in section

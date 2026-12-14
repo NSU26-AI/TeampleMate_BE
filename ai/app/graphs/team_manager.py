@@ -304,8 +304,8 @@ def build_team_manager_graph(
     async def request_approval_node(state: TeamManagerState) -> dict[str, Any]:
         """검토를 통과한 제안을 제보자 승인 대기(A108)에 올린다. 상태 변경만 돌려준다.
 
-        PENDING이 아니거나 거절되면 멈추지 않는다. 대기에 들어가지 못했는데 멈추면 재개할
-        사람이 없다. 이때는 모델이 다음 판단을 한다. 반영 여부를 모르면 중복을 피해 끝낸다.
+        PENDING이 아니거나 거절되면 interrupt 없이 모델 호출도 없이 COMPLETED로 끝낸다.
+        대기에 들어가지 못했는데 멈추면 재개할 사람이 없다. 반영 여부를 모르면 중복을 피해 끝낸다.
         """
         assert request_approval is not None and state["proposal"] is not None
         try:
@@ -315,9 +315,13 @@ def build_team_manager_graph(
         except ToolResultUnknownError:
             return {"approval_pending": False, "stop_reason": "TOOL_RESULT_UNKNOWN"}
         except ToolError:
-            return {"approval_pending": False}
+            # 승인 대기에 들어가지 못했다. 모델에게 다시 묻지 않고 끝낸다: 모델이 검토 통과(passed)를
+            # 승인으로 오해해 승인 없는 게시를 시도하는 길 자체를 없앤다
+            return {"approval_pending": False, "stop_reason": "COMPLETED"}
         pending = isinstance(approval, dict) and approval.get("status") == "PENDING"
-        return {"approval_pending": pending}
+        if not pending:
+            return {"approval_pending": False, "stop_reason": "COMPLETED"}
+        return {"approval_pending": True}
 
     def wait_approval_node(state: TeamManagerState) -> dict[str, Any]:
         """interrupt만 한다. 멈춘 상태는 체크포인트에 저장되고 재개 API가 이어 간다.
@@ -342,12 +346,12 @@ def build_team_manager_graph(
     def after_execute(state: TeamManagerState) -> str:
         if state["stop_reason"] is not None:
             return END
-        return _REQUEST_APPROVAL if state["approval_pending"] else _DECIDE
+        return _REQUEST_APPROVAL if state.get("approval_pending") else _DECIDE
 
     def after_request_approval(state: TeamManagerState) -> str:
         if state["stop_reason"] is not None:
             return END
-        return _WAIT_APPROVAL if state["approval_pending"] else _DECIDE
+        return _WAIT_APPROVAL if state.get("approval_pending") else END
 
     # 순서도 조립: 노드를 등록하고 화살표를 잇는다
     builder = StateGraph(TeamManagerState)
@@ -365,7 +369,7 @@ def build_team_manager_graph(
         builder.add_node(_REQUEST_APPROVAL, request_approval_node)
         builder.add_node(_WAIT_APPROVAL, wait_approval_node)
         builder.add_conditional_edges(
-            _REQUEST_APPROVAL, after_request_approval, [_WAIT_APPROVAL, _DECIDE, END]
+            _REQUEST_APPROVAL, after_request_approval, [_WAIT_APPROVAL, END]
         )
         builder.add_edge(_WAIT_APPROVAL, _DECIDE)
     return builder.compile(checkpointer=checkpointer)
@@ -503,21 +507,53 @@ async def resume_run(graph: Any, *, run_id: str, thread_id: str) -> dict[str, An
     return await graph.ainvoke(None, config, durability="sync")
 
 
-async def resume_approval(graph: Any, *, run_id: str, thread_id: str) -> dict[str, Any]:
+async def resume_approval(
+    graph: Any,
+    *,
+    run_id: str,
+    thread_id: str,
+    expected_proposal: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """승인 대기로 멈춘 실행을 이어 간다(제보자 승인은 Spring이 DB로 확인한 뒤 요청한다).
 
+    이어 갈 수 있는 상태는 둘이다.
+      1. 다음 노드가 wait_approval: Command(resume=True)로 interrupt를 푼다.
+      2. 다음 노드가 decide이고, 승인 대기가 아니며, 승인 안내가 이미 입력에 있음:
+         재개 중 모델 호출이 실패해 판단 직전에 멈춘 경우다. 같은 run_id 재개로 판단부터 다시 한다.
+         (안내가 없으면 승인된 적이 없는 thread이므로 이어 가지 않는다)
+
+    Args:
+        expected_proposal: 주면 {proposalId, version, contentHash}가 체크포인트의 제안과 같아야 한다
+
     Raises:
-        RunConflictError: 저장된 실행이 없거나, run_id가 다르거나, 승인 대기 중이 아님
-            (이미 끝났거나 재개된 실행 포함)
+        RunConflictError: 저장된 실행이 없거나, run_id가 다르거나, 위 두 상태가 아님
+            (이미 끝났거나 재개된 실행 포함), 기대한 제안과 저장된 제안이 다름
     """
     config = _config(thread_id)
     snapshot = await graph.aget_state(config)
-    if (
-        not run_id
-        or snapshot.values.get("run_id") != run_id
-        or tuple(snapshot.next) != (_WAIT_APPROVAL,)
-    ):
+    values = snapshot.values
+    if not run_id or values.get("run_id") != run_id:
         raise RunConflictError("이 thread에 승인을 기다리는 그 실행이 없습니다")
-    # Command(resume=True)는 멈춘 interrupt()가 True를 돌려받으며 이어 가라는 뜻이다
-    result = await graph.ainvoke(Command(resume=True), config, durability="sync")
+    next_nodes = tuple(snapshot.next)
+    if next_nodes == (_WAIT_APPROVAL,):
+        resume_input: Any = Command(resume=True)
+    elif (
+        next_nodes == (_DECIDE,)
+        and not values.get("approval_pending")
+        and _has_approved_notice(values.get("input_items", []))
+    ):
+        resume_input = None  # None은 "새로 시작하지 말고 멈춘 곳부터"
+    else:
+        raise RunConflictError("이 thread에 승인을 기다리는 그 실행이 없습니다")
+    if expected_proposal is not None and values.get("proposal") != expected_proposal:
+        raise RunConflictError("승인된 제안이 저장된 제안과 다릅니다")
+    result = await graph.ainvoke(resume_input, config, durability="sync")
     return await _mark_interrupted(graph, config, result)
+
+
+def _has_approved_notice(items: list[dict[str, Any]]) -> bool:
+    """입력 기록에 승인 안내(wait_approval이 붙인 사용자 항목)가 있는지."""
+    return any(
+        item.get("role") == "user" and item.get("parts") == [{"text": APPROVED_NOTICE}]
+        for item in items
+    )

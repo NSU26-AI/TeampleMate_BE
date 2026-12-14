@@ -33,9 +33,9 @@ from app.tools.registry import tools_for
 # 프롬프트로 들어갈 수 있는 context 키. 이 밖의 키(고충 원문 등)는 조용히 버린다
 # 고충 키는 COMPLAINT_BATCH에만 허용한다(다른 트리거에 고충 요약이 섞이지 않게 트리거별로 나눈다)
 _TEAM_CONTEXT_KEYS: tuple[str, ...] = ("taskId", "replyMessageId", "replyText", "memberId", "nowAt")
-_COMPLAINT_CONTEXT_KEYS: tuple[str, ...] = (
-    "complaintId", "category", "summary", "proposalId", "proposalVersion", "contentHash", "nowAt",
-)
+_COMPLAINT_CONTEXT_KEYS: tuple[str, ...] = ("complaintId", "category", "summary", "nowAt")
+# 승인된 제안 키는 재개 요청에서만 허용한다(시작 요청에 실려 와도 버린다)
+_APPROVED_PROPOSAL_KEYS: tuple[str, ...] = ("proposalId", "proposalVersion", "contentHash")
 _COMPLAINT_TRIGGER = "COMPLAINT_BATCH"
 # 한 줄 json 문자열로 넣는 자유 글(팀원·모델이 쓴 글)
 _FREE_TEXT_KEYS: tuple[str, ...] = ("replyText", "summary")
@@ -65,14 +65,21 @@ class UnsupportedRunError(Exception):
     """지원하지 않는 실행(COMPLAINT_BATCH가 아닌 PRIVATE 실행). Spring에는 422로 알린다."""
 
 
-def _filter_context(context: dict[str, str], trigger: str = "") -> dict[str, str]:
+def _filter_context(
+    context: dict[str, str], trigger: str = "", *, resume: bool = False
+) -> dict[str, str]:
     """트리거에 허용된 키만 남긴다. 형식이 틀린 값은 버린다.
 
     ID 키는 ID 형식, nowAt은 offset 포함 ISO 8601, category는 유형 enum, contentHash는 64자 hex,
     proposalVersion은 정수 문자열이어야 한다. replyText와 summary는 2000자까지 자른다.
     허용 키 순서를 고정해 입력이 항상 같게 한다. 값은 로그나 예외에 넣지 않는다.
     """
-    keys = _COMPLAINT_CONTEXT_KEYS if trigger == _COMPLAINT_TRIGGER else _TEAM_CONTEXT_KEYS
+    if trigger == _COMPLAINT_TRIGGER:
+        keys = _COMPLAINT_CONTEXT_KEYS
+        if resume:
+            keys = (*keys[:-1], *_APPROVED_PROPOSAL_KEYS, keys[-1])
+    else:
+        keys = _TEAM_CONTEXT_KEYS
     result: dict[str, str] = {}
     for key in keys:
         if key not in context:
@@ -119,7 +126,7 @@ def _first_input_items(request: RunRequest) -> list[dict[str, Any]]:
 
 
 def _prepare(request: RunRequest, llm: LLMClient, tool_client: SpringToolClient,
-             checkpointer: Any, prompt: Prompt) -> Any:
+             checkpointer: Any, prompt: Prompt, *, resume: bool = False) -> Any:
     """거절 검사를 하고 그래프를 만든다. LLM·Spring을 부르기 전에 끝난다.
 
     검사 순서: 트리거 → visibility. PRIVATE은 COMPLAINT_BATCH만 허용한다.
@@ -142,7 +149,9 @@ def _prepare(request: RunRequest, llm: LLMClient, tool_client: SpringToolClient,
 
     if complaint:
         # 모델이 정하면 안 되는 값(고충 ID, 승인된 제안)은 검증을 거친 context로 채운다
-        executor = ComplaintExecute(tool_client, _filter_context(request.context, request.trigger))
+        executor = ComplaintExecute(
+            tool_client, _filter_context(request.context, request.trigger, resume=resume)
+        )
         return build_team_manager_graph(
             decide=decide, tools=tools, execute=executor, checkpointer=checkpointer,
             request_approval=executor.request_approval,
@@ -212,10 +221,20 @@ async def resume_team_manager(
     Raises:
         RunConflictError: 승인을 기다리는 그 실행이 없음(run_id 다름, 이미 끝남 등)
     """
-    graph = _prepare(request, llm, tool_client, checkpointer, prompt)
+    graph = _prepare(request, llm, tool_client, checkpointer, prompt, resume=True)
+    # 재개 context의 제안이 체크포인트에 저장된 검토 통과 제안과 같아야 한다(다른 제안의 게시 방지).
+    # 형식이 틀려 버려진 값은 빠지므로 대조에서 달라져 409가 된다
+    ctx = _filter_context(request.context, request.trigger, resume=True)
+    version = ctx.get("proposalVersion", "")
+    expected = {
+        "proposalId": ctx.get("proposalId"),
+        "version": int(version) if version else None,
+        "contentHash": ctx.get("contentHash"),
+    }
     async with (locks if locks is not None else _DEFAULT_LOCKS).guard(request.thread_id):
         final_state = await resume_approval(
-            graph, run_id=request.run_id, thread_id=request.thread_id
+            graph, run_id=request.run_id, thread_id=request.thread_id,
+            expected_proposal=expected,
         )
     stop_reason: StopReason = final_state["stop_reason"]
     return stop_reason
