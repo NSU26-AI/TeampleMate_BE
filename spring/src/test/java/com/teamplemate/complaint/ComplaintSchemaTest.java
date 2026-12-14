@@ -316,10 +316,11 @@ class ComplaintSchemaTest {
     }
 
     @Test
-    @DisplayName("근거 미확인(markUnverified)은 RECEIVED, UNVERIFIED에서만 된다")
+    @DisplayName("근거 미확인(markUnverified)은 RECEIVED, UNVERIFIED, REVIEWING(재작성 때 근거 소실)에서만 된다")
     void complaintMarkUnverifiedTransition() {
         assertComplaintTransition(complaint -> complaint.markUnverified(NOW), ComplaintStatus.UNVERIFIED,
-                EnumSet.of(ComplaintStatus.RECEIVED, ComplaintStatus.UNVERIFIED), Set.of());
+                EnumSet.of(ComplaintStatus.RECEIVED, ComplaintStatus.UNVERIFIED, ComplaintStatus.REVIEWING),
+                Set.of());
     }
 
     @Test

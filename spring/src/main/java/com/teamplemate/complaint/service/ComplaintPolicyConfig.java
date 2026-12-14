@@ -13,4 +13,14 @@ public class ComplaintPolicyConfig {
     RuleProposalPolicy ruleProposalPolicy() {
         return new RuleProposalPolicy();
     }
+
+    @Bean
+    ComplaintEvidencePolicy complaintEvidencePolicy() {
+        return new ComplaintEvidencePolicy();
+    }
+
+    @Bean
+    BatchTimePolicy batchTimePolicy() {
+        return new BatchTimePolicy();
+    }
 }

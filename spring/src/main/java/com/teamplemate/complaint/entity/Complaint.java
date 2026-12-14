@@ -3,7 +3,7 @@
  * 원문은 여기에 두지 않고 PRIVATE 메시지(sourceMessageId)에만 둔다(CLAUDE.md 7절).
  *
  * 상태 전이는 아래 메서드로만 한다. 표에 없는 전이는 INVALID_STATE다(계획 "상태 전이" 표).
- *   RECEIVED -> UNVERIFIED / REVIEWING -> AWAITING_APPROVAL -> APPROVED / REJECTED / EXPIRED
+ *   RECEIVED <-> UNVERIFIED / REVIEWING -> (근거가 사라지면 UNVERIFIED) 또는 AWAITING_APPROVAL -> APPROVED / REJECTED / EXPIRED
  *   APPROVED -> PUBLISHED, RECEIVED -> RESOLVED(상담 안내 종결)
  */
 package com.teamplemate.complaint.entity;
@@ -79,9 +79,12 @@ public class Complaint extends BaseEntity {
         this.summary = summary;
     }
 
-    /** 근거를 확인하지 못했다. nextCheckAt에 다시 본다. RECEIVED, UNVERIFIED에서만 된다. */
+    /**
+     * 근거를 확인하지 못했다. nextCheckAt에 다시 본다. RECEIVED, UNVERIFIED, REVIEWING에서 된다.
+     * REVIEWING을 허용하는 이유: 검토에 실패해 초안을 다시 쓰려는데 그사이 근거가 사라질 수 있다.
+     */
     public void markUnverified(Instant nextCheckAt) {
-        require(ComplaintStatus.RECEIVED, ComplaintStatus.UNVERIFIED);
+        require(ComplaintStatus.RECEIVED, ComplaintStatus.UNVERIFIED, ComplaintStatus.REVIEWING);
         this.status = ComplaintStatus.UNVERIFIED;
         this.nextCheckAt = nextCheckAt;
     }

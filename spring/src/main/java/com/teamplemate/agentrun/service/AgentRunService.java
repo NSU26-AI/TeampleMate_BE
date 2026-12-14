@@ -81,6 +81,15 @@ public class AgentRunService {
     }
 
     /**
+     * 실행 행을 잠근다(SELECT ... FOR UPDATE). 부르는 쪽의 트랜잭션이 끝날 때까지 같은 실행의 다른 요청이 기다린다.
+     * "실행 하나에 결과 하나"를 확인하고 저장하는 사이에 다른 요청이 끼어들지 않게 할 때 쓴다(데이터 패턴 규칙 초안).
+     */
+    @Transactional
+    public void lock(long runId) {
+        runs.findByIdForUpdate(runId);
+    }
+
+    /**
      * 실행을 멈춘다(INTERRUPTED). 멈춘 실행은 도구를 부를 수 없다.
      *
      * @throws ApiException 없거나 QUEUED·RUNNING이 아니면 INVALID_STATE

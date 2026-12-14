@@ -3,6 +3,7 @@ package com.teamplemate.conversation.repository;
 
 import com.teamplemate.conversation.entity.Followup;
 import jakarta.persistence.LockModeType;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -12,6 +13,10 @@ public interface FollowupRepository extends JpaRepository<Followup, Long> {
 
     /** 이 방에서 이 사람에게 질문한 기록 전부. 하루 1건이라 많지 않다. */
     List<Followup> findByRoomIdAndMemberId(long roomId, long memberId);
+
+    /** 이 방에서 from(포함)부터 before(제외)까지의 날짜에 물었고 아직 답장이 없는 질문의 수. */
+    int countByRoomIdAndReplyMessageIdIsNullAndLocalDateGreaterThanEqualAndLocalDateLessThan(long roomId,
+            LocalDate from, LocalDate before);
 
     /**
      * 이 질문 메시지의 팔로업 행을 잠그고 읽는다(SELECT ... FOR UPDATE). 동시에 온 답장 중 하나만
