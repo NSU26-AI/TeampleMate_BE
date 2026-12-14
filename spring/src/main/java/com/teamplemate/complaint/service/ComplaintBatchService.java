@@ -80,7 +80,15 @@ public class ComplaintBatchService {
      * cutoff(가장 최근에 지난 처리 시각)까지의 접수·승인만 처리해, 접수 직후에는 팀에 꺼내지 않는다.
      */
     public void process(long roomId) {
-        Instant roomNow = clock.roomNow(roomId);
+        process(roomId, clock.roomNow(roomId));
+    }
+
+    /**
+     * 주어진 시각을 "지금"으로 보고 처리한다(데모 시간 이동 A089, 이슈 #64).
+     * 시각을 며칠 한 번에 옮기면 그 사이 처리 시각 직후 10분 창에서의 분류가 건너뛰어지므로,
+     * 정거장마다 그 시각을 넘겨 부른다. 창 판정과 cutoff 계산은 방 시계가 아니라 넘긴 now를 쓴다.
+     */
+    public void process(long roomId, Instant roomNow) {
         Instant cutoff = batchTimes.lastBatchAtOrBefore(roomNow, settings.complaintBatchTime(roomId),
                 clock.roomZone(roomId));
         // 창 안(cutoff 정각 포함, cutoff + 10분 미포함)에서만 분류한다. 창 밖이면 건너뛰고 아래 단계는 그대로 돈다

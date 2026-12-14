@@ -306,6 +306,67 @@ class ComplaintBatchTest {
         assertThat(classifier.calls()).hasSize(1);
     }
 
+    // ---------------------------------------------------------------------------
+    // process(roomId, now) 오버로드(이슈 #64 작업 4): 데모 시간 이동이 정거장 시각을 넘겨 처리한다
+    // ---------------------------------------------------------------------------
+
+    @Test
+    @DisplayName("process(roomId, now)에 방 시각과 같은 now를 넘기면 기존 process(roomId)와 같은 결과(고충당 실행 1개, 재호출해도 불변)다")
+    void 오버로드는_기존_process와_같은_결과() {
+        long first = receive(ROOM, ME, "2026-12-14T10:00:00");
+        long second = receive(ROOM, MATE, "2026-12-14T11:00:00");
+        long classified = classified(ROOM, ME, "2026-12-14T12:00:00");
+        Instant now = at("2026-12-14T21:00:00");
+        now(ROOM, "2026-12-14T21:00:00");
+
+        batch.process(ROOM, now);
+        batch.process(ROOM, now);
+
+        assertThat(runRows()).containsExactly(
+                complaintRunRow(ROOM, first, ME),
+                complaintRunRow(ROOM, second, MATE),
+                complaintRunRow(ROOM, classified, ME));
+    }
+
+    @Test
+    @DisplayName("오버로드의 분류 창 판정은 방 시계가 아니라 넘긴 now를 쓴다(방 시계가 며칠 뒤여도 넘긴 21:05는 창 안)")
+    void 오버로드는_넘긴_now로_창을_판정한다() {
+        long failing = receive(ROOM, ME, "2026-12-14T10:00:00");
+        classifier.fail(failing, new IllegalStateException("AI 서버 응답 없음"));
+        // 방 시계는 이미 3일 뒤(데모 시간 이동 직후)다. 기존 process(roomId)라면 창 밖이라 분류하지 않는다
+        now(ROOM, "2026-12-17T10:00:00");
+
+        batch.process(ROOM, at("2026-12-14T21:05:00"));
+
+        assertThat(classifier.calls()).extracting(FakeComplaintClassifierPort.Call::complaintId)
+                .containsExactly(failing);
+    }
+
+    @Test
+    @DisplayName("오버로드의 창 경계도 넘긴 now 기준이다: +10분 정각은 분류하지 않는다")
+    void 오버로드의_창_경계() {
+        long failing = receive(ROOM, ME, "2026-12-14T10:00:00");
+        classifier.fail(failing, new IllegalStateException("실패"));
+        now(ROOM, "2026-12-17T10:00:00");
+
+        batch.process(ROOM, at("2026-12-14T21:10:00"));
+
+        assertThat(classifier.calls()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("오버로드는 넘긴 now 기준 처리 시각까지 접수된 고충만 처리한다(방 시계가 뒤여도 그 뒤 접수는 건너뜀)")
+    void 오버로드는_넘긴_now의_처리_시각까지만_처리한다() {
+        long early = classified(ROOM, ME, "2026-12-14T12:00:00");
+        // 12-14 21:00 처리 시각 이후에 접수된 고충은 12-14 정거장의 처리 대상이 아니다
+        classified(ROOM, MATE, "2026-12-14T22:00:00");
+        now(ROOM, "2026-12-17T10:00:00");
+
+        batch.process(ROOM, at("2026-12-14T21:00:00"));
+
+        assertThat(runKeys()).containsExactly("complaint-" + early);
+    }
+
     @Test
     @DisplayName("창 밖에서도 이미 분류된 고충의 실행 시작, 승인 만료, 승인분 재개는 동작한다")
     void 창_밖에서도_나머지_단계는_동작한다() {
