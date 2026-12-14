@@ -39,7 +39,7 @@ public class RoomListService {
         var progress = page.isEmpty() ? java.util.Map.<Long, Integer>of()
                 : taskProgress.progressByRoom(page.stream().map(Room::getId).toList());
         List<RoomResponse> items = page.stream()
-                .map(room -> RoomResponse.listed(room, progress.getOrDefault(room.getId(), 0))).toList();
+                .map(room -> RoomResponse.overview(room, progress.getOrDefault(room.getId(), 0))).toList();
         String next = found.size() > size
                 ? new RoomCursor(page.getLast().getCreatedAt(), page.getLast().getId()).encode(userId) : null;
         return new RoomPage(items, next);

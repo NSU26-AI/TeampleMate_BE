@@ -1,6 +1,6 @@
 # 방 생성 A021
 
-`POST /api/v1/rooms`는 로그인한 활성 사용자의 방과 OWNER 멤버를 함께 만든다. B 외부 API의 CurrentMemberPort는 [방 멤버 권한 안내](ROOM_ACCESS.md)에 따라 연결했다. 목록·홈·수정·초대 API와 다른 B 포트 연동은 후속 작업이다.
+`POST /api/v1/rooms`는 로그인한 활성 사용자의 방과 OWNER 멤버를 함께 만든다. [내 방 목록](ROOM_LIST.md)과 [방 홈](ROOM_HOME.md)으로 생성한 방을 조회할 수 있다. B 외부 API의 CurrentMemberPort는 [방 멤버 권한 안내](ROOM_ACCESS.md)에 따라 연결했다. 수정·초대 API와 다른 B 포트 연동은 후속 작업이다.
 
 ## 요청
 

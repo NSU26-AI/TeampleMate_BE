@@ -11,7 +11,7 @@ public record RoomResponse(String id, String name, Instant deadlineAt, String ti
                 room.phase().name(), room.version(), 0, null, null, "21:00", false);
     }
 
-    public static RoomResponse listed(Room room, int progressPercent) {
+    public static RoomResponse overview(Room room, int progressPercent) {
         return new RoomResponse(room.getId().toString(), room.name(), room.deadlineAt(), room.timezone(),
                 room.phase().name(), room.version(), progressPercent, null, null,
                 room.complaintBatchTime().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")), room.isDemo());
