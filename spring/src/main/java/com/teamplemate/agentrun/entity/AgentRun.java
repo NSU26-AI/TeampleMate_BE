@@ -108,6 +108,19 @@ public class AgentRun extends BaseEntity {
     }
 
     /**
+     * 사람의 응답이 와서 멈췄던 실행을 다시 돌린다(INTERRUPTED → RUNNING). API 명세 6절에 따라 승인 응답으로만 재개한다.
+     * 도구 호출 기록(agent_steps)은 그대로라 8회·쓰기 3회 한도는 이어서 센다(ERD "에이전트·리포트").
+     *
+     * @throws ApiException 멈춘 실행이 아니면 INVALID_STATE
+     */
+    public void markResumed() {
+        if (status != RunStatus.INTERRUPTED) {
+            throw new ApiException(ErrorCode.INVALID_STATE);
+        }
+        this.status = RunStatus.RUNNING;
+    }
+
+    /**
      * 도구 호출 한도를 넘겨 끝낸다(QUEUED 또는 RUNNING → LIMITED).
      * 아직 시작 표시를 하지 않은 실행도 도구를 부를 수 있어 QUEUED에서도 허용한다.
      *

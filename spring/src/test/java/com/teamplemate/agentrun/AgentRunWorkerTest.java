@@ -176,7 +176,8 @@ class AgentRunWorkerTest {
         RunLaunch launch = runner.launches().get(0);
         assertThat(launch.visibility()).isEqualTo(RunVisibility.PRIVATE);
         assertThat(launch.privateMemberId()).isEqualTo(MEMBER);
-        assertThat(launch.threadId()).isEqualTo("room:1:private:10");
+        // 고충 처리 실행의 thread는 고충별이다(이슈 #51)
+        assertThat(launch.threadId()).isEqualTo("room:1:private:10:complaint:1");
 
         long second = tx.execute(s -> runs.startPrivate(ROOM, TriggerType.COMPLAINT_BATCH, "complaint-1", MEMBER));
 
