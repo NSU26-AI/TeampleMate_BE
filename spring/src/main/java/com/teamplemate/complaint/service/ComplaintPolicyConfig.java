@@ -20,6 +20,11 @@ public class ComplaintPolicyConfig {
     }
 
     @Bean
+    RulePublishPolicy rulePublishPolicy() {
+        return new RulePublishPolicy();
+    }
+
+    @Bean
     BatchTimePolicy batchTimePolicy() {
         return new BatchTimePolicy();
     }

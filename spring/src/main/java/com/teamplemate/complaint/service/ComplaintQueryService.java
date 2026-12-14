@@ -2,7 +2,8 @@
  * 내 고충 조회(A074, A075). 항상 방과 제보자 본인으로 거른다. 방장에게도 예외가 없다(API 명세: REPORTER).
  *
  * 누가 부르나: ComplaintController. 방 구성원 확인은 호출자가 먼저 한다.
- * 무엇을 부르나: ComplaintRepository, ProposalApprovalRepository, RuleProposalRepository(모두 complaint 소유).
+ * 무엇을 부르나: ComplaintRepository, ProposalApprovalRepository, RuleProposalRepository(모두 complaint 소유),
+ *              RulePublishPolicy, 방 시계(RoomClockPort).
  */
 package com.teamplemate.complaint.service;
 
@@ -15,6 +16,7 @@ import com.teamplemate.complaint.repository.ProposalApprovalRepository;
 import com.teamplemate.complaint.repository.RuleProposalRepository;
 import com.teamplemate.shared.error.ApiException;
 import com.teamplemate.shared.error.ErrorCode;
+import com.teamplemate.shared.port.RoomClockPort;
 import java.time.ZoneOffset;
 import java.util.List;
 import org.springframework.stereotype.Service;
@@ -27,8 +29,13 @@ public class ComplaintQueryService {
     private final RuleProposalRepository proposals;
     private final ProposalApprovalRepository approvals;
 
+    private final RulePublishPolicy publishPolicy;
+    private final RoomClockPort clock;
+
     public ComplaintQueryService(ComplaintRepository complaints, RuleProposalRepository proposals,
-            ProposalApprovalRepository approvals) {
+            ProposalApprovalRepository approvals, RulePublishPolicy publishPolicy, RoomClockPort clock) {
+        this.publishPolicy = publishPolicy;
+        this.clock = clock;
         this.complaints = complaints;
         this.proposals = proposals;
         this.approvals = approvals;
@@ -60,8 +67,10 @@ public class ComplaintQueryService {
         String approvalId = null;
         String resultVoteId = null;
         if (proposalId != null) {
-            // 본인이 답해야 하는 확인 카드만 알려 준다
+            // 본인이 답해야 하는 확인 카드만 알려 준다. 기한이 지났으면 저장 상태가 PENDING이어도 뺀다
             approvalId = approvals.findFirstByProposalIdAndStatusOrderByIdDesc(proposalId, ApprovalStatus.PENDING)
+                    .filter(approval -> !publishPolicy.isPast(approval.getExpiresAt(),
+                            clock.roomNow(complaint.getRoomId())))
                     .map(approval -> String.valueOf(approval.getId()))
                     .orElse(null);
             // 게시 전에는 투표 ID가 없다

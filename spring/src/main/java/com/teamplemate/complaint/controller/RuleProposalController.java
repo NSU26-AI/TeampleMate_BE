@@ -1,18 +1,20 @@
 /*
- * 고충 처리용 내부 API(A105 send_private_message, A106 규칙 초안 저장, A107 독립 검토). 권한은 AGENT_SERVICE.
+ * 고충 처리용 내부 API(A105 send_private_message, A106 규칙 초안 저장, A107 독립 검토, A108 승인 대기). 권한은 AGENT_SERVICE.
  *
  * 누가 부르나: AI 서버. 서비스 토큰은 InternalServiceTokenFilter가 먼저 확인한다.
- * 무엇을 부르나: PrivateReplyService, RuleProposalService, ProposalReviewService. 실행 권한은 서비스가 확인한다.
+ * 무엇을 부르나: PrivateReplyService, RuleProposalService, ProposalReviewService, ApprovalService. 실행 권한은 서비스가 확인한다.
  * A105(쓰기 도구)와 A107(review_proposal, 읽기 도구)은 @AgentTool이라 한도를 차감한다.
- * A106은 도구가 아닌 그래프 단계다(API 명세 A106).
+ * A106과 A108은 도구가 아닌 그래프 단계다(API 명세 A106).
  */
 package com.teamplemate.complaint.controller;
 
+import com.teamplemate.complaint.dto.ApprovalResponseDto;
 import com.teamplemate.complaint.dto.PrivateReplyRequest;
 import com.teamplemate.complaint.dto.ProposalDraftRequest;
 import com.teamplemate.complaint.dto.ProposalKeyRequest;
 import com.teamplemate.complaint.dto.ProposalResponse;
 import com.teamplemate.complaint.dto.ReviewResultResponse;
+import com.teamplemate.complaint.service.ApprovalService;
 import com.teamplemate.complaint.service.PrivateReplyService;
 import com.teamplemate.complaint.service.ProposalReviewService;
 import com.teamplemate.complaint.service.RuleProposalService;
@@ -38,8 +40,11 @@ public class RuleProposalController {
 
     private final ProposalReviewService reviews;
 
+    private final ApprovalService approvals;
+
     public RuleProposalController(PrivateReplyService privateReplies, RuleProposalService proposals,
-            ProposalReviewService reviews) {
+            ProposalReviewService reviews, ApprovalService approvals) {
+        this.approvals = approvals;
         this.reviews = reviews;
         this.privateReplies = privateReplies;
         this.proposals = proposals;
@@ -72,5 +77,14 @@ public class RuleProposalController {
             @RequestHeader("Idempotency-Key") @NotBlank String idempotencyKey,
             @RequestBody @Valid ProposalKeyRequest request) {
         return reviews.review(proposalId, request);
+    }
+
+    /** A108. Idempotency-Key는 필수지만 아직 저장하지 않는다(#23). */
+    @PostMapping("/rule-proposals/{proposalId}/approval-requests")
+    @ResponseStatus(HttpStatus.CREATED)
+    public ApprovalResponseDto requestApproval(@PathVariable long proposalId,
+            @RequestHeader("Idempotency-Key") @NotBlank String idempotencyKey,
+            @RequestBody @Valid ProposalKeyRequest request) {
+        return approvals.request(proposalId, request);
     }
 }

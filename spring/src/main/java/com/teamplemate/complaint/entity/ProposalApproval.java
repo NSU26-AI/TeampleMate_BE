@@ -1,10 +1,12 @@
 /*
  * 제보자에게 받는 게시 동의(ERD proposal_approvals). 정확히 어느 버전·내용에 대한 동의인지 함께 적는다.
- * 지금은 요청(PENDING)을 만드는 것까지다. 응답·만료 전이는 승인 응답 작업에서 추가한다.
+ * 상태: PENDING -> APPROVED / REJECTED / EXPIRED. 한 번 끝난 요청은 다시 바뀌지 않는다.
  */
 package com.teamplemate.complaint.entity;
 
 import com.teamplemate.shared.entity.BaseEntity;
+import com.teamplemate.shared.error.ApiException;
+import com.teamplemate.shared.error.ErrorCode;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -58,6 +60,33 @@ public class ProposalApproval extends BaseEntity {
         approval.status = ApprovalStatus.PENDING;
         approval.expiresAt = expiresAt;
         return approval;
+    }
+
+    /**
+     * 제보자의 결정을 기록한다. PENDING에서만 된다. 기한이 지났는지는 부르는 서비스가 먼저 확인한다.
+     *
+     * @param decision APPROVED 또는 REJECTED
+     * @param at       응답 시각(방 시계)
+     */
+    public void respond(ApprovalStatus decision, Instant at) {
+        if (decision != ApprovalStatus.APPROVED && decision != ApprovalStatus.REJECTED) {
+            throw new IllegalArgumentException("응답은 승인이나 거절이어야 합니다");
+        }
+        requirePending();
+        this.status = decision;
+        this.respondedAt = at;
+    }
+
+    /** 기한 안에 답이 없어 끝낸다. PENDING에서만 된다. 응답이 아니라서 respondedAt은 비워 둔다. */
+    public void expire() {
+        requirePending();
+        this.status = ApprovalStatus.EXPIRED;
+    }
+
+    private void requirePending() {
+        if (status != ApprovalStatus.PENDING) {
+            throw new ApiException(ErrorCode.INVALID_STATE);
+        }
     }
 
     public long getProposalId() {

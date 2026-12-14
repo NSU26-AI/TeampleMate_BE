@@ -39,6 +39,18 @@ public interface RuleProposalRepository extends JpaRepository<RuleProposal, Long
     @Query("select p from RuleProposal p where p.id = :id")
     Optional<RuleProposal> findByIdForUpdate(long id);
 
+    /** 잠금 순서(고충 -> 제안)를 지키려고, 제안 행을 읽지 않고 연결된 고충만 먼저 확인하는 값. */
+    interface Link {
+        /** 함께 읽는다. 읽는 값이 모두 null이면 Spring Data가 "행 없음"(빈 Optional)으로 돌려주기 때문이다. */
+        Long getId();
+
+        /** 데이터 패턴 제안이면 null. */
+        Long getComplaintId();
+    }
+
+    /** 이 방의 제안이면 값이 있다. */
+    Optional<Link> findLinkByIdAndRoomId(long id, long roomId);
+
     /** 이 고충에서 나온 제안. 고충 하나에 제안은 하나다(uq_rule_proposals_complaint). */
     Optional<RuleProposal> findByComplaintId(long complaintId);
 
