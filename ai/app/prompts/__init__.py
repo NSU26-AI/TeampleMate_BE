@@ -5,7 +5,7 @@
 돌았는지"를 알 수 있다 (ai.md 7절). DB 마이그레이션 파일과 같은 방식이다.
 
 `__init__.py`는 폴더를 import할 수 있는 패키지로 만드는 파일이다.
-지금 있는 파일은 검토 에이전트의 review.v1.md 하나다.
+지금 있는 파일은 검토 에이전트의 review.v1.md와 고충 분류의 classify.v1.md다.
 """
 
 from dataclasses import dataclass
