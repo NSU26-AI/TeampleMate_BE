@@ -31,7 +31,8 @@ logger = logging.getLogger(__name__)
 
 # 모델 호출 한 번의 시간 제한(ms). SDK 기본값은 제한이 없어 응답 없는 호출이 Spring의
 # 요청을 계속 붙잡는다. SDK는 retry_options를 주지 않으면 재시도하지 않으므로, 이 값이
-# 호출 한 번의 대기 한도다 (LLMClient의 형식 오류 재시도까지 하면 최대 두 번)
+# 호출 한 번의 대기 한도다. 다시 부르는 것은 LLMClient뿐이다(형식 오류 1회, 도구 선택의
+# 429는 30초 뒤 요청당 1회). 여기에 retry_options를 주면 재시도가 겹치므로 주지 않는다
 _GENAI_TIMEOUT_MS = 30_000
 
 
