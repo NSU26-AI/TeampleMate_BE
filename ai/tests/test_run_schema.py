@@ -189,3 +189,10 @@ def test_thread가_공개_범위와_어긋나면_거절한다(overrides: dict[st
     """팀 실행이 1:1 체크포인트를 쓰거나 다른 제보자 thread로 가는 것을 막는다."""
     with pytest.raises(ValidationError):
         RunRequest.model_validate(_body(**overrides))
+
+
+def test_context의_nowAt은_문자열_그대로_받는다() -> None:
+    """Spring→AI 계약: claim이 넣는 nowAt(서버 현재 시각)이 context에 실려 와도 요청이 검증을 통과한다."""
+    request = RunRequest.model_validate(_body(context={"nowAt": "2026-12-14T11:00:00Z"}))
+
+    assert request.context == {"nowAt": "2026-12-14T11:00:00Z"}

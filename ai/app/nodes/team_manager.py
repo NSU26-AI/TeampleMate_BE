@@ -24,7 +24,7 @@ from app.tools.client import SpringToolClient
 from app.tools.registry import tools_for
 
 # 프롬프트로 들어갈 수 있는 context 키. 이 밖의 키(고충 원문 등)는 조용히 버린다
-_ALLOWED_CONTEXT_KEYS: tuple[str, ...] = ("taskId", "replyMessageId", "replyText", "memberId")
+_ALLOWED_CONTEXT_KEYS: tuple[str, ...] = ("taskId", "replyMessageId", "replyText", "memberId", "nowAt")
 # 값 길이 상한(글자 수). 긴 답장이 프롬프트를 채우거나 지시문을 끼워 넣는 것을 줄인다
 # 상한은 이스케이프 전 원문 기준이다. json.dumps 뒤에는 개행·따옴표·제어문자 이스케이프로 늘어난다(최대 약 6배, \uXXXX 기준. 의도된 값)
 _MAX_CONTEXT_VALUE_LENGTH = 2000
@@ -33,6 +33,11 @@ TEAM_MANAGER_PROMPT_VERSION = 1
 # ID 자리의 키는 Spring과 같은 ID 형식만 통과한다(긴 문장이 ID 자리에 오는 것을 막는다)
 _ID_KEYS: tuple[str, ...] = ("taskId", "replyMessageId", "memberId")
 _ID_PATTERN = re.compile(r"[1-9][0-9]{0,17}")
+# nowAt은 Spring이 방 시계로 찍어 보내는 서버의 현재 시각이다. 모델이 투표 마감(closesAt)과
+# 미루기 날짜(newDueAt)를 "지금보다 뒤"로 정하는 유일한 기준이라, 형식을 엄격히 검사해 통과시킨다.
+# offset을 포함한 ISO 8601만 허용한다(예: 2026-12-14T11:00:00Z, 2026-12-14T20:00:00+09:00).
+# [0-9]를 쓰는 이유: \d는 다른 문자권의 숫자도 받는다. fullmatch라 개행 같은 꼬리도 거절한다
+_NOW_AT_PATTERN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})")
 # 프로세스 하나가 공유하는 기본 잠금. locks를 생략해도 같은 thread가 직렬로 실행된다
 _DEFAULT_LOCKS = ThreadLocks()
 
@@ -42,7 +47,7 @@ class UnsupportedRunError(Exception):
 
 
 def _filter_context(context: dict[str, str]) -> dict[str, str]:
-    """허용 키만 남긴다. ID 키는 ID 형식이 아니면 버리고, replyText는 2000자까지 자른다.
+    """허용 키만 남긴다. ID 키는 ID 형식이 아니면, nowAt은 offset 포함 ISO 8601이 아니면 버리고, replyText는 2000자까지 자른다.
 
     허용 키 순서를 고정해 입력이 항상 같게 한다.
     """
@@ -53,6 +58,10 @@ def _filter_context(context: dict[str, str]) -> dict[str, str]:
         value = context[key]
         if key in _ID_KEYS:
             if not _ID_PATTERN.fullmatch(value):
+                continue
+        elif key == "nowAt":
+            # 시각 형식이 아니면 버린다(문장이나 개행이 들어가 지시문처럼 읽히는 것을 막는다)
+            if not _NOW_AT_PATTERN.fullmatch(value):
                 continue
         else:
             value = value[:_MAX_CONTEXT_VALUE_LENGTH]
