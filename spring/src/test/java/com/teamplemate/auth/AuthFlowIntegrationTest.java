@@ -222,6 +222,8 @@ class AuthFlowIntegrationTest {
         mvc.perform(post("/api/v1/rooms").header("Authorization", "Bearer " + access)
                         .header("Idempotency-Key", key).contentType("application/json").content(body))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.id").value(roomId));
+        mvc.perform(get("/api/v1/rooms/" + roomId + "/tasks").header("Authorization", "Bearer " + access))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items").isArray());
     }
 
     @Test void authenticationErrorsUseCommonBodyAndNoStore() throws Exception {
