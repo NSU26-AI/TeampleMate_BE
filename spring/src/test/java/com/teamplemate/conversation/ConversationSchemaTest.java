@@ -135,8 +135,8 @@ class ConversationSchemaTest {
     // ---------------------------------------------------------------- messages
 
     @Test
-    @DisplayName("메시지 순번은 방 안에서 겹치지 않는다(room_id + sequence)")
-    void messageSequenceIsUniqueInRoom() {
+    @DisplayName("팀 메시지 순번은 방 안에서 겹치지 않는다(room_id + sequence)")
+    void teamMessageSequenceIsUniqueInRoom() {
         long roomId = newRoom();
         insertMessage(roomId, 1);
 
