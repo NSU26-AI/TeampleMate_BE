@@ -183,18 +183,26 @@ class RoomPortAdapter implements RoomPort {
 - **비밀값을 코드, 로그, 커밋, 이슈에 넣지 않습니다.**
 
 ## 9. 실행 방법
-저장소 루트에서 실행합니다.
+
+Java 21과 Docker가 필요합니다. 저장소 루트에서 실행합니다.
 
 ```bash
-cp spring/.env.example spring/.env           # 복사한 뒤 spring/.env의 DB_PASSWORD를 채웁니다
-set -a; source spring/.env; set +a           # Spring은 .env를 읽지 않으므로 셸에 환경변수로 넣습니다
-docker compose up -d postgres                # pgvector/pgvector 이미지
-
-(cd spring && ./gradlew test && ./gradlew bootRun)
-(cd ai && uv run pytest && uv run uvicorn app.main:app --reload)
+cp spring/.env.example spring/.env  # DB_PASSWORD 입력
+./scripts/db-up.sh                  # PostgreSQL 준비 및 공통 Flyway 마이그레이션 적용
 ```
 
-- `./gradlew test`에는 Docker가 필요합니다. 통합 테스트가 Testcontainers로 PostgreSQL 컨테이너를 띄웁니다.
+DB만 준비할 때는 카카오 키가 필요하지 않습니다. 팀원 모두 같은 Git 커밋을 사용합니다. 포트 설정, 기존 DB 적용, 이력 확인은 [팀 공통 로컬 DB 안내](LOCAL_DATABASE.md)를 참고합니다.
+
+API를 실행할 때는 카카오·인증 설정도 채웁니다.
+
+```bash
+set -a; source spring/.env; set +a
+(cd spring && ./gradlew bootRun)
+(cd ai && uv run uvicorn app.main:app --reload)
+```
+
+- 카카오 콘솔 설정과 인증 테스트는 [Spring 실행 안내](spring/README.md)를 참고합니다.
+- `./gradlew test`는 Testcontainers를 사용하므로 Docker가 필요합니다.
 - `.env`는 git에 올라가지 않습니다.
 
 ## 10. 협업 규칙
