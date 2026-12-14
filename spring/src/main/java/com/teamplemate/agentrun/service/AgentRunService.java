@@ -31,6 +31,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -44,12 +45,15 @@ public class AgentRunService {
     private final AgentRunRepository runs;
     private final AgentStepRepository steps;
     private final RoomClockPort clock;
+    // 실행을 새로 만들었을 때 RunQueued 이벤트를 내는 데 쓴다(커밋 뒤 워커가 받는다)
+    private final ApplicationEventPublisher publisher;
 
     // JPA의 1차 캐시에 있는 객체를 DB 값으로 다시 읽을 때(refresh) 쓴다
     private final EntityManager entityManager;
 
     public AgentRunService(AgentRunRepository runs, AgentStepRepository steps, RoomClockPort clock,
-            EntityManager entityManager) {
+            EntityManager entityManager, ApplicationEventPublisher publisher) {
+        this.publisher = publisher;
         this.entityManager = entityManager;
         this.runs = runs;
         this.steps = steps;
@@ -64,8 +68,8 @@ public class AgentRunService {
     @Transactional
     public long start(long roomId, TriggerType trigger, String triggerKey) {
         return runs.findByRoomIdAndTriggerKindAndTriggerKey(roomId, trigger, triggerKey)
-                .orElseGet(() -> runs.save(AgentRun.queue(roomId, trigger, triggerKey, RunVisibility.TEAM, null)))
-                .getId();
+                .map(AgentRun::getId)
+                .orElseGet(() -> queue(AgentRun.queue(roomId, trigger, triggerKey, RunVisibility.TEAM, null)));
     }
 
     /**
@@ -76,9 +80,16 @@ public class AgentRunService {
     @Transactional
     public long startPrivate(long roomId, TriggerType trigger, String triggerKey, long memberId) {
         return runs.findByRoomIdAndTriggerKindAndTriggerKey(roomId, trigger, triggerKey)
-                .orElseGet(() -> runs.save(
-                        AgentRun.queue(roomId, trigger, triggerKey, RunVisibility.PRIVATE, memberId)))
-                .getId();
+                .map(AgentRun::getId)
+                .orElseGet(() -> queue(
+                        AgentRun.queue(roomId, trigger, triggerKey, RunVisibility.PRIVATE, memberId)));
+    }
+
+    /** 새 실행을 저장하고, ID가 확정된 뒤 RunQueued를 낸다(기존 실행을 돌려줄 때는 부르지 않는다). */
+    private long queue(AgentRun run) {
+        long id = runs.save(run).getId();
+        publisher.publishEvent(new RunQueued(id));
+        return id;
     }
 
     /**
@@ -113,8 +124,11 @@ public class AgentRunService {
      * (도구 한도 초과나 승인 대기 상태를 정상 종료 보고가 덮어쓰면 안 된다).
      * 예외로 ERROR는 QUEUED도 FAILED로 닫는다: 스레드풀이 가득 차 시작도 못 한 실행을 남기지 않으려는 것이다.
      * 종료 시각은 방 시계로 적는다.
+     *
+     * REQUIRES_NEW: 리스너가 AFTER_COMMIT 단계에서 부를 때, 일반 REQUIRED는 이미 끝난 트랜잭션에 합류해
+     * 변경이 커밋되지 않는다. 항상 새 트랜잭션으로 커밋한다.
      */
-    @Transactional
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void finish(long runId, RunOutcome outcome) {
         Optional<AgentRun> found = runs.findById(runId);
         if (found.isEmpty()) {
@@ -129,11 +143,13 @@ public class AgentRunService {
             return;
         }
         Instant now = clock.roomNow(run.getRoomId());
-        switch (outcome) {
-            case COMPLETED -> run.markSucceeded(now);
-            case TOOL_BUDGET_EXCEEDED -> run.markLimited(now);
-            case TOOL_RESULT_UNKNOWN, ERROR -> run.markFailed(now);
-        }
+        // switch 식: RunOutcome에 값이 추가되면 모든 경우를 다루지 않아 컴파일 오류가 난다
+        Runnable close = switch (outcome) {
+            case COMPLETED -> () -> run.markSucceeded(now);
+            case TOOL_BUDGET_EXCEEDED -> () -> run.markLimited(now);
+            case TOOL_RESULT_UNKNOWN, ERROR -> () -> run.markFailed(now);
+        };
+        close.run();
     }
 
     /**

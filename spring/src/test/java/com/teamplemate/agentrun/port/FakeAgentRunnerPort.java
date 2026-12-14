@@ -6,15 +6,15 @@ package com.teamplemate.agentrun.port;
 
 import com.teamplemate.agentrun.service.RunLaunch;
 import com.teamplemate.agentrun.service.RunOutcome;
-import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 public final class FakeAgentRunnerPort implements AgentRunnerPort {
 
-    private final List<RunLaunch> launches = new ArrayList<>();
+    private final List<RunLaunch> launches = new CopyOnWriteArrayList<>();
 
-    private RunResult result = new RunResult(RunOutcome.COMPLETED);
-    private RuntimeException failure;
+    private volatile RunResult result = new RunResult(RunOutcome.COMPLETED);
+    private volatile RuntimeException failure;
 
     /** 이후 호출은 주어진 결과를 돌려준다. 지정한 예외는 지워진다. */
     public void returns(RunOutcome outcome) {
