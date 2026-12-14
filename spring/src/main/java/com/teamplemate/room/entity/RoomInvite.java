@@ -31,6 +31,10 @@ public class RoomInvite {
 
     public Long getId() { return id; }
     public String tokenHash() { return tokenHash; }
+    public long roomId() { return roomId; }
+    public boolean isExpiredOrRevoked(Instant now) {
+        return revokedAt != null || !expiresAt.isAfter(now);
+    }
 
     public void revoke(Instant now) {
         if (revokedAt == null) {
