@@ -501,3 +501,26 @@ def test_막힘_갈래는_연결할_팀원을_넣고_투표를_만들지_않는�
     assert "create_reassign_vote" not in blocked
     assert "create_reassign_vote" in _reply_branch("CANNOT")
     assert "connectedMemberId" not in _reply_branch("CANNOT")
+
+
+def test_HOURLY는_질문_한도에_걸리면_다른_담당자의_다음_할_일에_묻는다() -> None:
+    """list_risky_tasks는 점수순이고 오늘 질문 여부를 거르지 않아, 첫 번째만 보면 다른 팀원이 질문을 못 받는다."""
+    hourly = _trigger_paragraph("HOURLY")
+
+    for keyword in ("FOLLOWUP_LIMIT", "목록 순서", "담당자가 다른", "거절 포함 최대 3번"):
+        assert keyword in hourly
+
+
+def test_막힘_갈래는_그_분야를_할_줄_아는_팀원만_연결한다() -> None:
+    """기획서: 그 분야를 할 줄 아는 팀원 연결. rank_assignees의 factors.skillMatch가 근거다."""
+    blocked = _reply_branch("BLOCKED")
+
+    assert "factors.skillMatch" in blocked and "1 이상" in blocked
+
+
+def test_트리거별_오류_행동이_공통_규칙보다_우선하고_답장_분류는_반드시_저장한다() -> None:
+    text = load_prompt("team_manager", 1).text
+
+    assert "트리거별 순서에 오류가 났을 때의 행동이 적혀 있으면 그것을 따릅니다" in text
+    intro = _trigger_paragraph("REPLY").split("  * ")[0]
+    assert "어떤 조회가 실패해도" in intro and "save_reply_class" in intro and "반드시" in intro

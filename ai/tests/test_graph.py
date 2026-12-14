@@ -1025,7 +1025,13 @@ async def test_형식이_깨진_값은_경로만_알리고_값은_담지_않는�
     fields = {f["field"]: f["message"] for f in json.loads(output)["error"]["fields"]}
     assert set(fields) == {"vote.options.0.newDueAt", "vote.options.1.targetMemberId",
                            "vote.options.2.remainingStepIds.1"}
-    assert all("키 자체를 생략" in message or "ID" in message for message in fields.values())
+    time_message = "offset을 포함한 ISO 8601 시각이어야 합니다. 해당 없는 필드면 키 자체를 생략합니다"
+    id_message = "값의 형식이 틀렸습니다. ID는 도구 결과의 숫자 문자열을 그대로 쓰고, 글은 비워 두지 않습니다"
+    assert fields == {
+        "vote.options.0.newDueAt": time_message,
+        "vote.options.1.targetMemberId": id_message,
+        "vote.options.2.remainingStepIds.1": id_message,
+    }
     assert _SECRET not in output
     assert "span" not in output
 
@@ -1059,3 +1065,31 @@ async def test_인자_오류_결과는_길이와_개수에_상한이_있다() ->
     assert len(fields) == 8
     assert all(len(f["field"]) <= 100 and len(f["message"]) <= 200 for f in fields)
     assert len(output) < 3000
+
+
+async def test_거절된_투표를_고쳐_다시_부르면_실행한다() -> None:
+    """안내를 받은 모델이 인자를 고치면 같은 실행에서 투표가 만들어진다."""
+    from app.graphs.team_manager import build_team_manager_graph
+    from app.tools.registry import TOOLS
+
+    broken = {k: v for k, v in _REDUCE.items() if k != "newStepTexts"}
+    execute = FakeExecute()
+    graph = build_team_manager_graph(
+        decide=FakeDecide(
+            ("create_reassign_vote", _bad_vote(_POSTPONE, _HANDOVER, broken)),
+            ("create_reassign_vote", _bad_vote(_POSTPONE, _HANDOVER, _REDUCE)),
+        ),
+        tools=[TOOLS["create_reassign_vote"]],
+        execute=execute,
+        checkpointer=InMemorySaver(),
+    )
+
+    state = await _start(graph)
+
+    outputs = _outputs(state)
+    assert "TOOL_ARGS_INVALID" in outputs["call_1"]
+    assert json.loads(outputs["call_2"]) == {"ok": True}
+    assert execute.names == ["create_reassign_vote"]
+    assert execute.steps == [2]
+    assert state["write_call_count"] == 2
+    assert state["stop_reason"] == "COMPLETED"

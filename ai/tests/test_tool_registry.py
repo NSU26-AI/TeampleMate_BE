@@ -29,10 +29,7 @@ EXPECTED_WRITE = {
 }
 
 EXPECTED_TRIGGER_TOOLS = {
-    "HOURLY": {
-        "list_risky_tasks", "get_task_detail", "get_member_workload",
-        "rank_assignees", "send_message", "create_reassign_vote",
-    },
+    "HOURLY": {"list_risky_tasks", "get_task_detail", "send_message"},
     "REPLY": {
         "get_task_detail", "get_member_workload", "rank_assignees",
         "save_reply_class", "send_message", "create_reassign_vote",

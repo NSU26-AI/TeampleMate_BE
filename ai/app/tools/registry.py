@@ -67,11 +67,8 @@ TOOLS: dict[str, ToolSpec] = dict([
 
 # 트리거 -> 허용 도구 이름. 순서는 모델에 노출하는 순서다
 TRIGGER_TOOLS: dict[str, tuple[str, ...]] = {
-    # 매시간 점검: 위험 할 일을 찾아 질문하거나 투표를 만든다
-    "HOURLY": (
-        "list_risky_tasks", "get_task_detail", "get_member_workload",
-        "rank_assignees", "send_message", "create_reassign_vote",
-    ),
+    # 매시간 점검: 위험 할 일을 찾아 질문까지만 한다. 재배분 투표는 답장 실행에서 만든다
+    "HOURLY": ("list_risky_tasks", "get_task_detail", "send_message"),
     # 팀원 답장: 답장을 분류하고 후속 조치를 한다
     "REPLY": (
         "get_task_detail", "get_member_workload", "rank_assignees",
