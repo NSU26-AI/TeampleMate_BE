@@ -21,8 +21,8 @@ from typing import Annotated, Self
 
 from pydantic import (
     AwareDatetime,
-    BeforeValidator,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     model_validator,
@@ -45,6 +45,8 @@ _ReasonSummary = Annotated[
 
 # 인자 모델 공통 설정: 정의하지 않은 필드를 거절하고, JSON으로 내보낼 때 camelCase를 쓴다
 _CONFIG = ConfigDict(extra="forbid", serialize_by_alias=True)
+
+
 def _require_iso_string(value: object) -> object:
     """시각은 문자열만 받는다. 정수(unix time)는 pydantic이 시각으로 바꿔 받으므로 먼저 막는다."""
     if not isinstance(value, str):

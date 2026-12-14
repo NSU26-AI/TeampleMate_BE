@@ -400,9 +400,11 @@ def test_create_reassign_vote_중첩_객체의_알_수_없는_필드도_거절�
     vote = _MINIMAL["create_reassign_vote"]["vote"]
     with pytest.raises(ValidationError):
         _args("create_reassign_vote", vote={**vote, "extra": 1})
+    # 옵션 하나만 바꾸고 나머지 두 종류는 유효하게 채워(_vote), 거절 이유가 bogus뿐이게 한다
+    good_option = {"label": "a", "action": "POSTPONE", "newDueAt": _DUE}
+    _args("create_reassign_vote", vote=_vote(good_option))  # 대조군: bogus가 없으면 통과
     with pytest.raises(ValidationError):
-        _args("create_reassign_vote",
-              vote={**vote, "options": [{"label": "a", "action": "POSTPONE", "newDueAt": "2026-12-17T18:00:00+09:00", "bogus": 1}]})
+        _args("create_reassign_vote", vote=_vote({**good_option, "bogus": 1}))
 
 
 def test_create_reassign_vote_필수_필드_누락은_거절한다():
@@ -414,11 +416,15 @@ def test_create_reassign_vote_필수_필드_누락은_거절한다():
         vote = {k: v for k, v in base.items() if k != missing}
         with pytest.raises(ValidationError):
             _args("create_reassign_vote", vote=vote)
+    # label 누락, action 누락, 공백 label. 나머지 두 종류는 _vote가 유효하게 채우므로
+    # 거절 이유는 오직 그 옵션의 필드 때문이다
     for bad_option in ({"action": "POSTPONE", "newDueAt": _DUE}, {"label": "a"},
                        {"label": " ", "action": "POSTPONE", "newDueAt": _DUE}):
         with pytest.raises(ValidationError):
-            _args("create_reassign_vote", vote={**base, "options": [bad_option]})
-
+            _args("create_reassign_vote", vote=_vote(bad_option))
+    # 대조군: 같은 모양에서 문제 필드를 고치면 통과한다
+    _args("create_reassign_vote",
+          vote=_vote({"label": "a", "action": "POSTPONE", "newDueAt": _DUE}))
 
 
 _FILLERS = {
