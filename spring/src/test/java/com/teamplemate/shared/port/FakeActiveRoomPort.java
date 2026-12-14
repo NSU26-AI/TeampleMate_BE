@@ -1,7 +1,7 @@
 /*
  * 테스트용 ActiveRoomPort. 정기 점검(HOURLY) 대상이 되는 활성 방 목록을 미리 넣어 둔다.
  * 넣은 순서를 그대로 돌려주므로, 앞 방의 실패가 뒤 방에 번지지 않는지(방별 예외 격리) 순서로 확인할 수 있다.
- * 기본값은 빈 목록이다(실제 기본 어댑터 UnavailableActiveRoomAdapter와 같다).
+ * 기본값은 빈 목록이다(열린 방이 하나도 없는 상태와 같다).
  */
 package com.teamplemate.shared.port;
 

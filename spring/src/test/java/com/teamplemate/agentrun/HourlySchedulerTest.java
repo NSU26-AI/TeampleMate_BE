@@ -1,6 +1,6 @@
 /*
  * 정기 점검(HOURLY) 실행 생성의 수용 기준을 고정하는 통합 테스트(이슈 #34 작업 7).
- * 대상: HourlyRunScheduler.runHourly(), ActiveRoomPort(A 소유 포트)와 기본 어댑터 UnavailableActiveRoomAdapter.
+ * 대상: HourlyRunScheduler.runHourly(), ActiveRoomPort(A 소유 포트, 테스트에서는 Fake).
  * 기준: task-7-brief(방마다 start(roomId, HOURLY, 방 시계 기준 정각 ISO 문자열)), CLAUDE.md 7절(시연 재현성).
  *
  * 막으려는 것: 같은 시각의 점검이 실행을 중복 생성하는 일, 한 방의 오류가 다른 방의 점검을 막는 일,
@@ -17,7 +17,6 @@ import com.teamplemate.PostgresTestConfig;
 import com.teamplemate.agentrun.service.HourlyRunScheduler;
 import com.teamplemate.shared.port.FakeActiveRoomPort;
 import com.teamplemate.shared.port.FakeRoomClockPort;
-import com.teamplemate.shared.port.UnavailableActiveRoomAdapter;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.List;
@@ -45,16 +44,14 @@ class HourlySchedulerTest {
     private final HourlyRunScheduler scheduler;
     private final FakeActiveRoomPort activeRooms;
     private final FakeRoomClockPort clock;
-    private final UnavailableActiveRoomAdapter defaultAdapter;
 
     @Autowired
     HourlySchedulerTest(JdbcTemplate jdbc, HourlyRunScheduler scheduler, FakeActiveRoomPort activeRooms,
-            FakeRoomClockPort clock, UnavailableActiveRoomAdapter defaultAdapter) {
+            FakeRoomClockPort clock) {
         this.jdbc = jdbc;
         this.scheduler = scheduler;
         this.activeRooms = activeRooms;
         this.clock = clock;
-        this.defaultAdapter = defaultAdapter;
     }
 
     @BeforeEach
@@ -147,13 +144,7 @@ class HourlySchedulerTest {
     }
 
     @Test
-    @DisplayName("ActiveRoomPort 기본 구현(UnavailableActiveRoomAdapter)은 빈 목록이다")
-    void defaultAdapterReturnsNoRooms() {
-        assertThat(defaultAdapter.activeRoomIds()).isEmpty();
-    }
-
-    @Test
-    @DisplayName("활성 방이 없으면(기본 어댑터와 같은 빈 목록) 실행이 하나도 생기지 않는다")
+    @DisplayName("활성 방이 없으면(빈 목록) 실행이 하나도 생기지 않는다")
     void noActiveRoomsCreatesNoRuns() {
         activeRooms.clear();
 

@@ -21,7 +21,6 @@ import com.teamplemate.complaint.port.AttendancePort;
 import com.teamplemate.complaint.port.FakeAttendancePort;
 import com.teamplemate.complaint.port.FakeMemberNamePort;
 import com.teamplemate.complaint.port.FakeRoomSettingsPort;
-import com.teamplemate.complaint.port.RoomSettingsPort;
 import com.teamplemate.conversation.port.FakePushPort;
 import com.teamplemate.shared.error.ApiException;
 import com.teamplemate.shared.error.ErrorCode;
@@ -834,15 +833,11 @@ class RuleProposalApiTest {
     // ---------------------------------------------------------------------------
 
     @Test
-    @DisplayName("임시 RoomSettingsPort는 배치 시각 21:00, 임시 AttendancePort는 503이다")
+    @DisplayName("임시 AttendancePort는 503이다")
     void temporaryAdapters() {
-        List<RoomSettingsPort> realSettings = context.getBeansOfType(RoomSettingsPort.class).values().stream()
-                .filter(bean -> !(bean instanceof FakeRoomSettingsPort)).toList();
         List<AttendancePort> realAttendance = context.getBeansOfType(AttendancePort.class).values().stream()
                 .filter(bean -> !(bean instanceof FakeAttendancePort)).toList();
 
-        assertThat(realSettings).hasSize(1);
-        assertThat(realSettings.getFirst().complaintBatchTime(ROOM)).isEqualTo(LocalTime.of(21, 0));
         assertThat(realAttendance).hasSize(1);
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> realAttendance.getFirst().countLate(ROOM, NOW))
                 .isInstanceOfSatisfying(ApiException.class,

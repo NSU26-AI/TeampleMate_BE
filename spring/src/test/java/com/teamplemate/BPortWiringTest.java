@@ -12,10 +12,8 @@ import com.teamplemate.conversation.port.MilestonePort;
 import com.teamplemate.shared.error.ApiException;
 import com.teamplemate.shared.error.BApiExceptionHandler;
 import com.teamplemate.shared.error.ErrorCode;
-import com.teamplemate.shared.port.RoomClockPort;
 import com.teamplemate.task.port.AssigneeCandidatePort;
 import java.time.Instant;
-import java.time.ZoneId;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -42,20 +40,6 @@ class BPortWiringTest {
         assertThatThrownBy(() -> port.findActiveProfiles(1L, Instant.parse("2026-12-20T00:00:00Z")))
                 .isInstanceOfSatisfying(ApiException.class,
                         e -> assertThat(e.code()).isEqualTo(ErrorCode.DEPENDENCY_UNAVAILABLE));
-    }
-
-    @Test
-    @DisplayName("A 연동 전 방 시각은 서버 시각과 Asia/Seoul")
-    void roomClockFollowsServer() {
-        RoomClockPort port = context.getBean(RoomClockPort.class);
-
-        // 서버 시각 자체가 기준이라 고정할 수 없으므로, 호출 앞뒤 시각 사이인지 확인한다
-        Instant before = Instant.now();
-        Instant now = port.roomNow(1L);
-        Instant after = Instant.now();
-
-        assertThat(now).isBetween(before, after);
-        assertThat(port.roomZone(1L)).isEqualTo(ZoneId.of("Asia/Seoul"));
     }
 
     @Test
