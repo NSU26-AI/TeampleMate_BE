@@ -40,6 +40,7 @@ from app.deps import (
 )
 from app.errors import ApiError, get_request_id, register_error_handlers
 from app.graphs.locks import ThreadLocks
+from app.graphs.team_manager import RunConflictError
 from app.llm.client import ExtractionFailedError, LLMClient
 from app.nodes.classifier import (
     CLASSIFY_PROMPT_VERSION,
@@ -53,7 +54,6 @@ from app.nodes.reviewer import (
 )
 from app.nodes.team_manager import (
     TEAM_MANAGER_PROMPT_VERSION,
-    RunConflictError,
     UnsupportedRunError,
     run_team_manager,
 )

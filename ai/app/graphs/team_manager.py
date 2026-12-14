@@ -50,6 +50,14 @@ _DECIDE = "decide"
 _EXECUTE = "execute"
 
 
+class RunConflictError(ValueError):
+    """실행을 시작·재개할 수 없는 상태다(이미 쓴 run_id, 다른 방의 thread 등). API는 409로 알린다.
+
+    사전검사에서만 직접 던진다. 그래프 안에서 난 다른 ValueError와 구분하기 위한 전용 예외다.
+    ValueError를 상속해 ValueError를 기대하던 기존 호출자도 그대로 잡힌다.
+    """
+
+
 class TeamManagerState(TypedDict):
     """한 번 실행하는 동안 노드들이 함께 보는 상태. 체크포인트에 그대로 저장된다.
 
@@ -279,20 +287,20 @@ async def start_run(
         실행이 끝난 뒤의 상태 (stop_reason으로 왜 끝났는지 확인)
 
     Raises:
-        ValueError: run_id가 비었거나, thread가 그 방 것이 아니거나, 이미 쓴 run_id
+        RunConflictError: run_id가 비었거나, thread가 그 방 것이 아니거나, 이미 쓴 run_id
     """
     if not run_id:
-        raise ValueError("run_id가 비었습니다")
+        raise RunConflictError("run_id가 비었습니다")
     # 다른 방의 thread에 이 방의 실행을 섞는 것을 막는다
     if not room_id or not belongs_to_room(thread_id, room_id):
-        raise ValueError("thread_id가 그 방의 thread가 아닙니다")
+        raise RunConflictError("thread_id가 그 방의 thread가 아닙니다")
 
     config = _config(thread_id)
     # 이 thread에 저장돼 있는 마지막 상태를 읽는다
     snapshot = await graph.aget_state(config)
     started = list(snapshot.values.get("started_run_ids", []))
     if run_id in started:
-        raise ValueError("이 thread에서 이미 시작한 run_id입니다")
+        raise RunConflictError("이 thread에서 이미 시작한 run_id입니다")
 
     # started_run_ids를 뺀 모든 칸을 새 값으로 채우므로 이전 실행의 값이 남지 않는다
     initial: TeamManagerState = {
@@ -316,11 +324,11 @@ async def resume_run(graph: Any, *, run_id: str, thread_id: str) -> dict[str, An
     """체크포인트에서 그 실행을 잇는다. 끝난 실행이면 다시 실행하지 않고 값을 돌려준다.
 
     Raises:
-        ValueError: 그 thread에 저장된 실행이 run_id와 다를 때
+        RunConflictError: 그 thread에 저장된 실행이 run_id와 다를 때
     """
     config = _config(thread_id)
     snapshot = await graph.aget_state(config)
     if not run_id or snapshot.values.get("run_id") != run_id:
-        raise ValueError("이 thread에 재개할 그 실행이 없습니다")
+        raise RunConflictError("이 thread에 재개할 그 실행이 없습니다")
     # 입력 대신 None을 주면 "새로 시작하지 말고 멈춘 곳부터"라는 뜻이다
     return await graph.ainvoke(None, config, durability="sync")

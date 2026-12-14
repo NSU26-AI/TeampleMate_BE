@@ -28,6 +28,7 @@ def _fake_open(saver: _Saver, failures: list[Exception] | None = None) -> Any:
 
     @asynccontextmanager
     async def _open(database_url: str) -> Any:
+        _open.calls += 1  # type: ignore[attr-defined]
         if pending:
             raise pending.pop(0)
         try:
@@ -35,6 +36,7 @@ def _fake_open(saver: _Saver, failures: list[Exception] | None = None) -> Any:
         finally:
             saver.closed = True
 
+    _open.calls = 0  # type: ignore[attr-defined]
     return _open
 
 
@@ -87,9 +89,8 @@ def test_시작_때_실패해도_첫_요청에서_다시_열어_복구한다(mon
     """처음 실패 → get_checkpointer가 재시도해 성공. 성공한 뒤에는 다시 열지 않는다."""
     saver = _Saver()
     monkeypatch.setenv("DATABASE_URL", _URL)
-    monkeypatch.setattr(
-        "app.deps.open_checkpointer", _fake_open(saver, [ConnectionError("x")])
-    )
+    fake = _fake_open(saver, [ConnectionError("x")])
+    monkeypatch.setattr("app.deps.open_checkpointer", fake)
     app = _app()
 
     import asyncio
@@ -106,6 +107,10 @@ def test_시작_때_실패해도_첫_요청에서_다시_열어_복구한다(mon
         first = asyncio.run(get_checkpointer(request, settings))
         assert first is saver
         assert asyncio.run(get_checkpointer(request, settings)) is saver
+        # 시작 때 1회 실패 + 재연결 1회. 성공한 뒤에는 다시 열지 않는다
+        assert fake.calls == 2
+    # 재연결로 열린 체크포인터도 앱 종료 때 닫힌다
+    assert saver.closed
 
 
 def test_다시_열기도_실패하면_503(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -156,4 +161,34 @@ def test_lifespan_없이도_get_thread_locks가_공용_잠금을_돌려준다() 
 
     bare = FastAPI()
     request = Request({"type": "http", "app": bare, "headers": []})
-    assert get_thread_locks(request) is get_thread_locks(request)
+    first = get_thread_locks(request)
+    assert first is get_thread_locks(request)
+    assert bare.state.thread_locks is first
+
+
+def test_동시_요청이_와도_체크포인터는_한_번만_열린다(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from fastapi import Request
+
+    from app.config import Settings
+    from app.deps import get_checkpointer
+
+    saver = _Saver()
+    fake = _fake_open(saver)
+    monkeypatch.setattr("app.deps.open_checkpointer", fake)
+    app = _app()
+    with TestClient(app):
+        request = Request({"type": "http", "app": app, "headers": []})
+        settings = Settings(database_url=_URL)
+
+        async def both() -> list[Any]:
+            return list(
+                await asyncio.gather(
+                    get_checkpointer(request, settings), get_checkpointer(request, settings)
+                )
+            )
+
+        results = asyncio.run(both())
+        assert results == [saver, saver]
+        assert fake.calls == 1

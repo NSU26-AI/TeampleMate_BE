@@ -723,3 +723,21 @@ def test_예상_못_한_예외는_500이고_메시지가_남지_않는다(
     assert _SECRET_REPLY not in response.text
     assert _SECRET_REPLY not in caplog.text
     assert "RuntimeError" in caplog.text
+
+
+def test_그래프_안에서_난_ValueError는_500이고_409가_아니다(overrides: dict[Any, Any]) -> None:
+    """모델 판단 중 난 ValueError는 사전검사 충돌(409)이 아니라 예상 못 한 오류(500)다.
+
+    막는 사고: 버그가 "이미 시작한 run_id" 409로 위장되어 Spring이 재시도 불가로 보는 것.
+    """
+
+    class Bad(FakeLLM):
+        async def choose_tool(self, **kwargs: Any) -> Any:
+            raise ValueError(_SECRET_REPLY)
+
+    client, _, _ = _client(overrides, llm=Bad())
+
+    response = client.post(_PATH, json=_payload(), headers=_AUTH)
+
+    _assert_error(response, 500, "INTERNAL_ERROR")
+    assert _SECRET_REPLY not in response.text

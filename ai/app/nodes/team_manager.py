@@ -37,13 +37,6 @@ _ID_PATTERN = re.compile(r"[1-9][0-9]{0,17}")
 _DEFAULT_LOCKS = ThreadLocks()
 
 
-class RunConflictError(ValueError):
-    """이미 시작한 run_id이거나 thread가 그 방 것이 아니다. Spring에는 409로 알린다.
-
-    ValueError를 상속해 기존에 ValueError를 기대하던 호출자도 그대로 잡힌다.
-    """
-
-
 class UnsupportedRunError(Exception):
     """아직 지원하지 않는 실행(고충 PRIVATE 실행은 다음 이슈 범위). Spring에는 422로 알린다."""
 
@@ -107,7 +100,7 @@ async def run_team_manager(
     Raises:
         UnknownTriggerError: 허용표에 없는 트리거 (LLM·Spring 호출 전에 올린다)
         UnsupportedRunError: PRIVATE 실행 (LLM·Spring 호출 전에 올린다)
-        RunConflictError(ValueError): thread가 그 방 것이 아니거나 이미 쓴 run_id
+        RunConflictError(app.graphs.team_manager, ValueError 하위): thread가 그 방 것이 아니거나 이미 쓴 run_id
     """
     # 검사 순서: 트리거 → visibility. 둘 다 아무것도 부르기 전에 거절한다
     tools = tools_for(request.trigger)
@@ -125,16 +118,14 @@ async def run_team_manager(
     )
     # 같은 thread의 실행은 한 번에 하나만 (체크포인트·step·멱등키가 겹치지 않게)
     async with (locks if locks is not None else _DEFAULT_LOCKS).guard(request.thread_id):
-        try:
-            final_state = await start_run(
-                graph,
-                run_id=request.run_id,
-                room_id=request.room_id,
-                thread_id=request.thread_id,
-                input_items=_first_input_items(request),
-            )
-        except ValueError as error:
-            # start_run의 ValueError는 run_id 재사용·thread 불일치뿐이다. 메시지는 고정 문장
-            raise RunConflictError(str(error)) from None
+        # 사전검사 실패는 start_run이 RunConflictError로 직접 던진다. 그래프 안의 다른
+        # ValueError는 감싸지 않아 409로 위장되지 않는다
+        final_state = await start_run(
+            graph,
+            run_id=request.run_id,
+            room_id=request.room_id,
+            thread_id=request.thread_id,
+            input_items=_first_input_items(request),
+        )
     stop_reason: StopReason = final_state["stop_reason"]
     return stop_reason
