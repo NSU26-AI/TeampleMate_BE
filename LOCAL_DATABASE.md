@@ -58,7 +58,7 @@ docker compose exec postgres sh -c \
 
 팀원끼리 Git 커밋과 성공한 마이그레이션 버전·체크섬을 비교한다. 새 기능의 SQL이 아직 개인 브랜치에만 있다면 다른 팀원의 DB에는 생기지 않는다. 공통 브랜치에 병합하고 동일 커밋을 받은 뒤 적용해야 한다.
 
-현재 파일은 다음 여섯 개다.
+현재 파일은 다음 일곱 개다.
 
 - `V202612141500__b_task_tables.sql`: 업무·담당 제안·체크리스트
 - `V202612141800__b_conversation_agentrun_tables.sql`: 대화·팔로업·에이전트 실행
@@ -66,6 +66,7 @@ docker compose exec postgres sh -c \
 - `V202612142200__b_complaint_tables.sql`: 고충·규칙 제안·검토·승인
 - `V202612142300__a_create_idempotency_records.sql`: 공통 멱등 요청·성공 응답 저장
 - `V202612142330__a_create_rooms.sql`: 방·멤버·방장 연결·동의 기록
+- `V202612142350__a_room_list_indexes.sql`: 내 방 목록 조회 인덱스
 
 이 목록은 전체 ERD의 완성을 뜻하지 않는다. 아직 구현하지 않은 도메인은 기능 작업에서 마이그레이션을 추가한다. `langgraph` 체크포인트 테이블은 AI 서버의 `AsyncPostgresSaver.setup()`이 별도 스키마에 관리한다. pgvector 이미지는 확장을 제공하지만, 실제 `CREATE EXTENSION vector`와 임베딩 테이블은 해당 기능 마이그레이션에서 추가해야 한다.
 

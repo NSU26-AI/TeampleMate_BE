@@ -4,6 +4,8 @@ import com.teamplemate.shared.entity.BaseEntity;
 import jakarta.persistence.*;
 import java.time.Instant;
 import java.time.LocalTime;
+import org.hibernate.annotations.JdbcType;
+import org.hibernate.type.descriptor.jdbc.LocalTimeJdbcType;
 
 @Entity
 @Table(name = "rooms")
@@ -15,6 +17,7 @@ public class Room extends BaseEntity {
     @Enumerated(EnumType.STRING) @Column(nullable = false, length = 30) private Phase phase;
     @Column(name = "deadline_at", nullable = false) private Instant deadlineAt;
     @Column(nullable = false, length = 50) private String timezone;
+    @JdbcType(LocalTimeJdbcType.class)
     @Column(name = "complaint_batch_time", nullable = false) private LocalTime complaintBatchTime;
     @Column(name = "is_demo", nullable = false) private boolean demo;
     @Column(name = "demo_clock_at") private Instant demoClockAt;
@@ -38,4 +41,6 @@ public class Room extends BaseEntity {
     public String timezone() { return timezone; }
     public Phase phase() { return phase; }
     public int version() { return version; }
+    public LocalTime complaintBatchTime() { return complaintBatchTime; }
+    public boolean isDemo() { return demo; }
 }

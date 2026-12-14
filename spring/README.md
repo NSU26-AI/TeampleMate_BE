@@ -76,3 +76,7 @@ TEST_DATABASE_PASSWORD=local-test-only \
 실제 카카오 콘솔 설정과 브라우저 로그인은 앱 키·배포 주소를 준비한 뒤 별도로 확인해야 한다.
 
 참고: [카카오 로그인 REST API 공식 문서](https://developers.kakao.com/docs/ko/kakaologin/rest-api)
+
+## 내 방 목록
+
+A020 `GET /api/v1/rooms`는 본인의 활성 멤버 방을 커서로 조회한다. 요청·진행률·검증 방법은 [내 방 목록 안내](../ROOM_LIST.md)를 참고한다.

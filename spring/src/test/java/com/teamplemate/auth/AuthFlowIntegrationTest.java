@@ -178,6 +178,24 @@ class AuthFlowIntegrationTest {
                 .andExpect(status().isForbidden());
     }
 
+    @Test void kakaoLoginThenListsCreatedRoom() throws Exception {
+        Cookie refreshCookie = login();
+        String access = json.readTree(refresh(refreshCookie, csrf(refreshCookie)).getResponse().getContentAsString())
+                .get("accessToken").asString();
+        var created = mvc.perform(post("/api/v1/rooms").header("Authorization", "Bearer " + access)
+                        .header("Idempotency-Key", java.util.UUID.randomUUID().toString()).contentType("application/json")
+                        .content("""
+                                {"name":"목록 확인 방","deadlineAt":"2027-01-01T00:00:00Z",
+                                 "nickname":"방장별명","shareSchedule":true,"acceptContributionNotice":true}
+                                """))
+                .andExpect(status().isCreated()).andReturn().getResponse();
+        String roomId = json.readTree(created.getContentAsString()).get("id").asString();
+        mvc.perform(get("/api/v1/rooms").header("Authorization", "Bearer " + access))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].id").value(roomId))
+                .andExpect(jsonPath("$.nextCursor").value(org.hamcrest.Matchers.nullValue()));
+    }
+
     @Test void corsAllowsOnlyConfiguredOriginAndHeaders() throws Exception {
         mvc.perform(options("/api/v1/rooms").header("Origin", ORIGIN)
                         .header("Access-Control-Request-Method", "POST")
