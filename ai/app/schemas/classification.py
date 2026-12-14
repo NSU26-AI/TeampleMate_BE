@@ -11,8 +11,9 @@
 # 주의: 이 파일의 클래스 docstring은 AI에게 전달되므로, 개발자용 설명은 # 주석으로 쓴다.
 
 from enum import StrEnum
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool
 
 # ID(문자열 BIGINT)와 공백만 있는 글을 거절하는 규칙은 검토 스키마의 것을 그대로 쓴다
 from app.schemas.review import _Id, _Text
@@ -29,6 +30,17 @@ class ComplaintCategory(StrEnum):
     UNVERIFIABLE = "UNVERIFIABLE"
 
 
+# Field(max_length=...)나 pattern으로 적으면 응답 JSON Schema에 실린다. 그 키워드들은 Gemini의
+# response_json_schema 지원 목록에 없어 요청이 거절될 수 있으므로, 스키마에 나타나지 않는
+# 검사 함수로 확인한다. 여기서 낸 ValueError도 형식 오류라 1회 재시도 후 422가 된다
+def _check_summary(value: str) -> str:
+    """요약이 공백만이거나 100자를 넘으면 거절한다. 받은 값은 메시지에 넣지 않는다."""
+    # 길이 상한은 원문을 그대로 옮겨 적은 요약이 저장되는 것도 막는다
+    if not value.strip() or len(value) > 100:
+        raise ValueError("요약은 1~100자여야 합니다")
+    return value
+
+
 class ClassificationResult(BaseModel):
     """고충 한 건의 분류 결과."""
 
@@ -36,9 +48,7 @@ class ClassificationResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     category: ComplaintCategory
-    # 길이 상한은 원문을 그대로 옮겨 적은 요약이 저장되는 것도 막는다.
-    # pattern은 공백만 있는 요약을 거절한다
-    summary: str = Field(min_length=1, max_length=100, pattern=r"\S")
+    summary: Annotated[str, AfterValidator(_check_summary)]
     # StrictBool: "yes"나 1을 바꿔 받지 않는다. 기본값도 두지 않아 빠뜨리면 실패한다
     serious: StrictBool
 

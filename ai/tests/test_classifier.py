@@ -148,6 +148,20 @@ async def test_호출끼리_기억이_없다() -> None:
     assert first not in second["config"].system_instruction
 
 
+async def test_전송_스키마에는_길이와_패턴_키워드가_없다() -> None:
+    """모델에 보내는 요약 스키마에 minLength, maxLength, pattern을 싣지 않는다.
+
+    막는 사고: 지원하지 않는 키워드 때문에 서버가 요청을 거절해 모든 분류가 503이 되는 것.
+    """
+    fake = FakeGemini(_answer())
+
+    await _run(_llm(fake), _payload())
+
+    summary = fake.calls[0]["config"].response_json_schema["properties"]["summary"]
+    assert summary["type"] == "string"
+    assert not {"minLength", "maxLength", "pattern"} & set(summary)
+
+
 def test_프롬프트가_분류_규칙을_담고_있다() -> None:
     """요약에 이름·닉네임·말투·원문 인용을 넣지 않고, 괴롭힘·폭력·차별은 serious=true다.
 
