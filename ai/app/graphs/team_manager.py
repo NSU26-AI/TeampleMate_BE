@@ -17,8 +17,8 @@
 마지막 저장 지점부터 이어 할 수 있다. 저장 단위를 구분하는 키가 thread_id(방 단위)다.
 
 ── 누가 부르나 ──
-아직 부르는 곳이 없다(골격). 나중에 트리거(정기 점검, 답장 등)가
-build_team_manager_graph()로 그래프를 만들고 start_run()으로 실행한다.
+app/nodes/team_manager.py의 run_team_manager가 build_team_manager_graph()로 그래프를
+만들고 start_run()으로 실행한다(트리거: 정기 점검, 답장, 담당 제안 거절).
 decide에는 LLMClient.choose_tool을 감싼 함수, execute에는 SpringToolClient.call_tool을 넣는다.
 """
 
@@ -27,7 +27,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any, Literal, Protocol, TypedDict
 
 from langgraph.graph import END, START, StateGraph
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from app.graphs.thread import belongs_to_room
 from app.llm.client import tool_result_item
@@ -39,6 +39,26 @@ from app.tools.spec import ToolChoice, ToolSpec
 MAX_TOOL_CALLS = 8
 MAX_WRITE_CALLS = 3
 
+# 인자 검증 오류를 모델에게 알릴 때의 상한. 결과는 다음 요청에 계속 실리므로 작게 잡는다
+_MAX_ARG_ERRORS = 8
+_MAX_FIELD_PATH_LENGTH = 100
+_MAX_FIELD_MESSAGE_LENGTH = 200
+
+# Pydantic 오류 종류 → 우리가 쓴 안내 문장. Pydantic의 원래 메시지는 입력 일부를 담을 수 있어 쓰지 않는다
+_TIME_MESSAGE = "offset을 포함한 ISO 8601 시각이어야 합니다. 해당 없는 필드면 키 자체를 생략합니다"
+_ARG_ERROR_MESSAGES = {
+    "missing": "필수 필드가 없습니다",
+    "extra_forbidden": "정의되지 않은 필드입니다. 키 자체를 생략합니다",
+    "string_pattern_mismatch": (
+        "값의 형식이 틀렸습니다. ID는 도구 결과의 숫자 문자열을 그대로 쓰고, 글은 비워 두지 않습니다"
+    ),
+    "enum": "스키마에 정한 값 중 하나가 아닙니다",
+    "datetime_parsing": _TIME_MESSAGE,
+    "datetime_from_date_parsing": _TIME_MESSAGE,
+    "timezone_aware": _TIME_MESSAGE,
+}
+_DEFAULT_ARG_MESSAGE = "값의 타입, 길이, 개수가 스키마와 다릅니다. 해당 없는 필드면 키 자체를 생략합니다"
+
 # 실행이 끝난 이유. Literal은 "이 문자열 중 하나만 된다"는 뜻 (Java의 enum과 비슷)
 #   COMPLETED             AI가 더 할 일이 없다고 판단
 #   TOOL_BUDGET_EXCEEDED  8회/3회 한도 초과
@@ -48,6 +68,14 @@ StopReason = Literal["COMPLETED", "TOOL_BUDGET_EXCEEDED", "TOOL_RESULT_UNKNOWN"]
 # 노드 이름. 앞의 밑줄(_)은 "이 파일 안에서만 쓴다"는 Python 관례다
 _DECIDE = "decide"
 _EXECUTE = "execute"
+
+
+class RunConflictError(ValueError):
+    """실행을 시작·재개할 수 없는 상태다(이미 쓴 run_id, 다른 방의 thread 등). API는 409로 알린다.
+
+    사전검사에서만 직접 던진다. 그래프 안에서 난 다른 ValueError와 구분하기 위한 전용 예외다.
+    ValueError를 상속해 ValueError를 기대하던 기존 호출자도 그대로 잡힌다.
+    """
 
 
 class TeamManagerState(TypedDict):
@@ -198,9 +226,13 @@ def build_team_manager_graph(
         try:
             # AI가 채운 값을 형식 클래스로 검사·변환한다 (Spring의 @Valid와 비슷)
             args = tool.args_model.model_validate(call["args"])
-        except ValidationError:
-            # 검증 오류 원문에는 모델 출력이 들어 있어 돌려주지 않는다
-            return finish(_error_output("TOOL_ARGS_INVALID", "도구 인자가 올바르지 않습니다"))
+        except ValidationError as error:
+            # 어느 필드를 고쳐야 하는지만 알려 준다. 검증 오류 원문(입력값 포함)은 돌려주지 않는다
+            return finish(_error_output(
+                "TOOL_ARGS_INVALID",
+                "도구 인자가 올바르지 않습니다. fields를 고쳐 다시 호출합니다",
+                fields=_argument_errors(error, tool.args_model),
+            ))
 
         try:
             result = await execute(
@@ -250,9 +282,51 @@ def build_team_manager_graph(
     return builder.compile(checkpointer=checkpointer)
 
 
-def _error_output(code: str, message: str) -> str:
+def _error_output(code: str, message: str, **extra: Any) -> str:
     """도구 오류를 모델에게 돌려줄 요약 문자열로 만든다."""
-    return json.dumps({"error": {"code": code, "message": message}}, ensure_ascii=False)
+    return json.dumps({"error": {"code": code, "message": message, **extra}}, ensure_ascii=False)
+
+
+def _argument_errors(error: ValidationError, args_model: type[BaseModel]) -> list[dict[str, str]]:
+    """검증 오류를 {field, message} 목록으로 옮긴다. 모델이 보낸 값과 키 이름은 담지 않는다.
+
+    field는 `options.2.newDueAt` 모양이다. 경로의 키는 스키마에 있는 이름만 쓰고,
+    그 밖의 것(모델이 지어낸 키)은 `?`로 바꾼다. 답장 글 같은 것이 키로 올 수 있다.
+    """
+    known = _property_names(args_model.model_json_schema())
+    result: list[dict[str, str]] = []
+    # include_input/include_context를 꺼서 입력값이 여기로 들어오지 않게 한다
+    details = error.errors(include_url=False, include_input=False, include_context=False)
+    for detail in details[:_MAX_ARG_ERRORS]:
+        path = ".".join(
+            str(part) if isinstance(part, int) or part in known else "?"
+            for part in detail["loc"]
+        )
+        if detail["type"] == "value_error":
+            # app/schemas/tools.py에서 우리가 쓴 문장이다. 앞에 붙는 영어 머리말만 뗀다
+            message = detail["msg"].removeprefix("Value error, ")
+        else:
+            message = _ARG_ERROR_MESSAGES.get(detail["type"], _DEFAULT_ARG_MESSAGE)
+        result.append({
+            "field": (path or "(전체)")[:_MAX_FIELD_PATH_LENGTH],
+            "message": message[:_MAX_FIELD_MESSAGE_LENGTH],
+        })
+    return result
+
+
+def _property_names(schema: Any) -> set[str]:
+    """JSON Schema 안의 모든 properties 키를 모은다($defs의 하위 모델 포함)."""
+    names: set[str] = set()
+    if isinstance(schema, dict):
+        names.update(schema.get("properties", {}))
+        children: Any = schema.values()
+    elif isinstance(schema, list):
+        children = schema
+    else:
+        return names
+    for child in children:
+        names |= _property_names(child)
+    return names
 
 
 def _config(thread_id: str) -> dict[str, Any]:
@@ -261,9 +335,17 @@ def _config(thread_id: str) -> dict[str, Any]:
 
 
 async def start_run(
-    graph: Any, *, run_id: str, room_id: str, thread_id: str
+    graph: Any,
+    *,
+    run_id: str,
+    room_id: str,
+    thread_id: str,
+    input_items: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """새 실행을 시작한다. 카운터와 input_items는 0에서 시작한다.
+    """새 실행을 시작한다. 카운터는 0에서 시작한다.
+
+    input_items가 주어지면 그것이 모델에게 처음 보여 줄 입력("왜 깨어났는지")이다.
+    생략하면 빈 목록으로 시작한다.
 
     그 thread에서 이미 쓴 run_id는 거절한다. 끊긴 실행은 resume_run으로만 잇는다.
 
@@ -271,27 +353,28 @@ async def start_run(
         실행이 끝난 뒤의 상태 (stop_reason으로 왜 끝났는지 확인)
 
     Raises:
-        ValueError: run_id가 비었거나, thread가 그 방 것이 아니거나, 이미 쓴 run_id
+        RunConflictError: run_id가 비었거나, thread가 그 방 것이 아니거나, 이미 쓴 run_id
     """
     if not run_id:
-        raise ValueError("run_id가 비었습니다")
+        raise RunConflictError("run_id가 비었습니다")
     # 다른 방의 thread에 이 방의 실행을 섞는 것을 막는다
     if not room_id or not belongs_to_room(thread_id, room_id):
-        raise ValueError("thread_id가 그 방의 thread가 아닙니다")
+        raise RunConflictError("thread_id가 그 방의 thread가 아닙니다")
 
     config = _config(thread_id)
     # 이 thread에 저장돼 있는 마지막 상태를 읽는다
     snapshot = await graph.aget_state(config)
     started = list(snapshot.values.get("started_run_ids", []))
     if run_id in started:
-        raise ValueError("이 thread에서 이미 시작한 run_id입니다")
+        raise RunConflictError("이 thread에서 이미 시작한 run_id입니다")
 
     # started_run_ids를 뺀 모든 칸을 새 값으로 채우므로 이전 실행의 값이 남지 않는다
     initial: TeamManagerState = {
         "run_id": run_id,
         "room_id": room_id,
-        # 지금은 빈 목록으로 시작한다. "왜 깨어났는지"(트리거 입력)를 넣는 것은 다음 작업이다
-        "input_items": [],
+        # 첫 입력(트리거 이름, 허용된 context)을 호출한 쪽이 만들어 준다. 없으면 빈 목록
+        # list(...)로 복사해 호출한 쪽의 리스트와 상태가 같은 객체를 공유하지 않게 한다
+        "input_items": list(input_items) if input_items is not None else [],
         "tool_call_count": 0,
         "write_call_count": 0,
         "pending_call": None,
@@ -307,11 +390,11 @@ async def resume_run(graph: Any, *, run_id: str, thread_id: str) -> dict[str, An
     """체크포인트에서 그 실행을 잇는다. 끝난 실행이면 다시 실행하지 않고 값을 돌려준다.
 
     Raises:
-        ValueError: 그 thread에 저장된 실행이 run_id와 다를 때
+        RunConflictError: 그 thread에 저장된 실행이 run_id와 다를 때
     """
     config = _config(thread_id)
     snapshot = await graph.aget_state(config)
     if not run_id or snapshot.values.get("run_id") != run_id:
-        raise ValueError("이 thread에 재개할 그 실행이 없습니다")
+        raise RunConflictError("이 thread에 재개할 그 실행이 없습니다")
     # 입력 대신 None을 주면 "새로 시작하지 말고 멈춘 곳부터"라는 뜻이다
     return await graph.ainvoke(None, config, durability="sync")

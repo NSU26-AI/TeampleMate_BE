@@ -1,6 +1,6 @@
 /*
  * "막혔어요" 답장: 도와줄 팀원이 정해졌으면 팀 대화에 도움 요청을 남기고 그 사람에게만 알린다(F-11).
- * 연결 대상이 없으면 분류만 저장한다.
+ * 연결 대상이 없거나 답장한 본인이면 분류만 저장한다.
  */
 package com.teamplemate.conversation.service;
 
@@ -39,7 +39,8 @@ class BlockedReplyEffect implements ReplyClassEffect {
     @Override
     public void apply(Context context) {
         Long helper = context.connectedMemberId();
-        if (helper == null) {
+        // 연결 대상은 LLM이 고르므로 막혔다고 답한 본인이 올 수 있다. 본인에게 도움을 요청하지 않는다
+        if (helper == null || helper == context.memberId()) {
             return;
         }
         if (!assignments.isActiveMember(context.roomId(), context.taskId(), helper)) {

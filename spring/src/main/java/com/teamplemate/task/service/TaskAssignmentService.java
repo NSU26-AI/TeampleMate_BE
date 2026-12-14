@@ -12,6 +12,8 @@
  */
 package com.teamplemate.task.service;
 
+import com.teamplemate.agentrun.service.AgentRunService;
+import com.teamplemate.agentrun.service.TriggerType;
 import com.teamplemate.shared.error.ApiException;
 import com.teamplemate.shared.error.ErrorCode;
 import com.teamplemate.shared.port.RoomClockPort;
@@ -49,10 +51,13 @@ public class TaskAssignmentService {
     private final WorkloadService workloads;
     private final TaskEventRecorder recorder;
     private final RoomClockPort clock;
+    // 거절 시 ASSIGNMENT_REJECTED 실행을 만든다(ReplyService가 runs를 쓰는 방식과 같다)
+    private final AgentRunService runs;
 
     public TaskAssignmentService(TaskRepository tasks, TaskAssignmentRepository assignments,
             AssigneeCandidatePort candidates, AssignmentScorePolicy scorePolicy, WorkloadService workloads,
-            TaskEventRecorder recorder, RoomClockPort clock) {
+            TaskEventRecorder recorder, RoomClockPort clock, AgentRunService runs) {
+        this.runs = runs;
         this.tasks = tasks;
         this.assignments = assignments;
         this.candidates = candidates;
@@ -168,6 +173,8 @@ public class TaskAssignmentService {
             accept(task, offer, at);
         } else {
             offer.reject(reason, at);
+            // 같은 트랜잭션에서 실행을 만든다. 롤백되면 거절과 실행이 함께 사라진다. 같은 제안 ID는 start가 멱등 처리한다
+            runs.start(roomId, TriggerType.ASSIGNMENT_REJECTED, String.valueOf(offerId));
         }
         return AssignmentOfferResponse.of(offer);
     }

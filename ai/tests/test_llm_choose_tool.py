@@ -14,6 +14,7 @@ Gemini는 대화를 서버에 두지 않는다. 다음 요청의 contents에 지
 
 import base64
 import json
+import logging
 import traceback
 from typing import Any
 
@@ -400,11 +401,13 @@ async def test_예외에_입력과_출력_원문이_없다(
 @pytest.mark.parametrize(
     "failure",
     [
-        errors.ServerError(503, {"error": {"code": 503, "status": "UNAVAILABLE"}}),
-        errors.ClientError(429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED"}}),
+        errors.ServerError(500, {"error": {"code": 500, "status": "INTERNAL"}}),
+        errors.ServerError(502, {"error": {"code": 502, "status": "BAD_GATEWAY"}}),
+        errors.ServerError(504, {"error": {"code": 504, "status": "DEADLINE_EXCEEDED"}}),
+        errors.ClientError(400, {"error": {"code": 400, "status": "INVALID_ARGUMENT"}}),
         httpx2.ConnectError("연결 실패"),
     ],
-    ids=["서버_503", "한도_429", "연결_실패"],
+    ids=["서버_500", "서버_502", "서버_504", "요청_400", "연결_실패"],
 )
 async def test_통신_오류는_재시도하지_않고_그대로_올린다(failure: Exception) -> None:
     """통신 오류는 EXTRACTION_FAILED로 바꾸지 않고 이 계층에서는 다시 부르지 않고 그대로 올린다.
@@ -418,6 +421,165 @@ async def test_통신_오류는_재시도하지_않고_그대로_올린다(failu
 
     assert error.value is failure
     assert len(fake.calls) == 1
+
+
+# --- 호출 한도(429)·일시 장애(503) 재시도 ---
+
+
+class FakeSleep:
+    """asyncio.sleep 대역. 실제로 기다리지 않고 요청받은 초만 기록한다."""
+
+    def __init__(self) -> None:
+        self.waits: list[float] = []
+
+    async def __call__(self, seconds: float) -> None:
+        self.waits.append(seconds)
+
+
+def _rate_limited() -> errors.ClientError:
+    """Gemini의 호출 한도 초과 응답. 메시지에 원문이 섞인 상황을 흉내 낸다."""
+    return errors.ClientError(
+        429, {"error": {"code": 429, "message": _SENTINEL, "status": "RESOURCE_EXHAUSTED"}}
+    )
+
+
+def _unavailable() -> errors.ServerError:
+    """Gemini의 일시 장애 응답. SDK는 5xx를 ServerError로 올리고 code에 상태 코드를 담는다."""
+    return errors.ServerError(
+        503, {"error": {"code": 503, "message": _SENTINEL, "status": "UNAVAILABLE"}}
+    )
+
+
+# 다시 부르는 오류 두 가지. 테스트마다 (예외를 만드는 함수, 상태 코드)로 받는다
+_RETRYABLE = pytest.mark.parametrize(
+    ("make_error", "code"),
+    [(_rate_limited, 429), (_unavailable, 503)],
+    ids=["한도_429", "장애_503"],
+)
+
+
+def _rate_client(fake: FakeGemini, sleep: FakeSleep) -> Any:
+    from app.llm.client import LLMClient
+
+    return LLMClient(client=fake, model=_MODEL, sleep=sleep)
+
+
+async def _choose_with(client: Any) -> Any:
+    """도구 없이 choose_tool을 부른다. 재시도 동작만 보는 데는 도구 목록이 필요 없다."""
+    return await client.choose_tool(
+        instructions=_INSTRUCTIONS, input_items=_INPUT_ITEMS, tools=[]
+    )
+
+
+@_RETRYABLE
+async def test_429나_503이면_30초_기다렸다가_한_번_더_부른다(
+    make_error: Any, code: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    """같은 모델·입력·설정으로 다시 부르고, 로그에는 상태 코드와 재시도 사실만 남는다.
+
+    막는 사고: 분당 한도나 일시 장애에 한 번 걸려 실행이 FAILED로 끝나는 것.
+    """
+    caplog.set_level(logging.DEBUG, logger="app.llm.client")
+    fake = FakeGemini(make_error(), _message_response())
+    sleep = FakeSleep()
+
+    choice = await _choose_with(_rate_client(fake, sleep))
+
+    assert choice.call is None
+    assert sleep.waits == [30]
+    assert len(fake.calls) == 2
+    assert fake.calls[0] == fake.calls[1]
+    assert f"code={code}" in caplog.text
+    assert _SENTINEL not in caplog.text
+    assert _INSTRUCTIONS not in caplog.text
+
+
+@_RETRYABLE
+async def test_두_번째도_실패하면_그_예외를_올린다(make_error: Any, code: int) -> None:
+    """더 기다리지 않는다. 첫 번째 예외(메시지에 원문)는 새 예외에 연결하지 않는다."""
+    first, second = make_error(), make_error()
+    fake = FakeGemini(first, second)
+    sleep = FakeSleep()
+
+    with pytest.raises(type(second)) as error:
+        await _choose_with(_rate_client(fake, sleep))
+
+    assert error.value is second
+    assert error.value.code == code
+    assert error.value.__context__ is None
+    assert sleep.waits == [30]
+    assert len(fake.calls) == 2
+
+
+@pytest.mark.parametrize(
+    ("make_first", "make_later"),
+    [
+        (_rate_limited, _rate_limited),
+        (_unavailable, _unavailable),
+        (_rate_limited, _unavailable),
+        (_unavailable, _rate_limited),
+    ],
+    ids=["429_뒤_429", "503_뒤_503", "429_뒤_503", "503_뒤_429"],
+)
+async def test_재시도는_429와_503을_합쳐_클라이언트_하나에서_최대_한_번이다(
+    make_first: Any, make_later: Any
+) -> None:
+    """LLMClient는 요청(=실행 1번)마다 만들어진다. 다음 도구 선택에서 다시 실패하면 바로 올린다.
+
+    막는 사고: 판단할 때마다 30초씩 쌓여 Spring의 읽기 제한 90초를 넘기는 것.
+    """
+    later = make_later()
+    fake = FakeGemini(make_first(), _message_response(), later)
+    sleep = FakeSleep()
+    client = _rate_client(fake, sleep)
+    await _choose_with(client)
+
+    with pytest.raises(type(later)) as error:
+        await _choose_with(client)
+
+    assert error.value is later
+    assert sleep.waits == [30]
+    assert len(fake.calls) == 3
+
+
+async def test_429_재시도는_형식_오류_재시도_횟수를_쓰지_않는다() -> None:
+    """429 뒤에 끊긴 답이 와도 형식 오류의 1회 재시도는 그대로 남아 있다."""
+    fake = FakeGemini(
+        _rate_limited(), _message_response(finish_reason="MAX_TOKENS"), _message_response()
+    )
+
+    choice = await _choose_with(_rate_client(fake, FakeSleep()))
+
+    assert choice.call is None
+    assert len(fake.calls) == 3
+
+
+async def test_429_재시도는_도구를_두_번_실행하지_않는다() -> None:
+    """실제 LLMClient를 팀 매니저 그래프에 끼워 확인한다. 다시 하는 것은 모델 호출뿐이다.
+
+    막는 사고: 재시도가 그래프 단계를 다시 돌려 쓰기 도구(메시지 발송 등)가 두 번 나가는 것.
+    """
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from tests.test_team_manager_node import FakeToolClient, _request, _run
+
+    fake = FakeGemini(
+        _call_response(
+            name="save_reply_class",
+            args={"replyMessageId": "55", "classification": "DONE"},
+        ),
+        _rate_limited(),
+        _message_response(),
+    )
+    tool = FakeToolClient()
+
+    stop = await _run(
+        _rate_client(fake, FakeSleep()), tool, _request(), checkpointer=InMemorySaver()
+    )
+
+    assert stop == "COMPLETED"
+    assert [call["name"] for call in tool.calls] == ["save_reply_class"]
+    assert fake.calls[1] == fake.calls[2]
 
 
 # --- 도구 결과 항목 ---

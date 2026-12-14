@@ -21,8 +21,10 @@ import ast
 import asyncio
 import copy
 import inspect
+import json
 from typing import Any
 
+import httpx
 import pytest
 from google.genai import types
 from langgraph.checkpoint.memory import InMemorySaver
@@ -966,3 +968,165 @@ async def test_값이_None인_선택_필드는_payload에서_키를_뺀다() -> 
     await _start(graph)
 
     assert [c["payload"] for c in execute.calls] == [{"memberId": "3"}]
+
+
+# --- 인자 검증 실패 안내 (#34): 모델이 고칠 수 있게 필드를 알려 주되 입력값은 담지 않는다 ---
+
+_SECRET = "SENTINEL_REPLY_TEXT"
+
+
+async def _reject_vote(args: dict[str, Any]) -> tuple[str, FakeExecute]:
+    """실제 create_reassign_vote 인자 모델로 한 번 거절시키고 도구 결과 문자열을 돌려준다."""
+    from app.graphs.team_manager import build_team_manager_graph
+    from app.tools.registry import TOOLS
+
+    execute = FakeExecute()
+    graph = build_team_manager_graph(
+        decide=FakeDecide(("create_reassign_vote", args)),
+        tools=[TOOLS["create_reassign_vote"]],
+        execute=execute,
+        checkpointer=InMemorySaver(),
+    )
+    state = await _start(graph)
+    return _outputs(state)["call_1"], execute
+
+
+def _bad_vote(*options: dict[str, Any]) -> dict[str, Any]:
+    return {"taskId": "1", "closesAt": "2026-12-15T12:00:00Z", "options": list(options)}
+
+
+_POSTPONE = {"label": "연장", "action": "POSTPONE", "newDueAt": "2026-12-18T09:00:00Z"}
+_HANDOVER = {"label": "변경", "action": "HANDOVER", "targetMemberId": "11"}
+_REDUCE = {"label": "축소", "action": "REDUCE_SCOPE",
+           "remainingStepIds": ["1"], "newStepTexts": ["정리"]}
+
+
+async def test_인자_오류_결과에_필드_경로와_검증_메시지를_담는다() -> None:
+    reduce_without_texts = {k: v for k, v in _REDUCE.items() if k != "newStepTexts"}
+
+    output, execute = await _reject_vote(_bad_vote(_POSTPONE, _HANDOVER, reduce_without_texts))
+
+    error = json.loads(output)["error"]
+    assert error["code"] == "TOOL_ARGS_INVALID"
+    (field,) = error["fields"]
+    assert field["field"] == "options.2"
+    assert "빠진 필드: newStepTexts" in field["message"]
+    assert execute.calls == []
+
+
+async def test_형식이_깨진_값은_경로만_알리고_값은_담지_않는다() -> None:
+    """실모델이 보낸 모양: "null" 문자열과 HTML 조각이 섞인 ID."""
+    output, _ = await _reject_vote(_bad_vote(
+        {**_POSTPONE, "newDueAt": _SECRET},
+        {**_HANDOVER, "targetMemberId": f"null<span>{_SECRET}</span>"},
+        {**_REDUCE, "remainingStepIds": ["1", f"2<{_SECRET}>"]},
+    ))
+
+    fields = {f["field"]: f["message"] for f in json.loads(output)["error"]["fields"]}
+    assert set(fields) == {"options.0.newDueAt", "options.1.targetMemberId",
+                           "options.2.remainingStepIds.1"}
+    time_message = "offset을 포함한 ISO 8601 시각이어야 합니다. 해당 없는 필드면 키 자체를 생략합니다"
+    id_message = "값의 형식이 틀렸습니다. ID는 도구 결과의 숫자 문자열을 그대로 쓰고, 글은 비워 두지 않습니다"
+    assert fields == {
+        "options.0.newDueAt": time_message,
+        "options.1.targetMemberId": id_message,
+        "options.2.remainingStepIds.1": id_message,
+    }
+    assert _SECRET not in output
+    assert "span" not in output
+
+
+@pytest.mark.parametrize("args", [
+    {_SECRET: 1, "taskId": "1", "options": [{_SECRET: _SECRET}]},
+    _bad_vote({**_POSTPONE, "action": _SECRET}, _HANDOVER, _REDUCE),
+    _bad_vote({**_POSTPONE, "label": [_SECRET]}, _HANDOVER, _REDUCE),
+    {"options": _SECRET},
+], ids=["모르는_키", "enum", "타입", "객체_자리"])
+async def test_모델이_보낸_키와_값은_결과와_로그에_남지_않는다(
+    args: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    """키 이름도 모델 출력이다. 답장 글이 섞여 들어와도 되돌려 쓰거나 로그에 남기지 않는다."""
+    caplog.set_level("DEBUG", logger="app")
+
+    output, _ = await _reject_vote(args)
+
+    assert json.loads(output)["error"]["fields"]
+    assert _SECRET not in output
+    assert _SECRET not in caplog.text
+
+
+async def test_인자_오류_결과는_길이와_개수에_상한이_있다() -> None:
+    bad = {**_REDUCE, "remainingStepIds": ["x"] * 500,
+           **{f"{_SECRET}{n}": n for n in range(100)}}
+
+    output, _ = await _reject_vote(_bad_vote(_POSTPONE, _HANDOVER, bad))
+
+    fields = json.loads(output)["error"]["fields"]
+    assert len(fields) == 8
+    assert all(len(f["field"]) <= 100 and len(f["message"]) <= 200 for f in fields)
+    assert len(output) < 3000
+
+
+async def test_거절된_투표를_고쳐_다시_부르면_실행한다() -> None:
+    """안내를 받은 모델이 인자를 고치면 같은 실행에서 투표가 만들어진다."""
+    from app.graphs.team_manager import build_team_manager_graph
+    from app.tools.registry import TOOLS
+
+    broken = {k: v for k, v in _REDUCE.items() if k != "newStepTexts"}
+    execute = FakeExecute()
+    graph = build_team_manager_graph(
+        decide=FakeDecide(
+            ("create_reassign_vote", _bad_vote(_POSTPONE, _HANDOVER, broken)),
+            ("create_reassign_vote", _bad_vote(_POSTPONE, _HANDOVER, _REDUCE)),
+        ),
+        tools=[TOOLS["create_reassign_vote"]],
+        execute=execute,
+        checkpointer=InMemorySaver(),
+    )
+
+    state = await _start(graph)
+
+    outputs = _outputs(state)
+    assert "TOOL_ARGS_INVALID" in outputs["call_1"]
+    assert json.loads(outputs["call_2"]) == {"ok": True}
+    assert execute.names == ["create_reassign_vote"]
+    assert execute.steps == [2]
+    assert state["write_call_count"] == 2
+    assert state["stop_reason"] == "COMPLETED"
+
+
+async def test_평평한_투표_인자는_Spring에_vote로_감싼_본문으로_간다() -> None:
+    """계약 고정: Spring ReassignVoteRequest(runId, roomId, vote{taskId, closesAt, options}, reasonSummary).
+
+    그래프와 실제 SpringToolClient를 이어 HTTP 본문을 그대로 본다. Spring은 모르는 필드를 400으로 거절한다.
+    """
+    from app.graphs.team_manager import build_team_manager_graph
+    from app.tools.client import SpringToolClient
+    from app.tools.registry import TOOLS
+
+    bodies: list[dict[str, Any]] = []
+
+    def spring(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/internal/v1/tools/create_reassign_vote"
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"voteId": "1"})
+
+    args = {**_bad_vote(_POSTPONE, _HANDOVER, _REDUCE), "reasonSummary": "마감이 가깝습니다"}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(spring)) as http:
+        client = SpringToolClient(http=http, base_url="http://spring.test", service_token="t")
+        graph = build_team_manager_graph(
+            decide=FakeDecide(("create_reassign_vote", args)),
+            tools=[TOOLS["create_reassign_vote"]],
+            execute=client.call_tool,
+            checkpointer=InMemorySaver(),
+        )
+        state = await _start(graph)
+
+    (body,) = bodies
+    assert body == {
+        "runId": state["run_id"],
+        "roomId": state["room_id"],
+        "vote": {"taskId": "1", "closesAt": "2026-12-15T12:00:00Z",
+                 "options": [_POSTPONE, _HANDOVER, _REDUCE]},
+        "reasonSummary": "마감이 가깝습니다",
+    }

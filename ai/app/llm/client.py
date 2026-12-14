@@ -13,6 +13,8 @@ generate와 choose_tool은 _request() 하나를 거치므로, 아래 규칙이 �
     - temperature=0 : 같은 입력에 되도록 같은 답 (시연 재현성, ai.md 7절)
     - 정상 완료(STOP)가 아니거나 형식에 맞지 않는 답이면 1번 더, 그래도 실패하면
       EXTRACTION_FAILED (PRD). 통신 오류는 그대로 올린다
+예외가 하나 있다. choose_tool만 호출 한도 오류(429)와 일시 장애(503)에서 30초 기다렸다가
+한 번 더 부른다.
 
 ── 입력 데이터 주의 (ai.md 6절) ──
 Gemini generate_content에는 "이 요청을 저장하지 말라"고 지정하는 설정(OpenAI의 store=False
@@ -24,10 +26,13 @@ Gemini generate_content에는 "이 요청을 저장하지 말라"고 지정하�
 부를 때 `await`를 붙인다. SDK의 비동기 API는 client.aio 아래에 있다.
 """
 
-from collections.abc import Callable
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar
 
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
 from pydantic import BaseModel, ValidationError
 
@@ -39,6 +44,15 @@ R = TypeVar("R")
 
 # 첫 호출 1회 + 자동 재시도 1회
 _MAX_ATTEMPTS = 2
+
+# 다시 부르는 HTTP 상태 코드. 429는 호출 한도 초과, 503은 모델의 일시 장애다
+_RETRYABLE_STATUS_CODES = (429, 503)
+
+# 위 오류 뒤에 다시 부르기까지 기다리는 시간(초). Spring이 AI 서버의 답을 90초까지만
+# 기다리므로 대기는 LLMClient 하나(=실행 1번)에서 429·503을 합쳐 한 번만 한다
+_RETRY_WAIT_SECONDS = 30
+
+logger = logging.getLogger(__name__)
 
 
 class ExtractionFailedError(Exception):
@@ -55,14 +69,26 @@ class ExtractionFailedError(Exception):
 class LLMClient:
     """LLM 호출 공통 진입점."""
 
-    def __init__(self, *, client: genai.Client, model: str) -> None:
+    def __init__(
+        self,
+        *,
+        client: genai.Client,
+        model: str,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
         """Google SDK 객체와 모델 이름을 밖에서 받는다(생성자 주입).
 
         안에서 직접 만들지 않으므로 테스트는 가짜 객체를 넣을 수 있다.
         model은 Settings.model_id를 넘긴다. 여기에 모델 이름을 적지 않는다.
+        sleep은 429·503 뒤에 기다리는 함수다. 테스트는 실제로 기다리지 않는 가짜를 넣는다.
+
+        이 객체는 요청마다 새로 만든다(app/deps.py의 get_llm_client). 429·503 재시도를 이미
+        했는지를 객체에 적어 두므로, 여러 요청이 함께 쓰면 서버 전체에서 한 번이 된다.
         """
         self._client = client
         self._model = model
+        self._sleep = sleep
+        self._transient_retried = False
 
     async def generate(
         self, *, instructions: str, input: str, output_type: type[T]
@@ -112,6 +138,10 @@ class LLMClient:
     ) -> ToolChoice:
         """넘긴 도구만 노출해 최대 1개를 고르게 한다. 통신 오류는 그대로 올린다.
 
+        호출 한도 오류(429)나 일시 장애(503)가 나면 30초 뒤에 같은 요청을 한 번 더 보낸다.
+        객체 하나에서 두 오류를 합쳐 한 번뿐이라, 같은 실행의 다음 도구 선택에서 또 429나
+        503이면 바로 올린다. 다시 하는 것은 모델 호출뿐이고 도구 실행은 이 메서드 밖이라 쓰기가 중복되지 않는다.
+
         AI는 도구를 직접 실행하지 않는다. "이걸 불러줘"라는 답만 하고,
         실행은 그래프의 execute 노드가 한다.
 
@@ -122,6 +152,8 @@ class LLMClient:
 
         Raises:
             ExtractionFailedError: 2번 모두 읽을 수 있는 답을 못 받음
+            google.genai.errors.APIError: 모델 호출 실패. 429·503은 재시도까지 실패했거나
+                이미 재시도를 쓴 경우
         """
         # ToolSpec을 Gemini의 함수 선언으로 바꾼다 (Java의 stream().map())
         # is_write는 우리만 쓰는 값이라 보내지 않는다
@@ -135,6 +167,7 @@ class LLMClient:
         ]
         return await self._request(
             _parse_tool_choice,
+            retry_transient=True,
             contents=input_items,
             config=types.GenerateContentConfig(
                 system_instruction=instructions,
@@ -160,6 +193,7 @@ class LLMClient:
         *,
         contents: Any,
         config: types.GenerateContentConfig,
+        retry_transient: bool = False,
     ) -> R:
         """호출하고 해석한다. 미완료 응답이나 해석 실패는 1회 재시도한다.
 
@@ -167,12 +201,15 @@ class LLMClient:
             parse: 모델의 content를 원하는 객체로 바꾸는 함수. 못 바꾸면 ValueError를 낸다
             contents: 이번 요청의 입력
             config: 호출 설정. 첫 호출과 재시도에 같은 것을 쓴다
+            retry_transient: True면 429·503에서 기다렸다가 한 번 더 부른다(_send)
         """
         for _ in range(_MAX_ATTEMPTS):  # _ 는 "반복 번호는 안 쓴다"는 표시
-            # 통신 오류는 잡지 않으므로 그대로 호출자에게 올라간다
+            # 통신 오류는 여기서 잡지 않으므로 그대로 호출자에게 올라간다
             try:
-                response = await self._client.aio.models.generate_content(
-                    model=self._model, contents=contents, config=config
+                response = await self._send(
+                    contents=contents,
+                    config=config,
+                    retry_transient=retry_transient,
                 )
             except ValidationError:
                 # SDK가 응답을 자기 타입으로 바꾸다 실패하면 여기로 온다. 예외 메시지에
@@ -188,6 +225,47 @@ class LLMClient:
         # except 블록 밖에서 올려야 __context__에 원문이 남지 않는다
         # (__context__는 Java의 cause처럼 직전 예외가 자동으로 붙는 자리)
         raise ExtractionFailedError()
+
+    async def _send(
+        self,
+        *,
+        contents: Any,
+        config: types.GenerateContentConfig,
+        retry_transient: bool,
+    ) -> types.GenerateContentResponse:
+        """모델을 한 번 부른다. 허용된 경우에만 429·503 뒤에 기다렸다가 한 번 더 부른다.
+
+        SDK 자체 재시도는 꺼져 있다(deps.py가 retry_options를 주지 않는다). 그래서 재시도는
+        여기 한 곳뿐이다. 이 재시도는 형식 오류 재시도(_MAX_ATTEMPTS) 횟수에 들지 않는다.
+        """
+
+        async def call() -> types.GenerateContentResponse:
+            return await self._client.aio.models.generate_content(
+                model=self._model, contents=contents, config=config
+            )
+
+        try:
+            return await call()
+        except genai_errors.APIError as error:
+            # code는 HTTP 상태 코드다(429는 ClientError, 503은 ServerError로 오고 둘 다
+            # APIError다). 다른 코드거나 재시도를 못 쓰면 그대로 올린다
+            if (
+                error.code not in _RETRYABLE_STATUS_CODES
+                or not retry_transient
+                or self._transient_retried
+            ):
+                raise
+            status_code = error.code  # except 블록을 벗어나면 error는 사라진다
+
+        # except 블록 밖에서 다시 불러야, 두 번째 예외의 __context__에 첫 예외(메시지에
+        # 입력이 섞일 수 있다)가 붙지 않는다
+        self._transient_retried = True
+        # 상태 코드와 다시 부른다는 사실만 남긴다. 예외 메시지와 본문은 남기지 않는다 (ai.md 6절)
+        logger.warning(
+            "llm_retry code=%s retry_in_seconds=%s", status_code, _RETRY_WAIT_SECONDS
+        )
+        await self._sleep(_RETRY_WAIT_SECONDS)
+        return await call()
 
 
 def tool_result_item(name: str, call_id: str, output: str) -> dict[str, Any]:

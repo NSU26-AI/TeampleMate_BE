@@ -122,6 +122,35 @@ public class AgentRun extends BaseEntity {
         this.endedAt = at;
     }
 
+    /**
+     * 정상 종료로 닫는다(QUEUED 또는 RUNNING → SUCCEEDED).
+     *
+     * @param at 종료 시각(방 시계)
+     * @throws ApiException 이미 끝났거나 멈춘 실행이면 INVALID_STATE
+     */
+    public void markSucceeded(Instant at) {
+        close(RunStatus.SUCCEEDED, at);
+    }
+
+    /**
+     * 실패로 닫는다(QUEUED 또는 RUNNING → FAILED). 스레드풀이 가득 차 시작도 못 한 QUEUED 실행도 닫을 수 있어야 한다.
+     *
+     * @param at 종료 시각(방 시계)
+     * @throws ApiException 이미 끝났거나 멈춘 실행이면 INVALID_STATE
+     */
+    public void markFailed(Instant at) {
+        close(RunStatus.FAILED, at);
+    }
+
+    /** 살아 있는(QUEUED, RUNNING) 실행만 종료 상태로 바꾸고 종료 시각을 적는다. */
+    private void close(RunStatus target, Instant at) {
+        if (!acceptsToolCalls()) {
+            throw new ApiException(ErrorCode.INVALID_STATE);
+        }
+        this.status = target;
+        this.endedAt = at;
+    }
+
     public long getRoomId() {
         return roomId;
     }

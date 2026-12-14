@@ -433,6 +433,22 @@ class ReplyApiTest {
     }
 
     @Test
+    @DisplayName("BLOCKED의 connectedMemberId가 답장한 본인이면 분류만 저장하고 도움 요청을 보내지 않는다")
+    void selfHelperSendsNothing() throws Exception {
+        long taskId = assignedTask(ROOM, MATE);
+        Map<String, Object> body = classification(seedReply(MATE, taskId), "BLOCKED");
+        body.put("connectedMemberId", String.valueOf(MATE));
+        int messages = count("messages");
+        push.clear();
+
+        classify(body).andExpect(status().isOk()).andExpect(jsonPath("$.id").value(String.valueOf(taskId)));
+
+        assertThat(replyClass()).isEqualTo("BLOCKED");
+        assertThat(count("messages")).isEqualTo(messages);
+        assertThat(pushCount()).isZero();
+    }
+
+    @Test
     @DisplayName("BLOCKED에서 연결 대상의 이름을 모르면 접두 없이 보낸다")
     void blockedWithoutName() throws Exception {
         long taskId = assignedTask(ROOM, MATE);
