@@ -290,7 +290,7 @@ def _error_output(code: str, message: str, **extra: Any) -> str:
 def _argument_errors(error: ValidationError, args_model: type[BaseModel]) -> list[dict[str, str]]:
     """검증 오류를 {field, message} 목록으로 옮긴다. 모델이 보낸 값과 키 이름은 담지 않는다.
 
-    field는 `vote.options.2.newDueAt` 모양이다. 경로의 키는 스키마에 있는 이름만 쓰고,
+    field는 `options.2.newDueAt` 모양이다. 경로의 키는 스키마에 있는 이름만 쓰고,
     그 밖의 것(모델이 지어낸 키)은 `?`로 바꾼다. 답장 글 같은 것이 키로 올 수 있다.
     """
     known = _property_names(args_model.model_json_schema())

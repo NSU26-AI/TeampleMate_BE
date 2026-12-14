@@ -184,17 +184,15 @@ _MINIMAL = {
     "save_reply_class": {"replyMessageId": "5", "classification": "DONE"},
     "propose_assignee": {"taskId": "1", "memberId": "2", "reason": "시간이 남습니다"},
     "create_reassign_vote": {
-        "vote": {
-            "taskId": "1",
-            "closesAt": "2026-12-15T18:00:00+09:00",
-            "options": [
-                {"label": "연장", "action": "POSTPONE",
-                 "newDueAt": "2026-12-17T18:00:00+09:00"},
-                {"label": "담당 변경", "action": "HANDOVER", "targetMemberId": "3"},
-                {"label": "범위 축소", "action": "REDUCE_SCOPE",
-                 "remainingStepIds": ["1"], "newStepTexts": ["정리"]},
-            ],
-        }
+        "taskId": "1",
+        "closesAt": "2026-12-15T18:00:00+09:00",
+        "options": [
+            {"label": "연장", "action": "POSTPONE",
+             "newDueAt": "2026-12-17T18:00:00+09:00"},
+            {"label": "담당 변경", "action": "HANDOVER", "targetMemberId": "3"},
+            {"label": "범위 축소", "action": "REDUCE_SCOPE",
+             "remainingStepIds": ["1"], "newStepTexts": ["정리"]},
+        ],
     },
 }
 
@@ -245,7 +243,7 @@ def test_ID_정상값은_통과한다(good):
 
 
 def test_ID_필드는_모든_도구에서_같은_규칙을_쓴다():
-    """memberId, replyMessageId, connectedMemberId, vote.taskId도 형식 검사를 받는다."""
+    """memberId, replyMessageId, connectedMemberId, 재배분 투표의 taskId도 형식 검사를 받는다."""
     with pytest.raises(ValidationError):
         _args("propose_assignee", taskId="1", memberId="0", reason="이유")
     with pytest.raises(ValidationError):
@@ -253,9 +251,9 @@ def test_ID_필드는_모든_도구에서_같은_규칙을_쓴다():
     with pytest.raises(ValidationError):
         _args("save_reply_class", replyMessageId="5", classification="BLOCKED",
               connectedMemberId="abc")
-    bad_vote = {**_MINIMAL["create_reassign_vote"]["vote"], "taskId": "0"}
+    bad_vote = {**_MINIMAL["create_reassign_vote"], "taskId": "0"}
     with pytest.raises(ValidationError):
-        _args("create_reassign_vote", vote=bad_vote)
+        _args("create_reassign_vote", **bad_vote)
 
 
 # ---------- send_message ----------
@@ -347,24 +345,22 @@ def test_create_reassign_vote는_Spring_요청_모양으로_직렬화된다():
     """by_alias + exclude_none 직렬화가 Spring ReassignVoteRequest의 JSON 모양과 같다."""
     model = _args(
         "create_reassign_vote",
-        vote={
-            "taskId": "7",
-            "closesAt": "2026-12-15T18:00:00+09:00",
-            "options": [
-                {
-                    "label": "마감 연장",
-                    "action": "POSTPONE",
-                    "newDueAt": "2026-12-17T18:00:00+09:00",
-                },
-                {"label": "담당 변경", "action": "HANDOVER", "targetMemberId": "3"},
-                {
-                    "label": "범위 축소",
-                    "action": "REDUCE_SCOPE",
-                    "remainingStepIds": ["11", "12"],
-                    "newStepTexts": ["남은 부분 정리"],
-                },
-            ],
-        },
+        taskId="7",
+        closesAt="2026-12-15T18:00:00+09:00",
+        options=[
+            {
+                "label": "마감 연장",
+                "action": "POSTPONE",
+                "newDueAt": "2026-12-17T18:00:00+09:00",
+            },
+            {"label": "담당 변경", "action": "HANDOVER", "targetMemberId": "3"},
+            {
+                "label": "범위 축소",
+                "action": "REDUCE_SCOPE",
+                "remainingStepIds": ["11", "12"],
+                "newStepTexts": ["남은 부분 정리"],
+            },
+        ],
         reasonSummary="마감이 임박했습니다",
     )
     out = model.model_dump(mode="json", by_alias=True, exclude_none=True)
@@ -392,36 +388,36 @@ def test_create_reassign_vote는_Spring_요청_모양으로_직렬화된다():
     }
 
 
-def test_create_reassign_vote_중첩_객체의_알_수_없는_필드도_거절한다():
-    """vote와 option에도 extra=forbid가 적용된다(Spring 중첩 record도 거절)."""
-    vote = _MINIMAL["create_reassign_vote"]["vote"]
+def test_create_reassign_vote_알_수_없는_필드는_선택지_안에서도_거절한다():
+    """인자 최상위와 option에 extra=forbid가 적용된다(Spring record도 거절)."""
+    vote = _MINIMAL["create_reassign_vote"]
     with pytest.raises(ValidationError):
-        _args("create_reassign_vote", vote={**vote, "extra": 1})
+        _args("create_reassign_vote", **{**vote, "extra": 1})
     # 옵션 하나만 바꾸고 나머지 두 종류는 유효하게 채워(_vote), 거절 이유가 bogus뿐이게 한다
     good_option = {"label": "a", "action": "POSTPONE", "newDueAt": _DUE}
-    _args("create_reassign_vote", vote=_vote(good_option))  # 대조군: bogus가 없으면 통과
+    _args("create_reassign_vote", **_vote(good_option))  # 대조군: bogus가 없으면 통과
     with pytest.raises(ValidationError):
-        _args("create_reassign_vote", vote=_vote({**good_option, "bogus": 1}))
+        _args("create_reassign_vote", **_vote({**good_option, "bogus": 1}))
 
 
 def test_create_reassign_vote_필수_필드_누락은_거절한다():
-    """vote, taskId, closesAt, options, label, action은 필수다."""
+    """taskId, closesAt, options, label, action은 필수다."""
     with pytest.raises(ValidationError):
         _args("create_reassign_vote")
-    base = _MINIMAL["create_reassign_vote"]["vote"]
+    base = _MINIMAL["create_reassign_vote"]
     for missing in ("taskId", "closesAt", "options"):
         vote = {k: v for k, v in base.items() if k != missing}
         with pytest.raises(ValidationError):
-            _args("create_reassign_vote", vote=vote)
+            _args("create_reassign_vote", **vote)
     # label 누락, action 누락, 공백 label. 나머지 두 종류는 _vote가 유효하게 채우므로
     # 거절 이유는 오직 그 옵션의 필드 때문이다
     for bad_option in ({"action": "POSTPONE", "newDueAt": _DUE}, {"label": "a"},
                        {"label": " ", "action": "POSTPONE", "newDueAt": _DUE}):
         with pytest.raises(ValidationError):
-            _args("create_reassign_vote", vote=_vote(bad_option))
+            _args("create_reassign_vote", **_vote(bad_option))
     # 대조군: 같은 모양에서 문제 필드를 고치면 통과한다
     _args("create_reassign_vote",
-          vote=_vote({"label": "a", "action": "POSTPONE", "newDueAt": _DUE}))
+          **_vote({"label": "a", "action": "POSTPONE", "newDueAt": _DUE}))
 
 
 _FILLERS = {
@@ -434,7 +430,7 @@ _FILLERS = {
 
 def _vote(*options):
     """options가 1개면 나머지 종류를 유효한 선택지로 채워 3개로 만든다(검사 대상 하나만 두기 위함)."""
-    base = _MINIMAL["create_reassign_vote"]["vote"]
+    base = _MINIMAL["create_reassign_vote"]
     if len(options) == 1:
         used = options[0].get("action")
         options = (*options, *[f for a, f in _FILLERS.items() if a != used][:2])
@@ -448,19 +444,19 @@ def _opt(action, **fields):
 def test_create_reassign_vote_option의_ID와_단계_문구_형식을_검사한다():
     """targetMemberId, remainingStepIds는 ID 형식, newStepTexts는 1~500자다."""
     with pytest.raises(ValidationError):
-        _args("create_reassign_vote", vote=_vote(_opt("HANDOVER", targetMemberId="0")))
+        _args("create_reassign_vote", **_vote(_opt("HANDOVER", targetMemberId="0")))
     ok_scope = {"remainingStepIds": ["1"], "newStepTexts": ["정리"]}
     with pytest.raises(ValidationError):
         _args("create_reassign_vote",
-              vote=_vote(_opt("REDUCE_SCOPE", **{**ok_scope, "remainingStepIds": ["1", "x"]})))
+              **_vote(_opt("REDUCE_SCOPE", **{**ok_scope, "remainingStepIds": ["1", "x"]})))
     with pytest.raises(ValidationError):
         _args("create_reassign_vote",
-              vote=_vote(_opt("REDUCE_SCOPE", **{**ok_scope, "newStepTexts": [""]})))
+              **_vote(_opt("REDUCE_SCOPE", **{**ok_scope, "newStepTexts": [""]})))
     with pytest.raises(ValidationError):
         _args("create_reassign_vote",
-              vote=_vote(_opt("REDUCE_SCOPE", **{**ok_scope, "newStepTexts": ["가" * 501]})))
+              **_vote(_opt("REDUCE_SCOPE", **{**ok_scope, "newStepTexts": ["가" * 501]})))
     _args("create_reassign_vote",
-          vote=_vote(_opt("REDUCE_SCOPE", **{**ok_scope, "newStepTexts": ["가" * 500]})))
+          **_vote(_opt("REDUCE_SCOPE", **{**ok_scope, "newStepTexts": ["가" * 500]})))
 
 
 # ---------- option 단위 action 조합 규칙 (openapi VoteOptionInput) ----------
@@ -469,12 +465,12 @@ def test_create_reassign_vote_option의_ID와_단계_문구_형식을_검사한�
 def test_재배분_투표는_POSTPONE_HANDOVER_REDUCE_SCOPE만_허용한다(action):
     """ADOPT_RULE은 규칙 투표용이라 재배분 도구에서 거절한다. 임의 문자열도 거절."""
     with pytest.raises(ValidationError):
-        _args("create_reassign_vote", vote=_vote(_opt(action, newDueAt=_DUE)))
+        _args("create_reassign_vote", **_vote(_opt(action, newDueAt=_DUE)))
 
 
 def test_action별_필수_필드가_있으면_통과한다():
     """정상 경로: POSTPONE=newDueAt, HANDOVER=targetMemberId, REDUCE_SCOPE=두 목록."""
-    _args("create_reassign_vote", vote=_vote(
+    _args("create_reassign_vote", **_vote(
         _opt("POSTPONE", newDueAt=_DUE),
         _opt("HANDOVER", targetMemberId="3"),
         _opt("REDUCE_SCOPE", remainingStepIds=["1"], newStepTexts=["정리"]),
@@ -494,7 +490,7 @@ def test_action별_필수_필드가_있으면_통과한다():
 def test_action별_필수_필드가_없으면_거절한다(option):
     """필수 필드 누락은 거절한다."""
     with pytest.raises(ValidationError):
-        _args("create_reassign_vote", vote=_vote(option))
+        _args("create_reassign_vote", **_vote(option))
 
 
 @pytest.mark.parametrize(
@@ -511,35 +507,35 @@ def test_action별_필수_필드가_없으면_거절한다(option):
 def test_action과_관계없는_필드는_거절한다(option):
     """관계없는 매개변수는 거절한다."""
     with pytest.raises(ValidationError):
-        _args("create_reassign_vote", vote=_vote(option))
+        _args("create_reassign_vote", **_vote(option))
 
 
 @pytest.mark.parametrize("bad", ["2026-12-17T18:00:00", "2026-12-17", "18:00", "내일"])
 def test_offset_없는_시각은_거절한다_closesAt(bad):
     """openapi는 offset 포함 ISO 8601만 허용한다."""
-    base = _MINIMAL["create_reassign_vote"]["vote"]
+    base = _MINIMAL["create_reassign_vote"]
     with pytest.raises(ValidationError):
-        _args("create_reassign_vote", vote={**base, "closesAt": bad})
+        _args("create_reassign_vote", **{**base, "closesAt": bad})
 
 
 @pytest.mark.parametrize("bad", ["2026-12-17T18:00:00", "2026-12-17", "내일"])
 def test_offset_없는_시각은_거절한다_newDueAt(bad):
     """newDueAt도 offset이 없으면 거절한다."""
     with pytest.raises(ValidationError):
-        _args("create_reassign_vote", vote=_vote(_opt("POSTPONE", newDueAt=bad)))
+        _args("create_reassign_vote", **_vote(_opt("POSTPONE", newDueAt=bad)))
 
 
 @pytest.mark.parametrize("ok", ["2026-12-17T18:00:00Z", "2026-12-17T18:00:00+09:00"])
 def test_offset_있는_시각은_통과한다(ok):
     """정상 경로: Z와 +HH:mm 모두 허용."""
-    _args("create_reassign_vote", vote=_vote(_opt("POSTPONE", newDueAt=ok)))
+    _args("create_reassign_vote", **_vote(_opt("POSTPONE", newDueAt=ok)))
 
 
 # ---------- options 구성: 세 종류 각 1개씩 정확히 3개 (Spring ReassignVotePort.Options) ----------
 
 def _raw_vote(options):
     """채우기 없이 options를 그대로 쓴다."""
-    return {**_MINIMAL["create_reassign_vote"]["vote"], "options": options}
+    return {**_MINIMAL["create_reassign_vote"], "options": options}
 
 
 @pytest.mark.parametrize(
@@ -558,13 +554,48 @@ def _raw_vote(options):
 def test_options는_세_종류_각_1개씩_정확히_3개여야_한다(options):
     """개수가 틀리거나 action이 중복·누락되면 Spring이 400을 낸다. AI에서 먼저 거절한다."""
     with pytest.raises(ValidationError):
-        _args("create_reassign_vote", vote=_raw_vote(options))
+        _args("create_reassign_vote", **_raw_vote(options))
 
 
 def test_options_순서와_관계없이_세_종류가_있으면_통과한다():
     """정상 경로: 순서는 상관없다."""
-    _args("create_reassign_vote", vote=_raw_vote(
+    _args("create_reassign_vote", **_raw_vote(
         [_FILLERS["REDUCE_SCOPE"], _FILLERS["POSTPONE"], _FILLERS["HANDOVER"]]))
+
+
+# ---------- 모델에게는 한 겹으로, Spring에는 vote로 감싸서 (#34) ----------
+
+def test_재배분_투표_스키마는_vote_겹_없이_필드가_최상위에_있다():
+    """실모델이 vote 겹을 빠뜨려 거절이 반복됐다. 모델에게는 평평한 인자를 보여 준다."""
+    schema = TOOLS["create_reassign_vote"].args_model.model_json_schema()
+
+    assert set(schema["properties"]) == {"taskId", "closesAt", "options", "reasonSummary"}
+    assert set(schema["required"]) == {"taskId", "closesAt", "options"}
+    assert schema["additionalProperties"] is False
+    assert "ReassignVote" not in schema["$defs"]
+
+
+def test_vote로_감싼_인자는_거절한다():
+    with pytest.raises(ValidationError):
+        _args("create_reassign_vote", vote=_MINIMAL["create_reassign_vote"])
+
+
+def test_reasonSummary가_없으면_본문에는_vote만_있다():
+    model = _args("create_reassign_vote", **_MINIMAL["create_reassign_vote"])
+
+    out = model.model_dump(mode="json", by_alias=True, exclude_none=True)
+
+    assert set(out) == {"vote"}
+    assert set(out["vote"]) == {"taskId", "closesAt", "options"}
+
+
+def test_세_종류_규칙_오류는_options_경로로_알린다():
+    with pytest.raises(ValidationError) as caught:
+        _args("create_reassign_vote", **_raw_vote(
+            [_FILLERS["POSTPONE"], _FILLERS["POSTPONE"], _FILLERS["HANDOVER"]]))
+
+    (error,) = caught.value.errors()
+    assert error["loc"] == ("options",)
 
 
 # ---------- 시각은 문자열만 ----------
@@ -572,16 +603,16 @@ def test_options_순서와_관계없이_세_종류가_있으면_통과한다():
 @pytest.mark.parametrize("bad", [1797500400, 1797500400.5, True])
 def test_정수_시각은_거절한다_closesAt(bad):
     """unix time 정수는 pydantic이 시각으로 바꿔 받으므로 따로 막는다."""
-    base = _MINIMAL["create_reassign_vote"]["vote"]
+    base = _MINIMAL["create_reassign_vote"]
     with pytest.raises(ValidationError):
-        _args("create_reassign_vote", vote={**base, "closesAt": bad})
+        _args("create_reassign_vote", **{**base, "closesAt": bad})
 
 
 @pytest.mark.parametrize("bad", [1797500400, 1797500400.5, True])
 def test_정수_시각은_거절한다_newDueAt(bad):
     """newDueAt도 문자열 ISO 8601만 받는다."""
     with pytest.raises(ValidationError):
-        _args("create_reassign_vote", vote=_vote(_opt("POSTPONE", newDueAt=bad)))
+        _args("create_reassign_vote", **_vote(_opt("POSTPONE", newDueAt=bad)))
 
 
 # ---------- 모델에게 전달되는 스키마 안내와 검증 메시지 (#34 실모델 구동) ----------
@@ -615,7 +646,7 @@ def test_선택지_설명에_REDUCE_SCOPE는_두_필드가_모두_필수라고_�
 def test_조합_오류_메시지는_빠진_필드와_빼야_할_필드를_알려_준다(option, missing, extra):
     """'~만 넣어야 합니다'로는 무엇을 고칠지 알 수 없다."""
     with pytest.raises(ValidationError) as caught:
-        _args("create_reassign_vote", vote=_vote(option))
+        _args("create_reassign_vote", **_vote(option))
 
     (error,) = caught.value.errors()
     assert f"빠진 필드: {missing}" in error["msg"]

@@ -1,6 +1,7 @@
 """팀 매니저 도구의 인자 모델 8개.
 
 각 모델은 Spring 도구 요청 DTO(/internal/v1/tools/{name})와 필드 이름·제약이 같다.
+재배분 투표만 모델에게는 vote 겹 없이 보여 주고, 직렬화할 때 Spring 모양으로 감싼다.
 클래스 docstring은 모델에게 전달되므로 "언제 쓰는지, 무엇을 넣는지"만 쓴다.
 """
 
@@ -18,7 +19,7 @@
 #     exclude_none=True)로 한다(값이 없는 선택 필드는 키를 아예 빼야 한다).
 
 from enum import StrEnum
-from typing import Annotated, Self
+from typing import Annotated, Any, Self
 
 from pydantic import (
     AwareDatetime,
@@ -26,6 +27,9 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -230,10 +234,15 @@ class ReassignVoteOption(BaseModel):
         return self
 
 
-class ReassignVote(BaseModel):
-    """재배분 투표 한 건. 어떤 할 일을 언제까지 어떤 선택지로 투표할지 정한다."""
+# Spring 본문(ReassignVoteRequest)은 taskId·closesAt·options를 vote 안에 받지만, 모델에게는 한 겹으로
+# 보여 준다. 실모델이 vote 겹을 빠뜨려 거절이 반복됐다(#34). 감싸기는 _wrap_in_vote가 직렬화 때 한다.
+# 아래 docstring과 Field(description)은 모델에게 전달된다.
+class CreateReassignVoteArgs(_ToolArgs):
+    """위험한 할 일을 어떻게 할지 팀이 정하도록 재배분 투표를 만든다.
 
-    model_config = _CONFIG
+    선택지는 POSTPONE, HANDOVER, REDUCE_SCOPE를 각 1개씩 정확히 3개 넣는다.
+    특정 팀원을 탓하는 문구는 선택지 이름에 쓰지 않는다.
+    """
 
     task_id: _Id = Field(alias="taskId", description="재배분할 할 일 ID")
     closes_at: _AwareTime = Field(
@@ -242,20 +251,23 @@ class ReassignVote(BaseModel):
         min_length=3, max_length=3,
         description="투표 선택지. POSTPONE, HANDOVER, REDUCE_SCOPE를 각 1개씩 정확히 3개")
 
-    @model_validator(mode="after")
-    def _check_three_distinct_actions(self) -> Self:
+    # 필드 검사기라서 오류 경로가 options로 잡힌다(모델이 어디를 고칠지 알 수 있다)
+    @field_validator("options")
+    @classmethod
+    def _check_three_distinct_actions(
+            cls, options: list[ReassignVoteOption]) -> list[ReassignVoteOption]:
         # Spring ReassignVotePort.Options와 같다: 세 종류가 각 1개씩이 아니면 400이라
         # AI에서 먼저 거절해 쓰기 한도(3회)를 낭비하지 않는다
-        if {o.action for o in self.options} != set(ReassignAction):
+        if {o.action for o in options} != set(ReassignAction):
             raise ValueError("options는 POSTPONE, HANDOVER, REDUCE_SCOPE를 각 1개씩 포함해야 합니다")
-        return self
+        return options
 
-
-class CreateReassignVoteArgs(_ToolArgs):
-    """위험한 할 일을 어떻게 할지 팀이 정하도록 재배분 투표를 만든다.
-
-    선택지는 POSTPONE, HANDOVER, REDUCE_SCOPE를 각 1개씩 정확히 3개 넣는다.
-    특정 팀원을 탓하는 문구는 선택지 이름에 쓰지 않는다.
-    """
-
-    vote: ReassignVote
+    # mode="wrap"은 Pydantic의 기본 직렬화 결과(handler)를 받아 모양만 바꾼다.
+    # model_dump 때만 쓰이고, 모델에게 보내는 JSON Schema와 입력 검증에는 영향이 없다
+    @model_serializer(mode="wrap")
+    def _wrap_in_vote(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Spring 본문 모양으로 바꾼다. reasonSummary만 최상위에 남기고 나머지를 vote에 담는다."""
+        vote = handler(self)
+        # 값이 없으면 handler 결과에 키가 없으므로(exclude_none) 그대로 빠진다
+        reason = {key: vote.pop(key) for key in ("reasonSummary",) if key in vote}
+        return {"vote": vote, **reason}
