@@ -5,6 +5,8 @@
  */
 package com.teamplemate;
 
+import com.teamplemate.complaint.port.FakeComplaintClassifierPort;
+import com.teamplemate.complaint.port.FakeMemberNamePort;
 import com.teamplemate.conversation.port.FakeMemberDisplayNamePort;
 import com.teamplemate.conversation.port.FakeMilestonePort;
 import com.teamplemate.conversation.port.FakePushPort;
@@ -60,5 +62,18 @@ public class BFakePortConfig {
     @Primary
     FakeReassignVotePort fakeReassignVotePort() {
         return new FakeReassignVotePort();
+    }
+
+    @Bean
+    @Primary
+    FakeMemberNamePort fakeMemberNamePort() {
+        return new FakeMemberNamePort();
+    }
+
+    // AI 서버를 부르지 않는다. 실제 HTTP 어댑터는 테스트가 구체 클래스로 꺼내 따로 확인한다
+    @Bean
+    @Primary
+    FakeComplaintClassifierPort fakeComplaintClassifierPort() {
+        return new FakeComplaintClassifierPort();
     }
 }

@@ -2,7 +2,7 @@
  * 팀 메시지와 1:1 메시지를 저장하는 유스케이스. 방별 순번을 매기고, 커밋 후 알림이 나가도록 이벤트를 낸다.
  *
  * 누가 부르나: 도구 send_message(MessageToolController, FollowupService)와 팀 메시지를 만드는 다른 유스케이스.
- *            1:1 메시지(postPrivate)는 고충 처리(complaint)가 쓴다.
+ *            1:1 메시지(postPrivate, privateBody)는 고충 처리(complaint)가 쓴다.
  * 무엇을 부르나: MessageRepository. 알림은 MessagePushListener가 맡는다.
  */
 package com.teamplemate.conversation.service;
@@ -65,6 +65,16 @@ public class MessageService {
         return saved;
     }
 
+    /**
+     * 1:1 메시지의 본문을 읽는다. complaint가 고충 원문을 분류에 넘길 때 쓴다.
+     *
+     * @throws ApiException 이 방의 같은 주인의 1:1 메시지가 아니면 RESOURCE_NOT_FOUND
+     */
+    @Transactional(readOnly = true)
+    public String privateBody(long roomId, long ownerMemberId, long messageId) {
+        return requirePrivateMessage(roomId, ownerMemberId, messageId).getBody();
+    }
+
     private Message post(NewTeamMessage m, Long notifyMemberId) {
         // 순번은 "지금의 최댓값 + 1"이라, 방 잠금 없이는 동시에 온 두 요청이 같은 번호를 읽는다
         messages.lockRoom(m.roomId());
@@ -85,8 +95,8 @@ public class MessageService {
     }
 
     // 타인의 1:1 메시지도 같은 404다
-    private void requirePrivateMessage(long roomId, long ownerMemberId, long messageId) {
-        messages.findById(messageId)
+    private Message requirePrivateMessage(long roomId, long ownerMemberId, long messageId) {
+        return messages.findById(messageId)
                 .filter(found -> found.getRoomId() == roomId && found.getVisibility() == Visibility.PRIVATE
                         && found.getPrivateMemberId() == ownerMemberId)
                 .orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
