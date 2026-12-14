@@ -1,9 +1,9 @@
 /*
- * 팀 대화 조회(A070)와 메시지 판단 기록 조회(A078).
+ * 팀 대화 조회(A070), 내 1:1 대화 조회(A072), 메시지 판단 기록 조회(A078).
  * A070은 TEAM 메시지만 읽는다. 1:1(PRIVATE) 메시지는 본인 것이어도 목록에 나가지 않는다.
  * A078은 원본 메시지의 접근 권한을 그대로 따른다(본인의 1:1 메시지는 본인이 볼 수 있다).
  *
- * 누가 부르나: MessageController. 방 구성원 확인은 호출자가 먼저 한다.
+ * 누가 부르나: MessageController, complaint의 PrivateMessageController(A072). 방 구성원 확인은 호출자가 먼저 한다.
  * 무엇을 부르나: MessageRepository, agentrun의 AgentRunService(판단 기록 공개 여부),
  *               TraceQueryService(판단 기록 내용).
  */
@@ -53,13 +53,26 @@ public class MessageQueryService {
      */
     @Transactional(readOnly = true)
     public MessagePage page(long roomId, String cursor, Integer limit) {
-        int size = limit == null ? DEFAULT_LIMIT : limit;
-        if (size < 1 || size > MAX_LIMIT) {
-            throw new ApiException(ErrorCode.VALIDATION_ERROR, "limit은 1~100이어야 합니다.");
-        }
+        int size = size(limit);
         // 다음 페이지가 있는지 알려고 1건을 더 읽는다
-        List<Message> found = messages.findByRoomIdAndVisibilityAndSequenceLessThanOrderBySequenceDesc(roomId,
-                Visibility.TEAM, before(cursor), Limit.of(size + 1));
+        return toPage(messages.findByRoomIdAndVisibilityAndSequenceLessThanOrderBySequenceDesc(roomId,
+                Visibility.TEAM, before(cursor), Limit.of(size + 1)), size);
+    }
+
+    /**
+     * 한 팀원의 1:1 대화를 최신순 한 페이지(A072). cursor, limit, 예외는 page와 같다.
+     *
+     * @param memberId 대화의 주인. 반드시 인증에서 얻은 본인 ID를 넘긴다(요청 값으로 받지 않는다)
+     */
+    @Transactional(readOnly = true)
+    public MessagePage privatePage(long roomId, long memberId, String cursor, Integer limit) {
+        int size = size(limit);
+        return toPage(messages.findByRoomIdAndVisibilityAndPrivateMemberIdAndSequenceLessThanOrderBySequenceDesc(
+                roomId, Visibility.PRIVATE, memberId, before(cursor), Limit.of(size + 1)), size);
+    }
+
+    // size+1건까지 읽은 결과를 응답 한 페이지로 바꾼다
+    private MessagePage toPage(List<Message> found, int size) {
         List<Message> page = found.subList(0, Math.min(size, found.size()));
         String nextCursor = found.size() > size ? String.valueOf(page.get(size - 1).getSequence()) : null;
 
@@ -93,6 +106,14 @@ public class MessageQueryService {
             throw new ApiException(ErrorCode.RESOURCE_NOT_FOUND);
         }
         return traces.trace(roomId, runId, requesterMemberId);
+    }
+
+    private static int size(Integer limit) {
+        int size = limit == null ? DEFAULT_LIMIT : limit;
+        if (size < 1 || size > MAX_LIMIT) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR, "limit은 1~100이어야 합니다.");
+        }
+        return size;
     }
 
     private static long before(String cursor) {

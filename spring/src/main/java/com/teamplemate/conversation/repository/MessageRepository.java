@@ -24,4 +24,8 @@ public interface MessageRepository extends JpaRepository<Message, Long> {
     /** before보다 작은 순번의 메시지를 최신순으로 읽는다. */
     List<Message> findByRoomIdAndVisibilityAndSequenceLessThanOrderBySequenceDesc(long roomId,
             Visibility visibility, long before, Limit limit);
+
+    /** 한 사람의 1:1 메시지를 before보다 작은 순번부터 최신순으로 읽는다. 소유자 조건이 남의 대화를 막는다. */
+    List<Message> findByRoomIdAndVisibilityAndPrivateMemberIdAndSequenceLessThanOrderBySequenceDesc(long roomId,
+            Visibility visibility, long privateMemberId, long before, Limit limit);
 }
