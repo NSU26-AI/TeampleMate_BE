@@ -43,7 +43,7 @@ class AssignmentScorePolicyTest {
         assertThat(ranked.memberId()).isEqualTo(1L);
         assertThat(ranked.score()).isCloseTo(12.0, within(TOLERANCE));
         // 점수의 근거를 나중에 설명할 수 있도록 입력값과 규칙 버전도 함께 남아야 한다.
-        assertThat(ranked.ruleVersion()).isEqualTo("assign-v1");
+        assertThat(ranked.ruleVersion()).isEqualTo("assign-v2");
         assertThat(ranked.skillMatch()).isEqualTo(1);
         assertThat(ranked.availableMinutes()).isEqualTo(540);
         assertThat(ranked.assignedMinutes()).isEqualTo(120);

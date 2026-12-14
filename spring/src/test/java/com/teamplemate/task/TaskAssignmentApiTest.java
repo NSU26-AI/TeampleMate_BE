@@ -147,7 +147,7 @@ class TaskAssignmentApiTest {
                 .andExpect(jsonPath("$[0].reason").value("직접 지정한 담당 제안"))
                 // 점수는 코드가 계산한다: 스킬 1개 5점 + 가용 300분
                 .andExpect(jsonPath("$[0].score").value(10.0))
-                .andExpect(jsonPath("$[0].scoreRuleVersion").value("assign-v1"))
+                .andExpect(jsonPath("$[0].scoreRuleVersion").value("assign-v2"))
                 .andReturn().getResponse().getContentAsString();
 
         Map<String, Object> offer = JsonPath.read(offers, "$[0]");

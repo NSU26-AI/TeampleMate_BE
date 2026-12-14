@@ -4,7 +4,7 @@
  * 누가 부르나: TaskController(A063 제안 이력, A064 수락·거절), TaskCreationService(직접 지정·자원자 제안),
  *              내부 도구 API(TaskToolController: A094 순위, A101 에이전트 제안).
  * 무엇을 부르나: task 도메인의 저장소, AssigneeCandidatePort(후보 정보, A 도메인),
- *               AssignmentScorePolicy(점수·순위), TaskEventRecorder, RoomClockPort(방 기준 시각).
+ *               AssignmentScorePolicy(점수·순위), WorkloadService(기간 몫 업무량), TaskEventRecorder, RoomClockPort(방 기준 시각).
  *
  * 동시성: 제안을 만들거나 응답하는 트랜잭션은 가장 먼저 업무 행을 잠근다(SELECT ... FOR UPDATE, ERD 4절).
  * 같은 업무의 요청은 줄을 서므로, 잠근 뒤에 읽은 제안 상태는 트랜잭션이 끝날 때까지 다른 요청이 바꾸지 못한다.
@@ -46,16 +46,18 @@ public class TaskAssignmentService {
     private final TaskAssignmentRepository assignments;
     private final AssigneeCandidatePort candidates;
     private final AssignmentScorePolicy scorePolicy;
+    private final WorkloadService workloads;
     private final TaskEventRecorder recorder;
     private final RoomClockPort clock;
 
     public TaskAssignmentService(TaskRepository tasks, TaskAssignmentRepository assignments,
-            AssigneeCandidatePort candidates, AssignmentScorePolicy scorePolicy, TaskEventRecorder recorder,
-            RoomClockPort clock) {
+            AssigneeCandidatePort candidates, AssignmentScorePolicy scorePolicy, WorkloadService workloads,
+            TaskEventRecorder recorder, RoomClockPort clock) {
         this.tasks = tasks;
         this.assignments = assignments;
         this.candidates = candidates;
         this.scorePolicy = scorePolicy;
+        this.workloads = workloads;
         this.recorder = recorder;
         this.clock = clock;
     }
@@ -117,7 +119,7 @@ public class TaskAssignmentService {
         if (Objects.equals(currentAssigneeId(task), memberId)) {
             throw new ApiException(ErrorCode.INVALID_STATE, "이미 이 할 일의 담당자입니다.");
         }
-        AssignmentScorePolicy.Ranked candidate = score(task, profiles(task), Set.of()).stream()
+        AssignmentScorePolicy.Ranked candidate = score(task, Set.of()).stream()
                 .filter(ranked -> ranked.memberId() == memberId)
                 .findFirst()
                 .orElseThrow(() -> new ApiException(ErrorCode.INVALID_STATE, "이 방의 담당 후보가 아닙니다."));
@@ -131,7 +133,7 @@ public class TaskAssignmentService {
     @Transactional
     public void proposeToVolunteer(long roomId, long taskId, long memberId, String reason) {
         Task task = lockForProposal(roomId, taskId);
-        score(task, profiles(task), Set.of()).stream()
+        score(task, Set.of()).stream()
                 .filter(ranked -> ranked.memberId() == memberId)
                 .findFirst()
                 .ifPresent(candidate -> save(task, candidate, reason, true));
@@ -234,6 +236,21 @@ public class TaskAssignmentService {
         return AssignmentOfferResponse.of(offer);
     }
 
+    /**
+     * 이 팀원이 방의 활성 멤버인지 확인한다. 답장 BLOCKED에서 도움을 요청할 상대를 검사할 때 쓴다(A100).
+     * 활성 멤버 목록은 담당 후보 포트(AssigneeCandidatePort)가 알려 준다. 그 계약이 가용 시간의
+     * 끝 시각을 받으므로 순위 계산과 같은 창(windowEnd)을 넘긴다.
+     *
+     * @throws ApiException 이 방에 없는 업무면 RESOURCE_NOT_FOUND
+     */
+    @Transactional(readOnly = true)
+    public boolean isActiveMember(long roomId, long taskId, long memberId) {
+        Task task = tasks.findByIdAndRoomId(taskId, roomId)
+                .orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
+        return candidates.findActiveProfiles(roomId, windowEnd(task, clock.roomNow(roomId))).stream()
+                .anyMatch(profile -> profile.memberId() == memberId);
+    }
+
     // 거절한 사람과 현재 담당자를 뺀 순위
     private List<AssignmentScorePolicy.Ranked> ranked(Task task) {
         Set<Long> excluded = assignments.findByTaskIdOrderById(task.getId()).stream()
@@ -241,36 +258,28 @@ public class TaskAssignmentService {
                         || offer.getStatus() == AssignmentStatus.ACCEPTED)
                 .map(TaskAssignment::getMemberId)
                 .collect(Collectors.toSet());
-        return score(task, profiles(task), excluded);
+        return score(task, excluded);
     }
 
-    // 가용 시간은 할 일 마감까지 센다(설계 §5)
-    private List<AssigneeProfile> profiles(Task task) {
-        return candidates.findActiveProfiles(task.getRoomId(), task.getDueAt());
+    // 후보의 가용 시간과 업무량을 셀 마지막 시각: 할 일 마감(설계 §5).
+    // 마감이 이미 지났으면 셀 기간이 비어 버리므로 지금부터 7일로 한다
+    private Instant windowEnd(Task task, Instant now) {
+        return task.getDueAt().isAfter(now) ? task.getDueAt() : now.plus(WorkloadPolicy.DEFAULT_WINDOW);
     }
 
-    // 후보 정보에 현재 업무량을 합쳐 점수 정책에 넘긴다
-    private List<AssignmentScorePolicy.Ranked> score(Task task, List<AssigneeProfile> profiles,
-            Set<Long> excludedMemberIds) {
-        Map<Long, Long> workload = workload(task.getRoomId());
+    // 후보 정보에 현재 업무량을 합쳐 점수 정책에 넘긴다. 가용 시간과 업무량은 같은 until까지 센다
+    private List<AssignmentScorePolicy.Ranked> score(Task task, Set<Long> excludedMemberIds) {
+        Instant now = clock.roomNow(task.getRoomId());
+        Instant until = windowEnd(task, now);
+        List<AssigneeProfile> profiles = candidates.findActiveProfiles(task.getRoomId(), until);
+        Map<Long, Integer> workload = workloads.assignedMinutes(task.getRoomId(), now, until);
         List<AssignmentScorePolicy.Candidate> inputs = profiles.stream()
                 .map(profile -> new AssignmentScorePolicy.Candidate(profile.memberId(), profile.skills(),
                         profile.availableMinutes(),
-                        (int) Math.min(workload.getOrDefault(profile.memberId(), 0L), Integer.MAX_VALUE),
+                        workload.getOrDefault(profile.memberId(), 0),
                         profile.examWeek(), false))
                 .toList();
         return scorePolicy.rank(Set.copyOf(task.getRequiredSkills()), inputs, excludedMemberIds);
-    }
-
-    // 팀원별 업무량(분): 수락해 맡고 있는 활성 업무 중 끝나지 않은 것의 추정 시간 합
-    private Map<Long, Long> workload(long roomId) {
-        Map<Long, Integer> minutesByAssignment = tasks
-                .findByRoomIdAndActiveTrueAndStatusNotInOrderById(roomId, CLOSED).stream()
-                .filter(open -> open.getCurrentAssignmentId() != null)
-                .collect(Collectors.toMap(Task::getCurrentAssignmentId, Task::getEstimatedMinutes));
-        return assignments.findAllById(minutesByAssignment.keySet()).stream()
-                .collect(Collectors.groupingBy(TaskAssignment::getMemberId,
-                        Collectors.summingLong(held -> minutesByAssignment.get(held.getId()))));
     }
 
     // 담당자가 없으면 null

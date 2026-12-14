@@ -1,7 +1,7 @@
 /*
  * task 도메인의 순수 계산 정책을 스프링 빈으로 등록한다.
  * 정책 클래스에는 스프링 애노테이션을 붙이지 않고(DB·컨테이너 없이 단위 테스트), 여기서만 연결한다.
- * TaskQueryService(진행률·지연)와 TaskAssignmentService(배분 점수)가 생성자로 주입받아 쓴다.
+ * TaskQueryService(진행률·지연)와 TaskAssignmentService(배분 점수), WorkloadService(기간 몫)가 생성자로 주입받아 쓴다.
  */
 package com.teamplemate.task.service;
 
@@ -20,5 +20,10 @@ public class TaskPolicyConfig {
     @Bean
     AssignmentScorePolicy assignmentScorePolicy() {
         return new AssignmentScorePolicy();
+    }
+
+    @Bean
+    WorkloadPolicy workloadPolicy() {
+        return new WorkloadPolicy();
     }
 }

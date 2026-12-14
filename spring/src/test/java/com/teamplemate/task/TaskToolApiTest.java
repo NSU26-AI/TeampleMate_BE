@@ -10,6 +10,9 @@
  * 에이전트는 방 구성원이 아니므로 CurrentMemberPort 에 아무도 로그인시키지 않는다.
  * 할 일 준비는 HTTP 대신 서비스 빈으로 한다.
  *
+ * 도구는 방에 속한 실행(agent_runs)의 runId로만 부를 수 있어(이슈 #28, API 명세 6절) 방마다 실행 하나를 SQL로 넣는다.
+ * 한 실행에는 도구 8회·쓰기 3회 한도가 있으므로 테스트 하나가 그 안에서 호출해야 한다(한도는 ToolBudgetTest).
+ *
  * 준비한 후보(업무의 요구 스킬은 ppt, 점수 = 일치 스킬 * 5 + 가용 시간 - 업무량):
  *   MATE  ppt, 600분 = 15점 (1위)
  *   THIRD ppt, 300분 = 10점 (2위)
@@ -80,6 +83,7 @@ class TaskToolApiTest {
     private static final long MATE = 11L;
     private static final long THIRD = 12L;
     private static final long RUN = 500L;
+    private static final long OTHER_ROOM_RUN = 501L;
     private static final long MILESTONE = 700L;
     private static final Instant NOW = Instant.parse("2026-12-14T00:00:00Z");
     /** 마감이 지난 시각. */
@@ -134,8 +138,10 @@ class TaskToolApiTest {
 
     @BeforeEach
     void reset() {
-        jdbc.execute("truncate table task_rubric_links, task_events, task_steps, task_assignments, tasks "
-                + "restart identity cascade");
+        jdbc.execute("truncate table agent_steps, agent_runs, task_rubric_links, task_events, task_steps, "
+                + "task_assignments, tasks restart identity cascade");
+        seedRun(RUN, ROOM);
+        seedRun(OTHER_ROOM_RUN, OTHER_ROOM);
         currentMember.clear();
         clock.clear();
         candidates.clear();
@@ -419,7 +425,7 @@ class TaskToolApiTest {
                 .containsExactly(15.0, 10.0, 5.0);
         assertThat(JsonPath.<Map<String, Object>>read(body, "$[0]"))
                 .containsOnlyKeys("memberId", "score", "ruleVersion", "factors")
-                .containsEntry("ruleVersion", "assign-v1");
+                .containsEntry("ruleVersion", "assign-v2");
         assertThat(JsonPath.<Map<String, Object>>read(body, "$[0].factors"))
                 .containsOnlyKeys("skillMatch", "availableMinutes", "assignedMinutes");
         assertThat(List.of(
@@ -463,7 +469,7 @@ class TaskToolApiTest {
                 .andExpect(jsonPath("$.status").value("PROPOSED"))
                 .andExpect(jsonPath("$.reason").value("발표 자료 경험"))
                 .andExpect(jsonPath("$.score").value(15.0))
-                .andExpect(jsonPath("$.scoreRuleVersion").value("assign-v1"))
+                .andExpect(jsonPath("$.scoreRuleVersion").value("assign-v2"))
                 .andReturn().getResponse().getContentAsString();
         assertThat(JsonPath.<Map<String, Object>>read(response, "$")).containsOnlyKeys("id", "taskId", "memberId",
                 "status", "reason", "score", "scoreRuleVersion");
@@ -542,6 +548,14 @@ class TaskToolApiTest {
     // 준비용 도우미
     // ---------------------------------------------------------------------------
 
+    // 서비스 토큰만으로는 도구를 부를 수 없고, 그 방의 살아 있는(QUEUED) 실행이 있어야 한다
+    private void seedRun(long id, long roomId) {
+        jdbc.update("insert into agent_runs (id, room_id, trigger_kind, trigger_key, status, visibility, "
+                        + "checkpoint_thread_id, created_at, updated_at) overriding system value "
+                        + "values (?, ?, 'HOURLY', ?, 'QUEUED', 'TEAM', ?, now(), now())",
+                id, roomId, "seed-" + id, "room-" + roomId);
+    }
+
     private long createTask(long roomId, Instant dueAt) {
         return createTask(roomId, dueAt, null);
     }
@@ -563,7 +577,7 @@ class TaskToolApiTest {
 
     private static Map<String, Object> context(long roomId) {
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("runId", String.valueOf(RUN));
+        body.put("runId", String.valueOf(roomId == OTHER_ROOM ? OTHER_ROOM_RUN : RUN));
         body.put("roomId", String.valueOf(roomId));
         return body;
     }

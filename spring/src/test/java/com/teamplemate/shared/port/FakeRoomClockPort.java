@@ -4,6 +4,7 @@ package com.teamplemate.shared.port;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -12,8 +13,9 @@ public final class FakeRoomClockPort implements RoomClockPort {
 
     private final Map<Long, Instant> nows = new HashMap<>();
     private final Map<Long, ZoneId> zones = new HashMap<>();
-    private final List<Long> nowCalls = new ArrayList<>();
-    private final List<Long> zoneCalls = new ArrayList<>();
+    // 동시 호출 테스트(ToolBudgetTest)에서 여러 스레드가 함께 기록하므로 스레드에 안전한 목록을 쓴다
+    private final List<Long> nowCalls = Collections.synchronizedList(new ArrayList<>());
+    private final List<Long> zoneCalls = Collections.synchronizedList(new ArrayList<>());
 
     public void setRoomNow(long roomId, Instant now) {
         nows.put(roomId, now);
