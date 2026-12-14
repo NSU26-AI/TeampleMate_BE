@@ -2,7 +2,7 @@
  * 고충의 유형에 맞는 기록을 세어 근거가 있는지 확인한다(F-13). 모든 수는 Spring이 계산한다(CLAUDE.md 7절).
  * 근거에는 고충 원문, 팀원 ID, 이름을 넣지 않고 팀 전체의 건수나 배수만 담는다. 누구 이야기인지 드러나지 않게 한다.
  *
- * 누가 부르나: RuleProposalService(A106).
+ * 누가 부르나: RuleProposalService(A106), ProposalReviewRecorder(A107).
  * 무엇을 부르나: AttendancePort(A 도메인), task의 TaskQueryService, conversation의 FollowupService와
  *              MemberWorkloadService, ComplaintEvidencePolicy, 방 시계(RoomClockPort).
  */
@@ -19,6 +19,7 @@ import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -76,6 +77,13 @@ public class ComplaintEvidenceService {
             case WORKLOAD -> workload(roomId);
             case UNVERIFIABLE -> Optional.empty();
         };
+    }
+
+    /** verify가 만든 JSON에서 근거 문장만 꺼낸다. 검토 에이전트에게 넘길 때 쓴다. */
+    public List<String> sentences(String evidenceJson) {
+        List<String> sentences = new ArrayList<>();
+        json.readTree(evidenceJson).path("sentences").forEach(node -> sentences.add(node.asString()));
+        return sentences;
     }
 
     // 방 날짜로 14일 전부터 어제까지. 오늘 물은 것은 아직 답할 시간이 있어 뺀다

@@ -1,22 +1,27 @@
 /*
- * 고충 처리용 내부 API(A105 send_private_message, A106 규칙 초안 저장). 권한은 AGENT_SERVICE.
+ * 고충 처리용 내부 API(A105 send_private_message, A106 규칙 초안 저장, A107 독립 검토). 권한은 AGENT_SERVICE.
  *
  * 누가 부르나: AI 서버. 서비스 토큰은 InternalServiceTokenFilter가 먼저 확인한다.
- * 무엇을 부르나: PrivateReplyService, RuleProposalService. 실행 권한은 서비스가 확인한다.
- * A105만 @AgentTool이다(쓰기 도구, 한도 차감). A106은 도구가 아닌 그래프 단계다(API 명세 A106).
+ * 무엇을 부르나: PrivateReplyService, RuleProposalService, ProposalReviewService. 실행 권한은 서비스가 확인한다.
+ * A105(쓰기 도구)와 A107(review_proposal, 읽기 도구)은 @AgentTool이라 한도를 차감한다.
+ * A106은 도구가 아닌 그래프 단계다(API 명세 A106).
  */
 package com.teamplemate.complaint.controller;
 
 import com.teamplemate.complaint.dto.PrivateReplyRequest;
 import com.teamplemate.complaint.dto.ProposalDraftRequest;
+import com.teamplemate.complaint.dto.ProposalKeyRequest;
 import com.teamplemate.complaint.dto.ProposalResponse;
+import com.teamplemate.complaint.dto.ReviewResultResponse;
 import com.teamplemate.complaint.service.PrivateReplyService;
+import com.teamplemate.complaint.service.ProposalReviewService;
 import com.teamplemate.complaint.service.RuleProposalService;
 import com.teamplemate.conversation.dto.MessageResponse;
 import com.teamplemate.shared.agent.AgentTool;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -31,7 +36,11 @@ public class RuleProposalController {
     private final PrivateReplyService privateReplies;
     private final RuleProposalService proposals;
 
-    public RuleProposalController(PrivateReplyService privateReplies, RuleProposalService proposals) {
+    private final ProposalReviewService reviews;
+
+    public RuleProposalController(PrivateReplyService privateReplies, RuleProposalService proposals,
+            ProposalReviewService reviews) {
+        this.reviews = reviews;
         this.privateReplies = privateReplies;
         this.proposals = proposals;
     }
@@ -51,5 +60,17 @@ public class RuleProposalController {
     public ProposalResponse draft(@RequestHeader("Idempotency-Key") @NotBlank String idempotencyKey,
             @RequestBody @Valid ProposalDraftRequest request) {
         return proposals.draft(request);
+    }
+
+    /**
+     * A107. 검토 에이전트를 하위 에이전트로 부르는 도구라 8회 예산에는 들고 쓰기 3회에는 들지 않는다(API 명세 6절).
+     * Idempotency-Key는 필수지만 아직 저장하지 않는다(#23). 같은 버전의 재요청은 저장된 결과를 돌려준다.
+     */
+    @AgentTool(name = "review_proposal", defaultReason = "규칙 초안을 독립 검토에 맡겼습니다.")
+    @PostMapping("/rule-proposals/{proposalId}/reviews")
+    public ReviewResultResponse review(@PathVariable long proposalId,
+            @RequestHeader("Idempotency-Key") @NotBlank String idempotencyKey,
+            @RequestBody @Valid ProposalKeyRequest request) {
+        return reviews.review(proposalId, request);
     }
 }

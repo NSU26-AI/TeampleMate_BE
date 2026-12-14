@@ -8,6 +8,7 @@ package com.teamplemate;
 import com.teamplemate.complaint.port.FakeAttendancePort;
 import com.teamplemate.complaint.port.FakeComplaintClassifierPort;
 import com.teamplemate.complaint.port.FakeMemberNamePort;
+import com.teamplemate.complaint.port.FakeReviewGatewayPort;
 import com.teamplemate.complaint.port.FakeRoomSettingsPort;
 import com.teamplemate.conversation.port.FakeMemberDisplayNamePort;
 import com.teamplemate.conversation.port.FakeMilestonePort;
@@ -89,5 +90,12 @@ public class BFakePortConfig {
     @Primary
     FakeComplaintClassifierPort fakeComplaintClassifierPort() {
         return new FakeComplaintClassifierPort();
+    }
+
+    // AI 서버를 부르지 않는다. 실제 HTTP 어댑터는 ProposalReviewApiTest가 구체 클래스로 꺼내 따로 확인한다
+    @Bean
+    @Primary
+    FakeReviewGatewayPort fakeReviewGatewayPort() {
+        return new FakeReviewGatewayPort();
     }
 }
