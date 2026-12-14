@@ -65,7 +65,13 @@ public interface RuleProposalRepository extends JpaRepository<RuleProposal, Long
 
         /** 데이터 패턴 제안이면 null. */
         Long getComplaintId();
+
+        /** 제안의 방. */
+        long getRoomId();
     }
+
+    /** 방을 모르고 제안 ID만 아는 배치의 만료 처리에서 쓴다. 요청을 받는 API는 아래 방 조건 조회를 쓴다. */
+    Optional<Link> findLinkById(long id);
 
     /** 이 방의 제안이면 값이 있다. */
     Optional<Link> findLinkByIdAndRoomId(long id, long roomId);

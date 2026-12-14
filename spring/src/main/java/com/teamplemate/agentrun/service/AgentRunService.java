@@ -7,7 +7,7 @@
  *
  * 누가 부르나: 트리거를 만드는 쪽(start, startPrivate), 고충 처리(requireRun, lockRun, interrupt), ToolCallAspect(reserveStep, completeStep, handlesComplaint),
  *              conversation의 메시지 응답 생성(traceableRunIds)과 판단 기록 조회. 실행 워커(claim, claimResume, finish).
- *              승인 처리 쪽(closeInterrupted, isInterrupted).
+ *              고충 배치(startPrivate, closeInterrupted, isInterrupted).
  * 무엇을 부르나: agentrun의 repository, 방 시계(RoomClockPort).
  *
  * 지키는 규칙: 실행 한 번에 도구 8회·쓰기 3회(PRD, CLAUDE.md 7절).
@@ -301,11 +301,7 @@ public class AgentRunService {
     public void closeInterrupted(long runId) {
         lockById(runId)
                 .filter(run -> run.getStatus() == RunStatus.INTERRUPTED)
-                .ifPresent(run -> {
-                    // 종료 전이는 살아 있는 실행만 받으므로, 같은 트랜잭션에서 되살린 뒤 바로 닫는다
-                    run.markResumed();
-                    run.markSucceeded(clock.roomNow(run.getRoomId()));
-                });
+                .ifPresent(run -> run.closeInterrupted(clock.roomNow(run.getRoomId())));
     }
 
     /** 승인 등을 기다리며 멈춘(INTERRUPTED) 실행인지. 없는 실행이면 false. */

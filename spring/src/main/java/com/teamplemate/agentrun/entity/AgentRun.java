@@ -121,6 +121,20 @@ public class AgentRun extends BaseEntity {
     }
 
     /**
+     * 멈춘 실행을 재개하지 않고 끝낸다(INTERRUPTED → SUCCEEDED). 승인 거절·만료처럼 더 돌릴 일이 없을 때다.
+     *
+     * @param at 종료 시각(방 시계)
+     * @throws ApiException 멈춘 실행이 아니면 INVALID_STATE
+     */
+    public void closeInterrupted(Instant at) {
+        if (status != RunStatus.INTERRUPTED) {
+            throw new ApiException(ErrorCode.INVALID_STATE);
+        }
+        this.status = RunStatus.SUCCEEDED;
+        this.endedAt = at;
+    }
+
+    /**
      * 도구 호출 한도를 넘겨 끝낸다(QUEUED 또는 RUNNING → LIMITED).
      * 아직 시작 표시를 하지 않은 실행도 도구를 부를 수 있어 QUEUED에서도 허용한다.
      *

@@ -2,7 +2,7 @@
  * 제보자 승인 대기(A108)와 확인 카드 조회·응답(A076·A077, F-14).
  * 승인해도 여기서는 게시하지 않는다. 게시는 다음 배치의 게시 작업이 저장된 승인 기록을 보고 한다.
  *
- * 누가 부르나: RuleProposalController(A108), ApprovalController(A076·A077).
+ * 누가 부르나: RuleProposalController(A108), ApprovalController(A076·A077), ComplaintBatchService(만료 처리).
  * 무엇을 부르나: agentrun의 AgentRunService, conversation의 MessageService, complaint의 repository,
  *              RuleProposalPolicy, RulePublishPolicy, 방 시계(RoomClockPort). ApprovalResponded 이벤트를 낸다.
  *
@@ -201,6 +201,26 @@ public class ApprovalService {
             throw new ApiException(ErrorCode.INVALID_STATE);
         }
         return ApprovalResponseDto.of(approval, locked.proposal());
+    }
+
+    /**
+     * 고충 처리 배치 전용. 지금 버전의 동의 요청이 기한(24시간)을 넘긴 PENDING이면 동의·고충·제안을 모두
+     * EXPIRED로 저장한다(PRD F-20). 카드를 아무도 열지 않아도 끝나게 하려는 것이다.
+     * 제안이나 동의 요청이 없거나, 이미 답했거나, 기한이 남았으면 아무것도 바꾸지 않는다.
+     * 멈춘 실행은 여기서 닫지 않는다. 고충 행을 잠근 채 실행 행을 잠그면 A108(실행 -> 고충)과 교착한다.
+     */
+    @Transactional
+    public void expireIfOverdue(long proposalId) {
+        // 제안 행을 먼저 읽어 두면 잠근 뒤에도 옛 값이 보이므로, 연결 값만 읽는다
+        RuleProposalRepository.Link link = proposals.findLinkById(proposalId).orElse(null);
+        if (link == null || link.getComplaintId() == null) {
+            return;
+        }
+        // 잠금 순서는 고충 -> 제안 -> 승인
+        Complaint complaint = complaints.findByIdForUpdate(link.getComplaintId()).orElseThrow();
+        RuleProposal proposal = proposals.findByIdForUpdate(proposalId).orElseThrow();
+        approvals.findByProposalIdAndProposalVersion(proposalId, proposal.getVersion())
+                .ifPresent(approval -> expireIfPast(new Locked(complaint, proposal, approval), link.getRoomId()));
     }
 
     // 새 동의 요청을 만들고 확인 카드를 보낸다
