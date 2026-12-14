@@ -1,20 +1,27 @@
-"""FastAPI Depends로 주입하는 것들 (설정, 서비스 인증, LLM 클라이언트).
+"""FastAPI Depends로 주입하는 것들 (설정, 서비스 인증, LLM·Spring 클라이언트, 체크포인터, 잠금).
 
 app/main.py의 엔드포인트가 Depends(...)로 받는다. Spring의 빈 주입에 해당하고, 테스트는
-app.dependency_overrides로 get_settings와 get_llm_client를 바꿔 끼운다.
+app.dependency_overrides로 이 함수들을 바꿔 끼운다.
+
+앱 수명 동안 하나만 있어야 하는 것(HTTP 연결, 체크포인터 연결, thread 잠금)은 main.py의
+lifespan이 app.state에 두고, 여기 함수는 request.app.state에서 꺼내 준다.
 """
 
 import secrets
 from functools import lru_cache
 from typing import Annotated
 
-from fastapi import Depends, Header
+from typing import Any
+
+from fastapi import Depends, Header, Request
 from google import genai
 from google.genai import types
 
 from app.config import Settings
 from app.errors import ApiError
+from app.graphs.locks import ThreadLocks
 from app.llm.client import LLMClient
+from app.tools.client import SpringToolClient
 
 # 모델 호출 한 번의 시간 제한(ms). SDK 기본값은 제한이 없어 응답 없는 호출이 Spring의
 # 요청을 계속 붙잡는다. SDK는 retry_options를 주지 않으면 재시도하지 않으므로, 이 값이
@@ -82,3 +89,59 @@ async def get_llm_client(
         client=_genai_client(settings.gemini_api_key.get_secret_value()),
         model=settings.model_id,
     )
+
+
+def get_tool_client(
+    request: Request,
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> SpringToolClient:
+    """Spring 도구 API 클라이언트를 조립한다.
+
+    HTTP 연결(httpx.AsyncClient)은 요청마다 만들지 않고 앱 시작 때 lifespan이 하나 만들어
+    app.state.http_client에 둔다(연결을 재사용한다). 여기서는 가벼운 래퍼만 새로 만든다.
+
+    Raises:
+        ApiError: 503. Spring 주소나 서비스 토큰이 설정되지 않았거나 HTTP 클라이언트가 없음
+    """
+    http = getattr(request.app.state, "http_client", None)
+    token = settings.spring_service_token
+    if (
+        http is None
+        or not settings.spring_internal_base_url
+        or token is None
+        or not token.get_secret_value()
+    ):
+        raise ApiError(503, "DEPENDENCY_UNAVAILABLE", "Spring 서버를 사용할 수 없습니다.")
+    return SpringToolClient(
+        http=http,
+        base_url=settings.spring_internal_base_url,
+        service_token=token.get_secret_value(),
+    )
+
+
+def get_checkpointer(request: Request) -> Any:
+    """앱 시작 때 연 체크포인터(PostgresSaver)를 돌려준다.
+
+    DB에 접속하지 못했거나 DATABASE_URL이 없으면 lifespan이 None으로 두므로, 서버는 뜨되
+    이 의존성을 쓰는 요청만 503이 된다. 상태를 저장하지 못하는 채로 실행하지 않기 위해서다.
+
+    Raises:
+        ApiError: 503. 체크포인터가 열려 있지 않음
+    """
+    saver = getattr(request.app.state, "checkpointer", None)
+    if saver is None:
+        raise ApiError(503, "DEPENDENCY_UNAVAILABLE", "데이터베이스를 사용할 수 없습니다.")
+    return saver
+
+
+def get_thread_locks(request: Request) -> ThreadLocks:
+    """프로세스 공용 thread 잠금을 돌려준다.
+
+    요청마다 새로 만들면 잠금이 서로 달라 같은 thread의 실행이 겹치므로, lifespan이 만든
+    하나를 모든 요청이 공유한다. lifespan이 없는 경우(테스트 등)에는 처음 부를 때 만든다.
+    """
+    locks = getattr(request.app.state, "thread_locks", None)
+    if locks is None:
+        locks = ThreadLocks()
+        request.app.state.thread_locks = locks
+    return locks

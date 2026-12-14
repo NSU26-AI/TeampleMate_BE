@@ -26,8 +26,10 @@ from app.tools.registry import tools_for
 # 프롬프트로 들어갈 수 있는 context 키. 이 밖의 키(고충 원문 등)는 조용히 버린다
 _ALLOWED_CONTEXT_KEYS: tuple[str, ...] = ("taskId", "replyMessageId", "replyText", "memberId")
 # 값 길이 상한(글자 수). 긴 답장이 프롬프트를 채우거나 지시문을 끼워 넣는 것을 줄인다
-# 상한은 이스케이프 전 원문 기준이다. json.dumps 뒤에는 개행·따옴표 때문에 최대 약 2배까지 늘 수 있다(의도된 값)
+# 상한은 이스케이프 전 원문 기준이다. json.dumps 뒤에는 개행·따옴표·제어문자 이스케이프로 늘어난다(최대 약 6배, \uXXXX 기준. 의도된 값)
 _MAX_CONTEXT_VALUE_LENGTH = 2000
+# 실행 응답과 기록에 남기는 프롬프트 버전(prompts/team_manager.v1.md)
+TEAM_MANAGER_PROMPT_VERSION = 1
 # ID 자리의 키는 Spring과 같은 ID 형식만 통과한다(긴 문장이 ID 자리에 오는 것을 막는다)
 _ID_KEYS: tuple[str, ...] = ("taskId", "replyMessageId", "memberId")
 _ID_PATTERN = re.compile(r"[1-9][0-9]{0,17}")

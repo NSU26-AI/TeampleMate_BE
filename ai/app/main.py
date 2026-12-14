@@ -11,19 +11,34 @@ Spring의 main 클래스와 컨트롤러를 합친 파일이다. 주소는 세 �
                                 Spring이 부르는 고충 분류
                                 토큰 확인 → 본문 검증(schemas/classification.py)
                                 → run_classification(nodes/classifier.py)
+    POST /internal/v1/runs      Spring이 부르는 팀 매니저 실행(트리거 발생 시)
+                                토큰 확인 → 본문 검증(schemas/run.py)
+                                → run_team_manager(nodes/team_manager.py)
 
 검토·분류 결과의 저장과 게시 판단은 Spring의 일이다. 오류 응답 형식은 errors.py가 맡는다.
 """
 
 import logging
-from typing import Annotated
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
+from typing import Annotated, Any
 
+import httpx
 from fastapi import Depends, FastAPI, Request
 from google.genai import errors as genai_errors
 
 from app.config import Settings
-from app.deps import get_llm_client, get_settings, require_service_token
+from app.deps import (
+    get_checkpointer,
+    get_llm_client,
+    get_settings,
+    get_thread_locks,
+    get_tool_client,
+    require_service_token,
+)
 from app.errors import ApiError, get_request_id, register_error_handlers
+from app.graphs.checkpoint import open_checkpointer
+from app.graphs.locks import ThreadLocks
 from app.llm.client import ExtractionFailedError, LLMClient
 from app.nodes.classifier import (
     CLASSIFY_PROMPT_VERSION,
@@ -35,9 +50,17 @@ from app.nodes.reviewer import (
     REVIEW_SCHEMA_VERSION,
     run_review,
 )
+from app.nodes.team_manager import (
+    TEAM_MANAGER_PROMPT_VERSION,
+    UnsupportedRunError,
+    run_team_manager,
+)
 from app.prompts import load_prompt
 from app.schemas.classification import ClassificationRequest, ClassificationResponse
 from app.schemas.review import ReviewRequest, ReviewResponse
+from app.schemas.run import RunRequest, RunResponse
+from app.tools.client import SpringToolClient
+from app.tools.registry import UnknownTriggerError
 
 
 def _configure_logging() -> None:
@@ -60,7 +83,49 @@ def _configure_logging() -> None:
 _configure_logging()
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="팀플메이트 AI 서버")
+# Spring 도구 API 호출 한 번의 시간 제한(초). httpx 기본값(5초)은 쓰기 도구에 짧다
+_SPRING_HTTP_TIMEOUT_SECONDS = 30.0
+
+
+@asynccontextmanager
+async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+    """앱 시작·종료 때 한 번 실행되는 준비·정리 코드(Spring의 @PostConstruct/@PreDestroy).
+
+    앱 수명 동안 하나만 있어야 하는 것을 만들어 application.state에 둔다.
+      - thread_locks: 같은 thread의 실행을 직렬로 만드는 잠금
+      - http_client: Spring 도구 API용 HTTP 연결(재사용)
+      - checkpointer: LangGraph 체크포인트 저장소(PostgresSaver)
+
+    DB에 접속하지 못해도 서버는 뜬다. /health는 외부에 접속하지 않기 때문이다. 이때
+    app.state에 checkpointer가 없고 get_checkpointer가 요청마다 503을 낸다. 접속 문자열에는 비밀번호가
+    있으므로 예외는 클래스 이름만 로그에 남긴다.
+    """
+    application.state.thread_locks = ThreadLocks()
+    # AsyncExitStack은 여러 자원을 열고, 종료 때 연 순서의 반대로 한꺼번에 닫아 준다
+    async with AsyncExitStack() as stack:
+        http_client = httpx.AsyncClient(timeout=_SPRING_HTTP_TIMEOUT_SECONDS)
+        stack.push_async_callback(http_client.aclose)
+        application.state.http_client = http_client
+
+        # DATABASE_URL이 없으면 접속을 시도하지 않는다(테스트와 로컬 기동)
+        database_url = Settings().database_url
+        if database_url:
+            try:
+                application.state.checkpointer = await stack.enter_async_context(
+                    open_checkpointer(database_url)
+                )
+            except Exception as error:
+                logger.error("checkpointer_unavailable error=%s", type(error).__name__)
+        try:
+            yield
+        finally:
+            # 종료 후 닫힌 연결을 가리키지 않게 상태를 지운다(없으면 get_checkpointer가 503)
+            for name in ("checkpointer", "http_client", "thread_locks"):
+                if hasattr(application.state, name):
+                    delattr(application.state, name)
+
+
+app = FastAPI(title="팀플메이트 AI 서버", lifespan=lifespan)
 register_error_handlers(app)
 
 
@@ -192,6 +257,78 @@ async def create_complaint_classification(
         category=result.category,
         summary=result.summary,
         serious=result.serious,
+        modelId=settings.model_id,
+        promptVersion=prompt.prompt_version,
+    )
+
+
+@app.post("/internal/v1/runs", dependencies=[Depends(require_service_token)])
+async def create_run(
+    request: RunRequest,
+    llm: Annotated[LLMClient, Depends(get_llm_client)],
+    tool_client: Annotated[SpringToolClient, Depends(get_tool_client)],
+    checkpointer: Annotated[Any, Depends(get_checkpointer)],
+    locks: Annotated[ThreadLocks, Depends(get_thread_locks)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    http_request: Request,
+) -> RunResponse:
+    """팀 매니저를 한 번 실행한다. 한도를 넘겨 끝난 것도 오류가 아니라 200이다.
+
+    Raises:
+        ApiError: 422 UNSUPPORTED_TRIGGER(모르거나 미지원 트리거, PRIVATE 실행),
+            422 EXTRACTION_FAILED(모델 답이 2번 모두 형식에 맞지 않음),
+            503 모델 호출 등 실패. 응답에는 프롬프트와 스택, context 값을 넣지 않는다
+    """
+    prompt = load_prompt("team_manager", TEAM_MANAGER_PROMPT_VERSION)
+    try:
+        stop_reason = await run_team_manager(
+            llm=llm,
+            tool_client=tool_client,
+            checkpointer=checkpointer,
+            request=request,
+            prompt=prompt,
+            locks=locks,
+        )
+    except (UnknownTriggerError, UnsupportedRunError) as error:
+        # 거절 이유는 클래스 이름만 남긴다(메시지에 트리거 값이 들어 있을 수 있다)
+        logger.warning(
+            "run_rejected requestId=%s runId=%s error=%s",
+            get_request_id(http_request),
+            request.run_id,
+            type(error).__name__,
+        )
+        raise ApiError(
+            422, "UNSUPPORTED_TRIGGER", "지원하지 않는 실행입니다."
+        ) from None
+    except ExtractionFailedError as error:
+        logger.warning(
+            "run_failed requestId=%s runId=%s error=%s",
+            get_request_id(http_request),
+            request.run_id,
+            type(error).__name__,
+        )
+        raise ApiError(422, error.code, "모델 답을 읽지 못했습니다.") from None
+    except Exception as error:
+        logger.error(
+            "run_failed requestId=%s runId=%s error=%s",
+            get_request_id(http_request),
+            request.run_id,
+            _error_detail(error),
+        )
+        raise ApiError(
+            503, "DEPENDENCY_UNAVAILABLE", "AI 모델을 사용할 수 없습니다."
+        ) from None
+
+    # runId, 끝난 이유, 버전만 남긴다. context 값과 프롬프트는 남기지 않는다 (ai.md 6, 7절)
+    logger.info(
+        "run_done runId=%s stopReason=%s model=%s prompt=%s",
+        request.run_id,
+        stop_reason,
+        settings.model_id,
+        prompt.prompt_version,
+    )
+    return RunResponse(
+        stopReason=stop_reason,
         modelId=settings.model_id,
         promptVersion=prompt.prompt_version,
     )
