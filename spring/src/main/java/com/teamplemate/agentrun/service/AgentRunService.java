@@ -1,6 +1,9 @@
 /*
  * 에이전트 실행(agent_runs)의 시작과 도구 호출 기록(agent_steps)을 맡는 서비스.
  *
+ * 실행의 시작 점유(claim)와 종료 처리(finish)도 여기서 한다. claim은 QUEUED를 한 번만 RUNNING으로 바꾸고,
+ * finish는 RUNNING만 결과에 맞게 닫아 LIMITED·INTERRUPTED·종료된 실행을 덮어쓰지 않는다.
+ *
  * 누가 부르나: 트리거를 만드는 쪽(start, startPrivate), 고충 처리(requireRun, lockRun, interrupt), ToolCallAspect(reserveStep, completeStep, handlesComplaint),
  *              conversation의 메시지 응답 생성(traceableRunIds)과 판단 기록 조회.
  * 무엇을 부르나: agentrun의 repository, 방 시계(RoomClockPort).
@@ -21,8 +24,11 @@ import com.teamplemate.shared.error.ErrorCode;
 import com.teamplemate.shared.port.RoomClockPort;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
+import java.time.Instant;
 import java.util.Collection;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
@@ -73,6 +79,61 @@ public class AgentRunService {
                 .orElseGet(() -> runs.save(
                         AgentRun.queue(roomId, trigger, triggerKey, RunVisibility.PRIVATE, memberId)))
                 .getId();
+    }
+
+    /**
+     * 실행을 시작하려고 점유한다(QUEUED → RUNNING). 같은 실행이 두 번 돌지 않도록 행을 잠그고 상태를 다시 확인한다.
+     * 방 ID가 있어야 잠금 조회를 할 수 있어, 먼저 읽어 방 ID를 알아낸 뒤 잠그면서 DB 값을 다시 읽는다.
+     *
+     * @return 점유에 성공하면 AI에 넘길 값. 없거나 QUEUED가 아니면(이미 다른 쪽이 점유함 등) 빈 값
+     */
+    @Transactional
+    public Optional<RunLaunch> claim(long runId) {
+        Optional<AgentRun> found = runs.findById(runId);
+        if (found.isEmpty()) {
+            return Optional.empty();
+        }
+        AgentRun run = found.get();
+        // 1차 캐시의 옛 상태 대신, 잠그면서 DB의 최신 상태를 읽는다. 경합한 두 번째 호출은 여기서 RUNNING을 본다
+        entityManager.refresh(run, LockModeType.PESSIMISTIC_WRITE);
+        if (run.getStatus() != RunStatus.QUEUED) {
+            return Optional.empty();
+        }
+        run.markRunning();
+        // AI 체크포인트 규칙의 thread_id. 엔티티의 checkpointThreadId(room-…)와 형식이 달라 따로 만든다
+        String threadId = run.getVisibility() == RunVisibility.PRIVATE
+                ? "room:" + run.getRoomId() + ":private:" + run.getPrivateMemberId()
+                : "room:" + run.getRoomId();
+        return Optional.of(new RunLaunch(run.getId(), run.getRoomId(), run.getTriggerKind(), run.getTriggerKey(),
+                run.getVisibility(), run.getPrivateMemberId(), threadId, Map.of()));
+    }
+
+    /**
+     * 실행을 결과에 맞게 닫는다. RUNNING만 바꾸고, 이미 LIMITED·INTERRUPTED·종료된 실행은 그대로 둔다
+     * (도구 한도 초과나 승인 대기 상태를 정상 종료 보고가 덮어쓰면 안 된다).
+     * 예외로 ERROR는 QUEUED도 FAILED로 닫는다: 스레드풀이 가득 차 시작도 못 한 실행을 남기지 않으려는 것이다.
+     * 종료 시각은 방 시계로 적는다.
+     */
+    @Transactional
+    public void finish(long runId, RunOutcome outcome) {
+        Optional<AgentRun> found = runs.findById(runId);
+        if (found.isEmpty()) {
+            return;
+        }
+        AgentRun run = found.get();
+        // reserveStep이 다른 트랜잭션에서 LIMITED로 바꿨을 수 있어, 잠그면서 최신 상태를 읽는다
+        entityManager.refresh(run, LockModeType.PESSIMISTIC_WRITE);
+        boolean running = run.getStatus() == RunStatus.RUNNING;
+        boolean queuedError = run.getStatus() == RunStatus.QUEUED && outcome == RunOutcome.ERROR;
+        if (!running && !queuedError) {
+            return;
+        }
+        Instant now = clock.roomNow(run.getRoomId());
+        switch (outcome) {
+            case COMPLETED -> run.markSucceeded(now);
+            case TOOL_BUDGET_EXCEEDED -> run.markLimited(now);
+            case TOOL_RESULT_UNKNOWN, ERROR -> run.markFailed(now);
+        }
     }
 
     /**
