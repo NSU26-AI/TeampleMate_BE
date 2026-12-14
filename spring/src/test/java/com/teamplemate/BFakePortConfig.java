@@ -21,7 +21,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 
-// @Primary: 실행 서버용 임시 어댑터 빈도 함께 등록되므로, 주입할 때 Fake가 선택되게 한다
+// @Primary: 실행 서버용 어댑터 빈도 함께 등록되므로, 주입할 때 Fake가 선택되게 한다
 @TestConfiguration(proxyBeanMethods = false)
 public class BFakePortConfig {
 
