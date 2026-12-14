@@ -5,6 +5,7 @@
 """
 
 # 개발자용 설명은 이 # 주석에 쓴다 (docstring과 Field(description)은 LLM 스키마에 실린다).
+# 이 파일의 ValueError 메시지는 도구 오류 결과로 모델에게 돌아간다. 입력값을 넣지 않는다.
 #
 # 파일의 역할: app/tools/registry.py가 ToolSpec.args_model로 이 모델들을 등록한다.
 #   - LLM이 고른 도구 인자는 이 모델로 검증한 뒤 Spring에 보낸다(검증 실패는 도구 오류로 돌려준다).
@@ -168,11 +169,20 @@ class ReassignAction(StrEnum):
     REDUCE_SCOPE = "REDUCE_SCOPE"
 
 
-class ReassignVoteOption(BaseModel):
-    """재배분 투표의 선택지 하나.
+# action별 필드 안내. JSON Schema의 required로는 "action에 따라 필수"를 표현하지 못해 설명에 적는다.
+# 선택 필드가 모두 nullable로 보여 모델이 빈 칸을 "null" 문자열로 채운 적이 있다(#34)
+def _only_for(action: str, meaning: str) -> str:
+    return (f"{meaning}. action이 {action}이면 필수다. 다른 action에서는 키 자체를 생략한다. "
+            '해당이 없다고 null이나 "null" 문자열을 넣지 않는다.')
 
-    POSTPONE(마감 연장)은 newDueAt만, HANDOVER(담당 변경)는 targetMemberId만,
-    REDUCE_SCOPE(범위 축소)는 remainingStepIds와 newStepTexts만 넣는다.
+
+class ReassignVoteOption(BaseModel):
+    """재배분 투표의 선택지 하나. action에 따라 넣는 필드가 다르다.
+
+    POSTPONE(마감 연장): label, action, newDueAt
+    HANDOVER(담당 변경): label, action, targetMemberId
+    REDUCE_SCOPE(범위 축소): label, action, remainingStepIds와 newStepTexts를 모두
+    위에 없는 필드는 키 자체를 생략한다. null이나 "null" 문자열로 채우지 않는다.
     """
 
     model_config = _CONFIG
@@ -181,15 +191,18 @@ class ReassignVoteOption(BaseModel):
     action: ReassignAction
     new_due_at: _AwareTime | None = Field(
         default=None, alias="newDueAt",
-        description="POSTPONE의 새 마감. 시간대 offset을 포함한 ISO 8601")
+        description=_only_for("POSTPONE", "새 마감. 시간대 offset을 포함한 ISO 8601"))
     target_member_id: _Id | None = Field(
-        default=None, alias="targetMemberId", description="HANDOVER로 넘길 팀원 ID")
+        default=None, alias="targetMemberId",
+        description=_only_for("HANDOVER", "넘겨받을 팀원 ID(rank_assignees 결과의 memberId)"))
     remaining_step_ids: list[_Id] | None = Field(
         default=None, alias="remainingStepIds", min_length=1,
-        description="REDUCE_SCOPE에서 이 할 일에 남길 단계 ID 목록")
+        description=_only_for(
+            "REDUCE_SCOPE", "이 할 일에 남길 단계 ID 목록(get_task_detail 결과의 단계 ID, 1개 이상)"))
     new_step_texts: list[_StepText] | None = Field(
         default=None, alias="newStepTexts", min_length=1,
-        description="REDUCE_SCOPE에서 따로 떼어 낼 새 단계 문구(각 1~500자)")
+        description=_only_for(
+            "REDUCE_SCOPE", "따로 떼어 낼 새 단계 문구 목록(1개 이상, 각 1~500자)"))
 
     @model_validator(mode="after")
     def _check_action_fields(self) -> Self:
@@ -205,8 +218,15 @@ class ReassignVoteOption(BaseModel):
             ReassignAction.HANDOVER: {"targetMemberId"},
             ReassignAction.REDUCE_SCOPE: {"remainingStepIds", "newStepTexts"},
         }[self.action]
-        if {k for k, v in present.items() if v} != required:
-            raise ValueError(f"{self.action.value}에는 {sorted(required)}만 넣어야 합니다")
+        given = {k for k, v in present.items() if v}
+        if given != required:
+            # 이 메시지는 모델에게 되돌아간다. 우리가 정한 필드 이름만 쓰고 입력값은 넣지 않는다
+            message = f"{self.action.value}의 필드 조합이 틀렸습니다."
+            if required - given:
+                message += f" 빠진 필드: {', '.join(sorted(required - given))}."
+            if given - required:
+                message += f" 빼야 할 필드: {', '.join(sorted(given - required))}(키 자체를 생략)."
+            raise ValueError(message)
         return self
 
 

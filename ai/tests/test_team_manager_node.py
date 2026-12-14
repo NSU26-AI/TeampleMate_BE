@@ -424,3 +424,43 @@ def test_프롬프트에_nowAt과_closesAt_newDueAt_규칙이_있다() -> None:
 
     for keyword in ("nowAt", "closesAt", "newDueAt", "dueAt", "24시간"):
         assert keyword in text
+
+
+# --- 도구 순서 고정 (#34 재현성) ---
+
+
+def _trigger_paragraph(trigger: str) -> str:
+    import re
+
+    text = load_prompt("team_manager", 1).text
+    return re.search(rf"^- {trigger}\(.*?(?=^- [A-Z_]+\(|\Z)", text, re.S | re.M).group(0)
+
+
+@pytest.mark.parametrize(("trigger", "order"), [
+    ("HOURLY", ["list_risky_tasks", "get_task_detail", "send_message"]),
+    ("REPLY", ["save_reply_class", "get_task_detail", "get_member_workload",
+               "rank_assignees", "create_reassign_vote"]),
+    ("ASSIGNMENT_REJECTED", ["get_task_detail", "rank_assignees", "propose_assignee"]),
+])
+def test_프롬프트는_트리거별_도구_순서를_번호_목록으로_고정한다(
+    trigger: str, order: list[str]
+) -> None:
+    """temperature 0이어도 지시가 '확인한 뒤' 수준이면 순서가 갈린다. 번호 한 줄에 도구 하나."""
+    import re
+
+    from app.tools.registry import TOOLS
+
+    lines = re.findall(r"^\s+(\d+)\. (.*)$", _trigger_paragraph(trigger), re.M)
+    used = [[name for name in TOOLS if name in line] for _, line in lines]
+
+    assert [int(no) for no, _ in lines] == list(range(1, len(lines) + 1))
+    assert all(len(names) <= 1 for names in used), used
+    assert [names[0] for names in used if names] == order
+
+
+def test_프롬프트는_한_번에_하나씩과_인자_오류_수정_재시도를_안내한다() -> None:
+    """'오류면 같은 호출 반복 금지'만 있으면 인자를 고쳐 다시 부르지 못한다."""
+    text = load_prompt("team_manager", 1).text
+
+    for keyword in ("한 번에 하나", "같은 조회를 반복하지 않", "TOOL_ARGS_INVALID", "fields"):
+        assert keyword in text

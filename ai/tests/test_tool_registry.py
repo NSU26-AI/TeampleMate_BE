@@ -585,3 +585,44 @@ def test_정수_시각은_거절한다_newDueAt(bad):
     """newDueAt도 문자열 ISO 8601만 받는다."""
     with pytest.raises(ValidationError):
         _args("create_reassign_vote", vote=_vote(_opt("POSTPONE", newDueAt=bad)))
+
+
+# ---------- 모델에게 전달되는 스키마 안내와 검증 메시지 (#34 실모델 구동) ----------
+
+@pytest.mark.parametrize(("field", "action"), [
+    ("newDueAt", "POSTPONE"),
+    ("targetMemberId", "HANDOVER"),
+    ("remainingStepIds", "REDUCE_SCOPE"),
+    ("newStepTexts", "REDUCE_SCOPE"),
+])
+def test_선택지_필드_설명에_넣을_때와_생략할_때가_있다(field, action):
+    """모델은 JSON Schema만 본다. 어느 action의 필드인지, 아니면 키를 빼야 하는지 적혀 있어야 한다."""
+    schema = TOOLS["create_reassign_vote"].args_model.model_json_schema()
+    text = schema["$defs"]["ReassignVoteOption"]["properties"][field]["description"]
+
+    for keyword in (action, "필수", "키 자체를 생략", '"null"'):
+        assert keyword in text
+
+
+def test_선택지_설명에_REDUCE_SCOPE는_두_필드가_모두_필수라고_적혀_있다():
+    schema = TOOLS["create_reassign_vote"].args_model.model_json_schema()
+    text = schema["$defs"]["ReassignVoteOption"]["description"]
+
+    assert "remainingStepIds와 newStepTexts를 모두" in text
+
+
+@pytest.mark.parametrize(("option", "missing", "extra"), [
+    (_opt("REDUCE_SCOPE", remainingStepIds=["1"]), "newStepTexts", None),
+    (_opt("HANDOVER", newDueAt=_DUE), "targetMemberId", "newDueAt"),
+])
+def test_조합_오류_메시지는_빠진_필드와_빼야_할_필드를_알려_준다(option, missing, extra):
+    """'~만 넣어야 합니다'로는 무엇을 고칠지 알 수 없다."""
+    with pytest.raises(ValidationError) as caught:
+        _args("create_reassign_vote", vote=_vote(option))
+
+    (error,) = caught.value.errors()
+    assert f"빠진 필드: {missing}" in error["msg"]
+    if extra:
+        assert f"빼야 할 필드: {extra}" in error["msg"]
+    else:
+        assert "빼야 할 필드" not in error["msg"]

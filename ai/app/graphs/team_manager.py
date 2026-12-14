@@ -27,7 +27,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any, Literal, Protocol, TypedDict
 
 from langgraph.graph import END, START, StateGraph
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from app.graphs.thread import belongs_to_room
 from app.llm.client import tool_result_item
@@ -38,6 +38,26 @@ from app.tools.spec import ToolChoice, ToolSpec
 # AI가 같은 일을 무한히 반복하거나 팀에 메시지를 쏟아내는 것을 코드로 막는다
 MAX_TOOL_CALLS = 8
 MAX_WRITE_CALLS = 3
+
+# 인자 검증 오류를 모델에게 알릴 때의 상한. 결과는 다음 요청에 계속 실리므로 작게 잡는다
+_MAX_ARG_ERRORS = 8
+_MAX_FIELD_PATH_LENGTH = 100
+_MAX_FIELD_MESSAGE_LENGTH = 200
+
+# Pydantic 오류 종류 → 우리가 쓴 안내 문장. Pydantic의 원래 메시지는 입력 일부를 담을 수 있어 쓰지 않는다
+_TIME_MESSAGE = "offset을 포함한 ISO 8601 시각이어야 합니다. 해당 없는 필드면 키 자체를 생략합니다"
+_ARG_ERROR_MESSAGES = {
+    "missing": "필수 필드가 없습니다",
+    "extra_forbidden": "정의되지 않은 필드입니다. 키 자체를 생략합니다",
+    "string_pattern_mismatch": (
+        "값의 형식이 틀렸습니다. ID는 도구 결과의 숫자 문자열을 그대로 쓰고, 글은 비워 두지 않습니다"
+    ),
+    "enum": "스키마에 정한 값 중 하나가 아닙니다",
+    "datetime_parsing": _TIME_MESSAGE,
+    "datetime_from_date_parsing": _TIME_MESSAGE,
+    "timezone_aware": _TIME_MESSAGE,
+}
+_DEFAULT_ARG_MESSAGE = "값의 타입, 길이, 개수가 스키마와 다릅니다. 해당 없는 필드면 키 자체를 생략합니다"
 
 # 실행이 끝난 이유. Literal은 "이 문자열 중 하나만 된다"는 뜻 (Java의 enum과 비슷)
 #   COMPLETED             AI가 더 할 일이 없다고 판단
@@ -206,9 +226,13 @@ def build_team_manager_graph(
         try:
             # AI가 채운 값을 형식 클래스로 검사·변환한다 (Spring의 @Valid와 비슷)
             args = tool.args_model.model_validate(call["args"])
-        except ValidationError:
-            # 검증 오류 원문에는 모델 출력이 들어 있어 돌려주지 않는다
-            return finish(_error_output("TOOL_ARGS_INVALID", "도구 인자가 올바르지 않습니다"))
+        except ValidationError as error:
+            # 어느 필드를 고쳐야 하는지만 알려 준다. 검증 오류 원문(입력값 포함)은 돌려주지 않는다
+            return finish(_error_output(
+                "TOOL_ARGS_INVALID",
+                "도구 인자가 올바르지 않습니다. fields를 고쳐 다시 호출합니다",
+                fields=_argument_errors(error, tool.args_model),
+            ))
 
         try:
             result = await execute(
@@ -258,9 +282,51 @@ def build_team_manager_graph(
     return builder.compile(checkpointer=checkpointer)
 
 
-def _error_output(code: str, message: str) -> str:
+def _error_output(code: str, message: str, **extra: Any) -> str:
     """도구 오류를 모델에게 돌려줄 요약 문자열로 만든다."""
-    return json.dumps({"error": {"code": code, "message": message}}, ensure_ascii=False)
+    return json.dumps({"error": {"code": code, "message": message, **extra}}, ensure_ascii=False)
+
+
+def _argument_errors(error: ValidationError, args_model: type[BaseModel]) -> list[dict[str, str]]:
+    """검증 오류를 {field, message} 목록으로 옮긴다. 모델이 보낸 값과 키 이름은 담지 않는다.
+
+    field는 `vote.options.2.newDueAt` 모양이다. 경로의 키는 스키마에 있는 이름만 쓰고,
+    그 밖의 것(모델이 지어낸 키)은 `?`로 바꾼다. 답장 글 같은 것이 키로 올 수 있다.
+    """
+    known = _property_names(args_model.model_json_schema())
+    result: list[dict[str, str]] = []
+    # include_input/include_context를 꺼서 입력값이 여기로 들어오지 않게 한다
+    details = error.errors(include_url=False, include_input=False, include_context=False)
+    for detail in details[:_MAX_ARG_ERRORS]:
+        path = ".".join(
+            str(part) if isinstance(part, int) or part in known else "?"
+            for part in detail["loc"]
+        )
+        if detail["type"] == "value_error":
+            # app/schemas/tools.py에서 우리가 쓴 문장이다. 앞에 붙는 영어 머리말만 뗀다
+            message = detail["msg"].removeprefix("Value error, ")
+        else:
+            message = _ARG_ERROR_MESSAGES.get(detail["type"], _DEFAULT_ARG_MESSAGE)
+        result.append({
+            "field": (path or "(전체)")[:_MAX_FIELD_PATH_LENGTH],
+            "message": message[:_MAX_FIELD_MESSAGE_LENGTH],
+        })
+    return result
+
+
+def _property_names(schema: Any) -> set[str]:
+    """JSON Schema 안의 모든 properties 키를 모은다($defs의 하위 모델 포함)."""
+    names: set[str] = set()
+    if isinstance(schema, dict):
+        names.update(schema.get("properties", {}))
+        children: Any = schema.values()
+    elif isinstance(schema, list):
+        children = schema
+    else:
+        return names
+    for child in children:
+        names |= _property_names(child)
+    return names
 
 
 def _config(thread_id: str) -> dict[str, Any]:
