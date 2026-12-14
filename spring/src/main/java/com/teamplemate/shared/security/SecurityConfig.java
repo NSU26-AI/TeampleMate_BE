@@ -61,7 +61,7 @@ public class SecurityConfig {
         var config = new CorsConfiguration();
         config.setAllowedOrigins(List.of(properties.frontendOrigin().toString()));
         config.setAllowedMethods(List.of("GET", "POST", "OPTIONS"));
-        config.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-CSRF-Token"));
+        config.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-CSRF-Token", "Idempotency-Key"));
         config.setExposedHeaders(List.of("X-Request-Id"));
         config.setAllowCredentials(true);
         var source = new UrlBasedCorsConfigurationSource();

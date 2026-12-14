@@ -168,6 +168,7 @@ class RoomPortAdapter implements RoomPort {
 - 성공은 리소스를 그대로 반환, 목록은 `{items, nextCursor}`
 - 오류는 `{"code","message","requestId","fieldErrors"}`
 - POST 생성·작업·내부 도구는 `Idempotency-Key` 필수
+- 멱등 키 저장·재응답은 [공통 서비스 연동 안내](IDEMPOTENCY.md)를 따른다. 기존 API에는 호출 지점을 연결해야 적용된다.
 - `version`이 다르면 409, 타인의 비공개 자원은 404
 - 엔티티를 직접 직렬화하지 않고, 고충 연결 정보·검토 원문·저장 경로는 팀 응답에 넣지 않습니다.
 

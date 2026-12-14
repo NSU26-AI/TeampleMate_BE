@@ -2,7 +2,7 @@
  * B 컨트롤러가 응답하는 오류 코드표.
  * B 서비스가 ApiException에 담아 던지면 BApiExceptionHandler가 이 표의 HTTP 상태와 메시지로 응답한다.
  * 기준: API 명세 1절 "공통 오류". 코드 이름은 프런트가 분기에 쓰므로 바꾸지 않는다.
- * 여기에는 B가 쓰는 코드만 둔다(A 도메인의 코드는 넣지 않는다).
+ * B와 공통 멱등 기반이 쓰는 코드다. 인증 전용 코드는 AuthException으로 분리한다.
  */
 package com.teamplemate.shared.error;
 
@@ -27,6 +27,8 @@ public enum ErrorCode {
     // 409: 지금 자원의 상태와 맞지 않는다
     VERSION_CONFLICT(HttpStatus.CONFLICT, "다른 곳에서 먼저 변경했습니다. 새로 불러온 뒤 다시 시도해 주세요."),
     INVALID_STATE(HttpStatus.CONFLICT, "지금 상태에서는 할 수 없는 작업입니다."),
+    IDEMPOTENCY_KEY_REUSED(HttpStatus.CONFLICT, "같은 멱등 키를 다른 요청에 사용할 수 없습니다."),
+    REQUEST_IN_PROGRESS(HttpStatus.CONFLICT, "같은 요청을 처리 중입니다. 잠시 후 다시 시도해 주세요."),
     APPROVAL_VERSION_MISMATCH(HttpStatus.CONFLICT, "승인하려는 초안이 최신 버전이 아닙니다."),
     APPROVAL_EXPIRED(HttpStatus.CONFLICT, "승인 가능한 시간이 지났습니다."),
     REPORT_NOT_CONFIRMED(HttpStatus.CONFLICT, "아직 모든 팀원이 리포트를 확인하지 않았습니다."),
