@@ -52,6 +52,8 @@ import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.ParameterizedTest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
@@ -603,6 +605,34 @@ class RuleProposalApiTest {
         }
 
         assertThat(count("rule_proposals")).isOne();
+    }
+
+    // 검토를 끝내지 못하고 멈춘 초안이 방을 계속 막지 않는다. 시각은 방 시계 기준이다(데모 시간 이동)
+    @ParameterizedTest
+    @ValueSource(strings = {"DRAFT", "REVIEW_FAILED"})
+    @DisplayName("DATA_PATTERN은 검토 전·검토 실패 초안이 만든 지 1시간이 지나면 막지 않는다")
+    void staleUnfinishedDataPatternDoesNotBlock(String status) throws Exception {
+        assertDataPatternBlocksFor(status, Duration.ofHours(1));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"REVIEW_PASSED", "AWAITING_APPROVAL", "APPROVED"})
+    @DisplayName("DATA_PATTERN은 검토를 통과해 게시를 기다리는 초안이 14일이 지나면 막지 않는다")
+    void staleWaitingDataPatternDoesNotBlock(String status) throws Exception {
+        assertDataPatternBlocksFor(status, Duration.ofDays(14));
+    }
+
+    private void assertDataPatternBlocksFor(String status, Duration lifetime) throws Exception {
+        overdueTask(ROOM);
+        overdueTask(ROOM);
+        assertThat(propose(dataDraft(teamRun(ROOM))).getStatus()).isEqualTo(201);
+        jdbc.update("update rule_proposals set status = ?", status);
+
+        clock.setRoomNow(ROOM, NOW.plus(lifetime).minusSeconds(1));
+        assertError(propose(dataDraft(teamRun(ROOM))), 409, "INVALID_STATE");
+
+        clock.setRoomNow(ROOM, NOW.plus(lifetime));
+        assertThat(propose(dataDraft(teamRun(ROOM))).getStatus()).isEqualTo(201);
     }
 
     @Test

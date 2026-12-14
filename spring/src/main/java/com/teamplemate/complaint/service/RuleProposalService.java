@@ -26,6 +26,7 @@ import com.teamplemate.shared.error.ApiException;
 import com.teamplemate.shared.error.ErrorCode;
 import com.teamplemate.shared.port.RoomClockPort;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
@@ -37,11 +38,16 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class RuleProposalService {
 
-    // 새 데이터 패턴 초안을 막는 상태. OPEN은 진행 중, CLOSED는 끝난 지 DATA_PATTERN_COOLDOWN 안일 때만 막는다
-    private static final Set<ProposalStatus> OPEN = EnumSet.of(ProposalStatus.DRAFT, ProposalStatus.REVIEW_FAILED,
-            ProposalStatus.REVIEW_PASSED, ProposalStatus.AWAITING_APPROVAL, ProposalStatus.APPROVED);
+    // 새 데이터 패턴 초안을 막는 상태. 모두 시간이 지나면 막지 않는다(멈춘 초안이 방을 계속 막지 않게).
+    // UNFINISHED는 쓴 지 UNFINISHED_LIFETIME 안, WAITING은 쓴 지 DATA_PATTERN_COOLDOWN 안,
+    // CLOSED는 끝난 지 DATA_PATTERN_COOLDOWN 안일 때만 막는다
+    private static final Set<ProposalStatus> UNFINISHED =
+            EnumSet.of(ProposalStatus.DRAFT, ProposalStatus.REVIEW_FAILED);
+    private static final Set<ProposalStatus> WAITING = EnumSet.of(ProposalStatus.REVIEW_PASSED,
+            ProposalStatus.AWAITING_APPROVAL, ProposalStatus.APPROVED);
     private static final Set<ProposalStatus> CLOSED = EnumSet.of(ProposalStatus.PUBLISHED, ProposalStatus.HELD);
     private static final Duration DATA_PATTERN_COOLDOWN = Duration.ofDays(14);
+    private static final Duration UNFINISHED_LIFETIME = Duration.ofHours(1);
 
     private final AgentRunService runs;
     private final ComplaintRepository complaints;
@@ -83,7 +89,7 @@ public class RuleProposalService {
      * @throws ApiException INVALID_RUN_CAPABILITY(실행 없음), FORBIDDEN(트리거·공개 범위·신고자가 맞지 않음),
      *                      INVALID_FIELD_COMBINATION(source와 complaintId), RESOURCE_NOT_FOUND(이 방에 없는 고충),
      *                      INVALID_STATE(분류 전·끝난 고충, 다시 쓸 수 없는 제안, 근거 부족,
-     *                      진행 중이거나 14일 안에 끝난 데이터 패턴 제안),
+     *                      데이터 패턴 제안이 진행 중(검토 전·실패는 1시간, 게시 대기는 14일까지)이거나 14일 안에 끝남),
      *                      VALIDATION_ERROR(팀원 이름), DEPENDENCY_UNAVAILABLE(이름·기록을 읽지 못함)
      */
     @Transactional(noRollbackFor = InsufficientEvidenceException.class)
@@ -117,8 +123,7 @@ public class RuleProposalService {
             throw new ApiException(ErrorCode.INVALID_STATE);
         }
         // HOURLY 실행은 매시간 새로 생긴다. 같은 제안이 반복해서 올라오지 않게 방 전체에서 확인한다
-        if (complaint == null && proposals.countBlockingDataPattern(roomId, runId, OPEN, CLOSED,
-                clock.roomNow(roomId).minus(DATA_PATTERN_COOLDOWN)) > 0) {
+        if (complaint == null && isDataPatternBlocked(roomId, runId)) {
             throw new ApiException(ErrorCode.INVALID_STATE);
         }
         // 이름 검사를 근거 확인보다 먼저 한다. 거절하는 요청은 고충 상태를 바꾸지 않는다
@@ -143,10 +148,17 @@ public class RuleProposalService {
             proposal = existing;
             proposal.rewrite(runId, request.text(), request.options(), evidence.json());
         }
+        proposal.drafted(clock.roomNow(roomId));
         if (complaint != null) {
             complaint.startReview(proposal.getId(), evidence.json());
         }
         return ProposalResponse.of(proposal);
+    }
+
+    private boolean isDataPatternBlocked(long roomId, long runId) {
+        Instant now = clock.roomNow(roomId);
+        return proposals.countBlockingDataPattern(roomId, runId, UNFINISHED, now.minus(UNFINISHED_LIFETIME),
+                WAITING, CLOSED, now.minus(DATA_PATTERN_COOLDOWN)) > 0;
     }
 
     // 고충 행을 잠그고 읽는다. 다른 방의 고충은 존재를 숨겨 404, 신고자의 비공개 실행이 아니면 403

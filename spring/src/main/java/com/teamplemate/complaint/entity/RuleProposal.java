@@ -71,6 +71,9 @@ public class RuleProposal extends BaseEntity {
 
     private Long publishedVoteId;
 
+    // 지금 버전의 초안을 쓴 방 시각. 멈춘 데이터 패턴 초안을 가려내는 기준이다
+    private Instant draftedAt;
+
     // PUBLISHED나 HELD로 끝난 방 시각. 그 밖에는 null
     private Instant closedAt;
 
@@ -115,6 +118,15 @@ public class RuleProposal extends BaseEntity {
         this.evidenceSnapshot = evidenceJson;
         this.contentHash = hash(source, text, options, evidenceJson);
         this.status = ProposalStatus.DRAFT;
+    }
+
+    /**
+     * 지금 버전을 쓴 방 시각을 남긴다. draft, rewrite 바로 뒤에 부른다.
+     *
+     * @param at 방의 현재 시각(RoomClockPort)
+     */
+    public void drafted(Instant at) {
+        this.draftedAt = at;
     }
 
     /** 검토 통과를 기록한다. DRAFT에서만 된다. */

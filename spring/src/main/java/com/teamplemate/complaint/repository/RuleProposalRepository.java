@@ -23,16 +23,21 @@ public interface RuleProposalRepository extends JpaRepository<RuleProposal, Long
     int lockDataPattern(long roomId);
 
     /**
-     * 새 데이터 패턴 초안을 막는 제안의 수. 진행 중인 것(open)과, since 뒤에 끝난 것(closed)을 센다.
-     * 이 실행이 다시 쓸 수 있는 자기 REVIEW_FAILED 제안은 세지 않는다. closedAt이 없으면 updatedAt으로 본다.
+     * 새 데이터 패턴 초안을 막는 제안의 수. 검토를 끝내지 못한 것(unfinished)은 unfinishedSince 뒤에 쓴 것,
+     * 게시를 기다리는 것(waiting)은 since 뒤에 쓴 것, 끝난 것(closed)은 since 뒤에 끝난 것만 센다.
+     * 이 실행이 다시 쓸 수 있는 자기 REVIEW_FAILED 제안은 세지 않는다.
+     * draftedAt이 없으면 createdAt, closedAt이 없으면 updatedAt으로 본다.
      */
     @Query("select count(p) from RuleProposal p where p.roomId = :roomId "
             + "and p.source = com.teamplemate.complaint.entity.ProposalSource.DATA_PATTERN "
-            + "and ((p.status in :open and not (p.agentRunId = :runId "
+            + "and ((p.status in :unfinished and coalesce(p.draftedAt, p.createdAt) > :unfinishedSince "
+            + "and not (p.agentRunId = :runId "
             + "and p.status = com.teamplemate.complaint.entity.ProposalStatus.REVIEW_FAILED)) "
+            + "or (p.status in :waiting and coalesce(p.draftedAt, p.createdAt) > :since) "
             + "or (p.status in :closed and coalesce(p.closedAt, p.updatedAt) > :since))")
-    long countBlockingDataPattern(long roomId, long runId, Collection<ProposalStatus> open,
-            Collection<ProposalStatus> closed, Instant since);
+    long countBlockingDataPattern(long roomId, long runId, Collection<ProposalStatus> unfinished,
+            Instant unfinishedSince, Collection<ProposalStatus> waiting, Collection<ProposalStatus> closed,
+            Instant since);
 
     /** 행을 잠그고(SELECT ... FOR UPDATE) 읽는다. 트랜잭션 안에서만 부른다. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
