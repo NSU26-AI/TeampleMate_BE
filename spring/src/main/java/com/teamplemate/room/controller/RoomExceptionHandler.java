@@ -7,12 +7,12 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingRequestValueException;
 import org.springframework.web.bind.annotation.*;
 
-/** A021 전용 오류 처리. 기존 인증·B 도메인 처리 범위는 바꾸지 않는다. */
 @RestControllerAdvice(basePackageClasses = RoomController.class)
 public class RoomExceptionHandler {
     private final ApiErrors errors;
@@ -36,7 +36,8 @@ public class RoomExceptionHandler {
                 (String) request.getAttribute("requestId"), fields));
     }
 
-    @ExceptionHandler({HttpMessageNotReadableException.class, MissingRequestValueException.class})
+    @ExceptionHandler({HttpMessageNotReadableException.class, MissingRequestValueException.class,
+            MethodArgumentTypeMismatchException.class})
     ResponseEntity<ApiErrors.Body> invalid(HttpServletRequest request) {
         return errors.response(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "입력값을 확인해 주세요.", request);
     }

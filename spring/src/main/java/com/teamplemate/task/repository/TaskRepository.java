@@ -17,6 +17,21 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface TaskRepository extends JpaRepository<Task, Long>, JpaSpecificationExecutor<Task> {
+    interface RoomStepCount {
+        Long getRoomId();
+        long getTotalSteps();
+        long getCompletedSteps();
+    }
+
+    @Query(value = """
+            SELECT t.room_id AS "roomId", count(s.id) AS "totalSteps",
+                count(s.id) FILTER (WHERE s.completed_at IS NOT NULL) AS "completedSteps"
+            FROM tasks t LEFT JOIN task_steps s ON s.task_id = t.id
+            WHERE t.room_id IN (:roomIds) AND t.is_active = true AND t.status <> 'CANCELLED'
+            GROUP BY t.room_id
+            """, nativeQuery = true)
+    List<RoomStepCount> countRoomSteps(@Param("roomIds") Collection<Long> roomIds);
+
 
     Optional<Task> findByIdAndRoomId(long id, long roomId);
 
