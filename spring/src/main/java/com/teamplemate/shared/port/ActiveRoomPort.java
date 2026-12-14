@@ -1,6 +1,6 @@
 /*
  * 활성 방 목록 포트(A 소유). 정기 점검(HOURLY)이 어느 방을 점검할지 알려 준다.
- * 구현은 A의 방 서비스가 맡는다. 구현이 오기 전에는 UnavailableActiveRoomAdapter(빈 목록)를 쓴다.
+ * 구현은 room/port의 ActiveRoomAdapter다. rooms에서 닫히지 않은(CLOSED가 아닌) 방을 읽는다.
  */
 package com.teamplemate.shared.port;
 

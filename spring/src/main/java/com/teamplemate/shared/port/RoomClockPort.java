@@ -2,7 +2,7 @@
  * 방 기준의 "지금"과 시간대를 묻는 포트. 방과 데모 시각(F-17, A089)은 A 도메인 소유다.
  *
  * 누가 부르나: B 도메인의 service(팔로업 하루 1회, 마감 위험도, 승인 대기 24시간 판정 등).
- * 무엇을 부르나: 인터페이스만 있다. 실제 구현(Adapter)은 A의 방 서비스가 완성되면 연결한다.
+ * 무엇을 부르나: 구현은 room/port의 RoomClockAdapter다. rooms의 timezone과 데모 시각을 읽는다.
  */
 package com.teamplemate.shared.port;
 
