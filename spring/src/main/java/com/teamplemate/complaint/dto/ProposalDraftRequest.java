@@ -28,6 +28,12 @@ public record ProposalDraftRequest(
     // 문자열 BIGINT ID. 18자리까지면 long 범위를 넘지 않는다
     private static final String ID = "[1-9][0-9]{0,17}";
 
+    // MVC가 DEBUG 로그에 찍는다. 검토 전 문구와 선택지, 고충 연결을 뺀다(CLAUDE.md 7절)
+    @Override
+    public String toString() {
+        return "ProposalDraftRequest[roomId=" + roomId + ", runId=" + runId + "]";
+    }
+
     /** 정의하지 않은 필드가 오면 거절한다(API 명세 1절). */
     @JsonAnySetter
     void rejectUnknown(String name, Object value) {

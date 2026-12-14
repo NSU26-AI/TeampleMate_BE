@@ -44,7 +44,7 @@ public class PrivateReplyService {
     }
 
     /**
-     * 실행의 주인에게 1:1 답장을 보낸다. 그 실행이 다루는 고충이 아직 RECEIVED면(초안 없이 답하는 경우)
+     * 실행의 주인에게 1:1 답장을 보낸다. 그 실행이 다루는 고충이 분류를 마친 RECEIVED면(초안 없이 답하는 경우)
      * UNVERIFIED로 바꾸고 다음 배치에서 다시 본다.
      *
      * @throws ApiException 그 방의 살아 있는 실행이 아니면 INVALID_RUN_CAPABILITY, PRIVATE 실행이 아니면 FORBIDDEN
@@ -70,7 +70,9 @@ public class PrivateReplyService {
         complaints.findByIdForUpdate(Long.parseLong(key.group(1)))
                 .filter(complaint -> complaint.getRoomId() == roomId
                         && complaint.getReporterMemberId() == run.privateMemberId()
-                        && complaint.getStatus() == ComplaintStatus.RECEIVED)
+                        && complaint.getStatus() == ComplaintStatus.RECEIVED
+                        // 분류 전에 UNVERIFIED가 되면 분류 배치(RECEIVED만 읽는다)에서 빠진다
+                        && complaint.getCategory() != null)
                 .ifPresent(complaint -> complaint.markUnverified(schedule.nextCheckAt(roomId)));
     }
 }

@@ -33,6 +33,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.logging.LogLevel;
+import org.springframework.boot.logging.LoggingSystem;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.system.CapturedOutput;
@@ -153,6 +155,26 @@ class ComplaintIntakeApiTest {
                 .containsEntry("body", ACK);
         assertThat(push.memberCalls()).containsExactly(new FakePushPort.MemberCall(ROOM, ME));
         assertThat(push.teamCalls()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("spring.web DEBUG 로그를 켜도 A073으로 보낸 고충 원문이 로그에 남지 않는다")
+    void debugLogHidesIntakeText(CapturedOutput output) throws Exception {
+        signIn(ME);
+        String marker = "secret-intake-9c2e";
+        // MVC는 DEBUG에서 요청·응답 객체의 toString()을 찍는다. 운영 중 로그 레벨을 올려도 원문이 새면 안 된다
+        LoggingSystem logging = LoggingSystem.get(getClass().getClassLoader());
+        logging.setLogLevel("org.springframework.web", LogLevel.DEBUG);
+        try {
+            assertThat(send(ROOM, Map.of("text", marker)).getStatus()).isEqualTo(201);
+        } finally {
+            // null: 설정 파일의 값으로 되돌린다
+            logging.setLogLevel("org.springframework.web", null);
+        }
+
+        // 디버그 로그가 실제로 켜졌는지 먼저 확인한다. 꺼져 있으면 아래 검사는 아무것도 확인하지 못한다
+        assertThat(output.getAll()).contains("RequestResponseBodyMethodProcessor");
+        assertThat(output.getAll()).doesNotContain(marker);
     }
 
     @Test

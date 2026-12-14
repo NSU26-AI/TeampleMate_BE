@@ -2,7 +2,7 @@
  * 검토의 앞뒤 DB 작업: 검토할 초안을 읽고(prepare), 판정을 저장한다(save).
  *
  * 누가 부르나: ProposalReviewService. 별도 빈인 이유: 같은 클래스 안에서 부르면 @Transactional이 적용되지 않는다.
- * 무엇을 부르나: agentrun의 AgentRunService, complaint의 repository, RuleProposalPolicy, ComplaintEvidenceService.
+ * 무엇을 부르나: agentrun의 AgentRunService, complaint의 repository, RuleProposalPolicy, ComplaintEvidenceService, 방 시계.
  */
 package com.teamplemate.complaint.service;
 
@@ -19,6 +19,7 @@ import com.teamplemate.complaint.repository.ProposalReviewRepository;
 import com.teamplemate.complaint.repository.RuleProposalRepository;
 import com.teamplemate.shared.error.ApiException;
 import com.teamplemate.shared.error.ErrorCode;
+import com.teamplemate.shared.port.RoomClockPort;
 import java.util.List;
 import java.util.Objects;
 import org.springframework.stereotype.Service;
@@ -36,16 +37,18 @@ public class ProposalReviewRecorder {
     private final ProposalReviewRepository reviews;
     private final RuleProposalPolicy policy;
     private final ComplaintEvidenceService evidences;
+    private final RoomClockPort clock;
 
     public ProposalReviewRecorder(AgentRunService runs, ComplaintRepository complaints,
             RuleProposalRepository proposals, ProposalReviewRepository reviews, RuleProposalPolicy policy,
-            ComplaintEvidenceService evidences) {
+            ComplaintEvidenceService evidences, RoomClockPort clock) {
         this.runs = runs;
         this.complaints = complaints;
         this.proposals = proposals;
         this.reviews = reviews;
         this.policy = policy;
         this.evidences = evidences;
+        this.clock = clock;
     }
 
     /**
@@ -127,6 +130,10 @@ public class ProposalReviewRecorder {
             proposal.markPassed();
         } else {
             proposal.markFailed(attempt >= LAST_ATTEMPT);
+            // HELD로 끝났으면 방 시각을 남긴다. 데이터 패턴 제안을 14일 동안 다시 올리지 않는 기준이다
+            if (proposal.getStatus() == ProposalStatus.HELD) {
+                proposal.close(clock.roomNow(target.roomId()));
+            }
         }
         return ReviewResultResponse.of(review);
     }

@@ -41,6 +41,10 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.concurrent.Future;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.CountDownLatch;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -584,6 +588,83 @@ class RuleProposalApiTest {
         assertThat(count("rule_proposals")).isOne();
     }
 
+    // 같은 제안이 매시간 반복해서 올라오는 것을 막는다(HOURLY 실행은 시간마다 새로 생긴다)
+    @Test
+    @DisplayName("DATA_PATTERN은 방에 진행 중인 데이터 패턴 제안이 있으면 다른 실행에서 409")
+    void dataPatternBlockedWhileOpen() throws Exception {
+        overdueTask(ROOM);
+        overdueTask(ROOM);
+        assertThat(propose(dataDraft(teamRun(ROOM))).getStatus()).isEqualTo(201);
+
+        for (String status : new String[] {"DRAFT", "REVIEW_FAILED", "REVIEW_PASSED", "AWAITING_APPROVAL",
+                "APPROVED"}) {
+            jdbc.update("update rule_proposals set status = ?", status);
+            assertError(propose(dataDraft(teamRun(ROOM))), 409, "INVALID_STATE");
+        }
+
+        assertThat(count("rule_proposals")).isOne();
+    }
+
+    @Test
+    @DisplayName("DATA_PATTERN은 14일 안에 PUBLISHED·HELD가 된 것이 있으면 409, 14일이 지나면 저장한다")
+    void dataPatternBlockedAfterClose() throws Exception {
+        overdueTask(ROOM);
+        overdueTask(ROOM);
+        assertThat(propose(dataDraft(teamRun(ROOM))).getStatus()).isEqualTo(201);
+
+        for (String status : new String[] {"PUBLISHED", "HELD"}) {
+            jdbc.update("update rule_proposals set status = ?, closed_at = ?", status,
+                    Timestamp.from(NOW.minus(Duration.ofDays(13))));
+            assertError(propose(dataDraft(teamRun(ROOM))), 409, "INVALID_STATE");
+        }
+        jdbc.update("update rule_proposals set closed_at = ?", Timestamp.from(NOW.minus(Duration.ofDays(15))));
+
+        assertThat(propose(dataDraft(teamRun(ROOM))).getStatus()).isEqualTo(201);
+    }
+
+    @Test
+    @DisplayName("거절·만료된 데이터 패턴 제안과 다른 방의 제안은 새 초안을 막지 않는다")
+    void dataPatternNotBlockedByRejected() throws Exception {
+        overdueTask(ROOM);
+        overdueTask(ROOM);
+        overdueTask(OTHER_ROOM);
+        overdueTask(OTHER_ROOM);
+        assertThat(propose(dataDraft(teamRun(ROOM))).getStatus()).isEqualTo(201);
+        Map<String, Object> other = with(dataDraft(teamRun(OTHER_ROOM)), "roomId", String.valueOf(OTHER_ROOM));
+        assertThat(propose(other).getStatus()).isEqualTo(201);
+
+        for (String status : new String[] {"REJECTED", "EXPIRED"}) {
+            jdbc.update("update rule_proposals set status = ? where room_id = ?", status, ROOM);
+            assertThat(propose(dataDraft(teamRun(ROOM))).getStatus()).as(status).isEqualTo(201);
+        }
+    }
+
+    @Test
+    @DisplayName("서로 다른 실행의 DATA_PATTERN 요청이 동시에 와도 하나만 저장한다")
+    void dataPatternConcurrent() throws Exception {
+        overdueTask(ROOM);
+        overdueTask(ROOM);
+        List<Map<String, Object>> bodies = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            bodies.add(dataDraft(teamRun(ROOM)));
+        }
+        CountDownLatch start = new CountDownLatch(1);
+        try (ExecutorService pool = Executors.newFixedThreadPool(bodies.size())) {
+            List<Future<Integer>> results = bodies.stream().map(body -> pool.submit(() -> {
+                start.await();
+                return propose(body).getStatus();
+            })).toList();
+            start.countDown();
+
+            List<Integer> statuses = new ArrayList<>();
+            for (Future<Integer> result : results) {
+                statuses.add(result.get());
+            }
+            assertThat(statuses).containsExactlyInAnyOrder(201, 409, 409, 409, 409, 409);
+        }
+        assertThat(count("rule_proposals")).isOne();
+    }
+
     // ---------------------------------------------------------------------------
     // A105 send_private_message
     // ---------------------------------------------------------------------------
@@ -638,6 +719,18 @@ class RuleProposalApiTest {
         assertThat(reply(replyBody(complaintRun(second, MATE))).getStatus()).isEqualTo(200);
         // 서울 2026-12-15 18:30
         assertThat(nextCheckAt(second)).isEqualTo(Instant.parse("2026-12-15T09:30:00Z"));
+    }
+
+    // 분류 전에 UNVERIFIED가 되면 분류 배치(RECEIVED만 읽는다)에서 빠져 영영 분류되지 않는다
+    @Test
+    @DisplayName("분류 전 고충의 실행에서 A105를 보내면 답장은 가고 상태는 RECEIVED 그대로다")
+    void privateReplyKeepsUnclassified() throws Exception {
+        long complaint = complaint(ME, null);
+
+        assertThat(reply(replyBody(complaintRun(complaint, ME))).getStatus()).isEqualTo(200);
+
+        assertThat(savedComplaint(complaint)).containsEntry("status", "RECEIVED");
+        assertThat(count("messages where sender_kind = 'AGENT'")).isOne();
     }
 
     @Test

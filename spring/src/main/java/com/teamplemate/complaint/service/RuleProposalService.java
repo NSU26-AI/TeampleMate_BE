@@ -4,7 +4,7 @@
  *
  * 누가 부르나: RuleProposalController.
  * 무엇을 부르나: agentrun의 AgentRunService, ComplaintRepository, RuleProposalRepository, MemberNamePort,
- *              RuleProposalPolicy, ComplaintEvidenceService, NextCheckScheduler.
+ *              RuleProposalPolicy, ComplaintEvidenceService, NextCheckScheduler, 방 시계(RoomClockPort).
  */
 package com.teamplemate.complaint.service;
 
@@ -24,14 +24,24 @@ import com.teamplemate.complaint.repository.ComplaintRepository;
 import com.teamplemate.complaint.repository.RuleProposalRepository;
 import com.teamplemate.shared.error.ApiException;
 import com.teamplemate.shared.error.ErrorCode;
+import com.teamplemate.shared.port.RoomClockPort;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class RuleProposalService {
+
+    // 새 데이터 패턴 초안을 막는 상태. OPEN은 진행 중, CLOSED는 끝난 지 DATA_PATTERN_COOLDOWN 안일 때만 막는다
+    private static final Set<ProposalStatus> OPEN = EnumSet.of(ProposalStatus.DRAFT, ProposalStatus.REVIEW_FAILED,
+            ProposalStatus.REVIEW_PASSED, ProposalStatus.AWAITING_APPROVAL, ProposalStatus.APPROVED);
+    private static final Set<ProposalStatus> CLOSED = EnumSet.of(ProposalStatus.PUBLISHED, ProposalStatus.HELD);
+    private static final Duration DATA_PATTERN_COOLDOWN = Duration.ofDays(14);
 
     private final AgentRunService runs;
     private final ComplaintRepository complaints;
@@ -40,10 +50,11 @@ public class RuleProposalService {
     private final RuleProposalPolicy policy;
     private final ComplaintEvidenceService evidences;
     private final NextCheckScheduler schedule;
+    private final RoomClockPort clock;
 
     public RuleProposalService(AgentRunService runs, ComplaintRepository complaints,
             RuleProposalRepository proposals, MemberNamePort memberNames, RuleProposalPolicy policy,
-            ComplaintEvidenceService evidences, NextCheckScheduler schedule) {
+            ComplaintEvidenceService evidences, NextCheckScheduler schedule, RoomClockPort clock) {
         this.runs = runs;
         this.complaints = complaints;
         this.proposals = proposals;
@@ -51,6 +62,7 @@ public class RuleProposalService {
         this.policy = policy;
         this.evidences = evidences;
         this.schedule = schedule;
+        this.clock = clock;
     }
 
     /**
@@ -70,7 +82,8 @@ public class RuleProposalService {
      *
      * @throws ApiException INVALID_RUN_CAPABILITY(실행 없음), FORBIDDEN(트리거·공개 범위·신고자가 맞지 않음),
      *                      INVALID_FIELD_COMBINATION(source와 complaintId), RESOURCE_NOT_FOUND(이 방에 없는 고충),
-     *                      INVALID_STATE(분류 전·끝난 고충, 다시 쓸 수 없는 제안, 근거 부족),
+     *                      INVALID_STATE(분류 전·끝난 고충, 다시 쓸 수 없는 제안, 근거 부족,
+     *                      진행 중이거나 14일 안에 끝난 데이터 패턴 제안),
      *                      VALIDATION_ERROR(팀원 이름), DEPENDENCY_UNAVAILABLE(이름·기록을 읽지 못함)
      */
     @Transactional(noRollbackFor = InsufficientEvidenceException.class)
@@ -93,14 +106,19 @@ public class RuleProposalService {
             // 비공개 실행은 고충을 다루는 중이라, "데이터에서 나온 제안"으로 위장해 승인을 건너뛰지 못하게 한다
             throw new ApiException(ErrorCode.FORBIDDEN);
         } else {
-            // 고충 행처럼 잠글 대상이 없어 실행 행을 잠근다. 실행 하나에 제안 하나를 지킨다
-            runs.lock(runId);
+            // 고충 행처럼 잠글 대상이 없어 방 단위로 잠근다. 동시에 온 요청이 함께 통과하지 못한다
+            proposals.lockDataPattern(roomId);
         }
 
         RuleProposal existing = (complaint != null
                 ? proposals.findByComplaintId(complaint.getId())
                 : proposals.findByAgentRunIdAndSource(runId, ProposalSource.DATA_PATTERN)).orElse(null);
         if (existing != null && existing.getStatus() != ProposalStatus.REVIEW_FAILED) {
+            throw new ApiException(ErrorCode.INVALID_STATE);
+        }
+        // HOURLY 실행은 매시간 새로 생긴다. 같은 제안이 반복해서 올라오지 않게 방 전체에서 확인한다
+        if (complaint == null && proposals.countBlockingDataPattern(roomId, runId, OPEN, CLOSED,
+                clock.roomNow(roomId).minus(DATA_PATTERN_COOLDOWN)) > 0) {
             throw new ApiException(ErrorCode.INVALID_STATE);
         }
         // 이름 검사를 근거 확인보다 먼저 한다. 거절하는 요청은 고충 상태를 바꾸지 않는다

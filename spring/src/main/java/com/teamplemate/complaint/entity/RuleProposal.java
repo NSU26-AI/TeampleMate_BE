@@ -19,6 +19,7 @@ import jakarta.persistence.Table;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -69,6 +70,9 @@ public class RuleProposal extends BaseEntity {
     private String evidenceSnapshot;
 
     private Long publishedVoteId;
+
+    // PUBLISHED나 HELD로 끝난 방 시각. 그 밖에는 null
+    private Instant closedAt;
 
     /** JPA가 DB에서 읽을 때만 쓴다. */
     protected RuleProposal() {
@@ -160,6 +164,18 @@ public class RuleProposal extends BaseEntity {
         }
         this.status = ProposalStatus.PUBLISHED;
         this.publishedVoteId = voteId;
+    }
+
+    /**
+     * 게시(PUBLISHED)나 보류(HELD)로 끝난 방 시각을 남긴다. publish, markFailed(true) 바로 뒤에 부른다.
+     *
+     * @param at 방의 현재 시각(RoomClockPort)
+     */
+    public void close(Instant at) {
+        if (status != ProposalStatus.PUBLISHED && status != ProposalStatus.HELD) {
+            throw new ApiException(ErrorCode.INVALID_STATE);
+        }
+        this.closedAt = at;
     }
 
     private void move(ProposalStatus from, ProposalStatus to) {
