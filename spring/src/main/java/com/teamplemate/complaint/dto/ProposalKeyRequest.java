@@ -1,5 +1,5 @@
 /*
- * A107 요청 본문(openapi ProposalKey + 선택 항목 reasonSummary). 어느 제안의 어느 버전을 검토할지만 받는다.
+ * A104·A107·A108 요청 본문(openapi ProposalKey + 선택 항목 reasonSummary). 어느 제안의 어느 버전을 검토할지만 받는다.
  * passed 같은 판정 값은 받지 않는다. 매니저가 판정 결과를 직접 제출할 수 없다(API 명세 A107).
  */
 package com.teamplemate.complaint.dto;

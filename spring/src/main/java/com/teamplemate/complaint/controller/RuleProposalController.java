@@ -1,9 +1,9 @@
 /*
- * 고충 처리용 내부 API(A105 send_private_message, A106 규칙 초안 저장, A107 독립 검토, A108 승인 대기). 권한은 AGENT_SERVICE.
+ * 고충 처리용 내부 API(A105 send_private_message, A106 규칙 초안 저장, A107 독립 검토, A108 승인 대기, A104 규칙 투표). 권한은 AGENT_SERVICE.
  *
  * 누가 부르나: AI 서버. 서비스 토큰은 InternalServiceTokenFilter가 먼저 확인한다.
- * 무엇을 부르나: PrivateReplyService, RuleProposalService, ProposalReviewService, ApprovalService. 실행 권한은 서비스가 확인한다.
- * A105(쓰기 도구)와 A107(review_proposal, 읽기 도구)은 @AgentTool이라 한도를 차감한다.
+ * 무엇을 부르나: PrivateReplyService, RuleProposalService, ProposalReviewService, ApprovalService, RuleVoteService. 실행 권한은 서비스가 확인한다.
+ * A104·A105(쓰기 도구)와 A107(review_proposal, 읽기 도구)은 @AgentTool이라 한도를 차감한다.
  * A106과 A108은 도구가 아닌 그래프 단계다(API 명세 A106).
  */
 package com.teamplemate.complaint.controller;
@@ -18,8 +18,10 @@ import com.teamplemate.complaint.service.ApprovalService;
 import com.teamplemate.complaint.service.PrivateReplyService;
 import com.teamplemate.complaint.service.ProposalReviewService;
 import com.teamplemate.complaint.service.RuleProposalService;
+import com.teamplemate.complaint.service.RuleVoteService;
 import com.teamplemate.conversation.dto.MessageResponse;
 import com.teamplemate.shared.agent.AgentTool;
+import com.teamplemate.shared.dto.VoteResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import org.springframework.http.HttpStatus;
@@ -42,8 +44,11 @@ public class RuleProposalController {
 
     private final ApprovalService approvals;
 
+    private final RuleVoteService ruleVotes;
+
     public RuleProposalController(PrivateReplyService privateReplies, RuleProposalService proposals,
-            ProposalReviewService reviews, ApprovalService approvals) {
+            ProposalReviewService reviews, ApprovalService approvals, RuleVoteService ruleVotes) {
+        this.ruleVotes = ruleVotes;
         this.approvals = approvals;
         this.reviews = reviews;
         this.privateReplies = privateReplies;
@@ -57,6 +62,14 @@ public class RuleProposalController {
             @RequestBody @Valid PrivateReplyRequest request) {
         return privateReplies.reply(Long.parseLong(request.roomId()), Long.parseLong(request.runId()),
                 request.text());
+    }
+
+    /** A104. 검토·승인·시각·이름은 서비스가 확인한다. Idempotency-Key는 필수지만 아직 저장하지 않는다(#23). */
+    @AgentTool(name = "create_rule_vote", write = true, defaultReason = "팀 규칙 투표를 열었습니다.")
+    @PostMapping("/tools/create_rule_vote")
+    public VoteResponse createRuleVote(@RequestHeader("Idempotency-Key") @NotBlank String idempotencyKey,
+            @RequestBody @Valid ProposalKeyRequest request) {
+        return ruleVotes.publish(request);
     }
 
     /** A106. Idempotency-Key는 필수지만 아직 저장하지 않는다(#23). */

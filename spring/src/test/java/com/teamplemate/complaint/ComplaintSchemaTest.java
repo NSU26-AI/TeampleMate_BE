@@ -389,7 +389,7 @@ class ComplaintSchemaTest {
         assertThat(jsonEquals("rule_proposals", "options", "[\"찬성\", \"반대\"]", id)).isTrue();
         assertThat(jsonEquals("rule_proposals", "evidence_snapshot", EVIDENCE, id)).isTrue();
 
-        proposal.markPassed();
+        proposal.markPassed(Instant.parse("2026-12-14T00:00:00Z"));
         proposal.awaitApproval();
         proposal.approve();
         long voteId = roomId * 100;
@@ -459,7 +459,7 @@ class ComplaintSchemaTest {
     void proposalReviewTransitions() {
         Set<ProposalStatus> draft = EnumSet.of(ProposalStatus.DRAFT);
 
-        assertProposalTransition(RuleProposal::markPassed, ProposalStatus.REVIEW_PASSED, draft);
+        assertProposalTransition(found -> found.markPassed(Instant.parse("2026-12-14T00:00:00Z")), ProposalStatus.REVIEW_PASSED, draft);
         assertProposalTransition(proposal -> proposal.markFailed(false), ProposalStatus.REVIEW_FAILED, draft);
         assertProposalTransition(proposal -> proposal.markFailed(true), ProposalStatus.HELD, draft);
     }
@@ -781,7 +781,7 @@ class ComplaintSchemaTest {
             case REVIEW_FAILED -> proposal.markFailed(false);
             case HELD -> proposal.markFailed(true);
             default -> {
-                proposal.markPassed();
+                proposal.markPassed(Instant.parse("2026-12-14T00:00:00Z"));
                 if (status == ProposalStatus.REVIEW_PASSED) {
                     return proposal;
                 }

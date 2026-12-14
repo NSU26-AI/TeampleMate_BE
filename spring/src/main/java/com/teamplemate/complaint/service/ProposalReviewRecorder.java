@@ -127,7 +127,7 @@ public class ProposalReviewRecorder {
                 verdict.failureReasons(),
                 "proposal-%d-v%d-a%d".formatted(proposal.getId(), proposal.getVersion(), attempt)));
         if (verdict.passed()) {
-            proposal.markPassed();
+            proposal.markPassed(clock.roomNow(target.roomId()));
         } else {
             proposal.markFailed(attempt >= LAST_ATTEMPT);
             // HELD로 끝났으면 방 시각을 남긴다. 데이터 패턴 제안을 14일 동안 다시 올리지 않는 기준이다
