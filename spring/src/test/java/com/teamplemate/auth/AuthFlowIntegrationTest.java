@@ -295,6 +295,32 @@ class AuthFlowIntegrationTest {
                 .andExpect(jsonPath("$[0].skills").isArray());
     }
 
+    @Test void kakaoLoginThenRenamesOnlyOwnRoomNickname() throws Exception {
+        Cookie refreshCookie = login();
+        String access = json.readTree(refresh(refreshCookie, csrf(refreshCookie)).getResponse().getContentAsString())
+                .get("accessToken").asString();
+        var created = mvc.perform(post("/api/v1/rooms").header("Authorization", "Bearer " + access)
+                        .header("Idempotency-Key", java.util.UUID.randomUUID().toString()).contentType("application/json")
+                        .content("""
+                                {"name":"닉네임 변경 방","deadlineAt":"2027-01-01T00:00:00Z",
+                                 "nickname":"방장별명","shareSchedule":true,"acceptContributionNotice":true}
+                                """))
+                .andExpect(status().isCreated()).andReturn().getResponse();
+        String roomId = json.readTree(created.getContentAsString()).get("id").asString();
+        String memberId = jdbc.queryForObject("SELECT owner_member_id::text FROM rooms WHERE id = ?",
+                String.class, Long.parseLong(roomId));
+        mvc.perform(patch("/api/v1/rooms/" + roomId + "/members/me").header("Authorization", "Bearer " + access)
+                        .contentType("application/json").content("{\"nickname\":\"바꾼이름\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.id").value(memberId))
+                .andExpect(jsonPath("$.nickname").value("바꾼이름"))
+                .andExpect(jsonPath("$.role").value("OWNER"))
+                .andExpect(jsonPath("$.status").value("ACTIVE")).andExpect(jsonPath("$.skills").isEmpty());
+        mvc.perform(get("/api/v1/rooms/" + roomId + "/members").header("Authorization", "Bearer " + access))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].nickname").value("바꾼이름"));
+        mvc.perform(get("/api/v1/users/me").header("Authorization", "Bearer " + access))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.nickname").value("소현"));
+    }
+
     @Test void authenticationErrorsUseCommonBodyAndNoStore() throws Exception {
         mvc.perform(get("/api/v1/users/me")).andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"))

@@ -106,3 +106,20 @@ A020 `GET /api/v1/rooms`는 본인의 활성 멤버 방을 커서로 조회한�
 ## 방 홈
 
 A022 `GET /api/v1/rooms/{roomId}`는 활성 방 멤버에게 방 설정과 진행률을 반환한다. 응답·권한·검증 방법은 [방 홈 안내](../ROOM_HOME.md)를 참고한다.
+
+## 내 방 닉네임 변경
+
+A025 `PATCH /api/v1/rooms/{roomId}/members/me`에 access JWT와 `{"nickname":"새이름"}`을 보낸다. 본인의 방 닉네임만 변경하며 전역 프로필과 다른 방의 이름은 유지한다. 요청에는 `nickname`만 허용하고 공백뿐인 이름·제어 문자는 거절한다. 길이는 Unicode 코드 포인트 기준 2~10자이며 앞뒤 공백을 자동 제거하지 않는다.
+
+성공하면 `200`과 `{id, nickname, role, status, skills}`를 반환한다. `id`는 문자열 방 멤버 ID이고 역량이 없으면 `skills=[]`다. 같은 이름으로 다시 요청해도 성공한다. 같은 방에서는 LEFT·탈퇴 멤버도 이름을 예약하므로 중복되면 `409 NICKNAME_TAKEN`이다. 다른 방의 같은 이름은 허용한다. 잘못된 요청은 `400 VALIDATION_ERROR`, 미인증·탈퇴 사용자는 `401 UNAUTHENTICATED`, 비멤버·LEFT 멤버·없는 방은 `403 FORBIDDEN`이다.
+
+로그인과 방 생성 후 아래 요청으로 변경하고 A024 팀원 목록을 다시 조회해 확인한다. `ACCESS_TOKEN`과 `ROOM_ID`는 본인의 값을 사용한다.
+
+```bash
+curl -X PATCH "http://localhost:8080/api/v1/rooms/$ROOM_ID/members/me" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data '{"nickname":"새이름"}'
+```
+
+자동 검증은 `./gradlew test --tests com.teamplemate.room.RoomMemberNameApiTest`로 실행한다. 실제 JWT·PostgreSQL로 권한·입력·방 격리·중복·동시 요청과 변경 후 B 포트의 표시 이름을 검증한다. 게시 대기 규칙은 실제 이름 조회와 게시 서비스를 거쳐 새 닉네임이 문구·선택지에 있으면 거절하는지 확인한다. 이 테스트의 투표 생성 포트는 Mock이며 실제 투표 엔진은 후속 작업이다. `./scripts/test-auth-integration.sh`에는 Fake 카카오 로그인→방 생성→닉네임 변경→팀원 목록·전역 프로필 확인 흐름이 포함된다.
