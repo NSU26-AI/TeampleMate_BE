@@ -247,6 +247,29 @@ class AuthFlowIntegrationTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items").isArray());
     }
 
+    @Test void kakaoLoginThenListsRoomMembers() throws Exception {
+        Cookie refreshCookie = login();
+        String access = json.readTree(refresh(refreshCookie, csrf(refreshCookie)).getResponse().getContentAsString())
+                .get("accessToken").asString();
+        var created = mvc.perform(post("/api/v1/rooms").header("Authorization", "Bearer " + access)
+                        .header("Idempotency-Key", java.util.UUID.randomUUID().toString()).contentType("application/json")
+                        .content("""
+                                {"name":"팀원 목록 방","deadlineAt":"2027-01-01T00:00:00Z",
+                                 "nickname":"방장별명","shareSchedule":true,"acceptContributionNotice":true}
+                                """))
+                .andExpect(status().isCreated()).andReturn().getResponse();
+        String roomId = json.readTree(created.getContentAsString()).get("id").asString();
+        String memberId = jdbc.queryForObject("SELECT owner_member_id::text FROM rooms WHERE id = ?",
+                String.class, Long.parseLong(roomId));
+        mvc.perform(get("/api/v1/rooms/" + roomId + "/members").header("Authorization", "Bearer " + access))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].id").value(memberId))
+                .andExpect(jsonPath("$[0].nickname").value("방장별명"))
+                .andExpect(jsonPath("$[0].role").value("OWNER"))
+                .andExpect(jsonPath("$[0].status").value("ACTIVE"))
+                .andExpect(jsonPath("$[0].skills").isArray());
+    }
+
     @Test void authenticationErrorsUseCommonBodyAndNoStore() throws Exception {
         mvc.perform(get("/api/v1/users/me")).andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"))

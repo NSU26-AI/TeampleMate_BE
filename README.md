@@ -173,6 +173,7 @@ class RoomPortAdapter implements RoomPort {
 - 방 홈 A022의 응답·접근 권한·검증 방법은 [방 홈 안내](ROOM_HOME.md)를 따른다.
 - 방 생성 A021의 요청·응답과 검증 방법은 [방 생성 안내](ROOM_CREATION.md)를 따른다.
 - B 외부 API의 JWT·활성 멤버 확인은 [방 멤버 권한 안내](ROOM_ACCESS.md)를 따른다.
+- 팀원 목록 A024의 반환 범위·역량·검증 방법은 [팀원 목록 안내](ROOM_MEMBERS.md)를 따른다.
 - `version`이 다르면 409, 타인의 비공개 자원은 404
 - 엔티티를 직접 직렬화하지 않고, 고충 연결 정보·검토 원문·저장 경로는 팀 응답에 넣지 않습니다.
 

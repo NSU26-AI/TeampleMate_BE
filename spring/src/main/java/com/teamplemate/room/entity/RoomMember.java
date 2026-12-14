@@ -22,6 +22,10 @@ public class RoomMember extends BaseEntity {
     protected RoomMember() { }
 
     public boolean isOwner() { return role == Role.OWNER; }
+    public long userId() { return userId; }
+    public String nickname() { return nickname; }
+    public Role role() { return role; }
+    public Status status() { return status; }
 
     public static RoomMember owner(long roomId, long userId, String nickname, Instant consentedAt) {
         RoomMember member = new RoomMember();

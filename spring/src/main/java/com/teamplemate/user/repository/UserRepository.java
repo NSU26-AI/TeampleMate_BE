@@ -3,6 +3,7 @@ package com.teamplemate.user.repository;
 import com.teamplemate.user.entity.User;
 import java.time.Instant;
 import java.util.List;
+import java.util.Collection;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -10,6 +11,19 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface UserRepository extends JpaRepository<User, Long> {
+    interface UserSkillRow {
+        Long getUserId();
+        String getSkillKey();
+    }
+
+    @Query(value = """
+            SELECT u.id AS "userId", s.skill_key AS "skillKey"
+            FROM users u LEFT JOIN user_skills s ON s.user_id = u.id
+            WHERE u.id IN (:userIds) AND u.status = 'ACTIVE'
+            ORDER BY u.id, s.skill_key
+            """, nativeQuery = true)
+    List<UserSkillRow> findActiveSkillRows(@Param("userIds") Collection<Long> userIds);
+
     Optional<User> findByKakaoSubject(String subject);
 
     @Modifying
