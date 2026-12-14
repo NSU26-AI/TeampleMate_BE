@@ -438,8 +438,6 @@ def _trigger_paragraph(trigger: str) -> str:
 
 @pytest.mark.parametrize(("trigger", "order"), [
     ("HOURLY", ["list_risky_tasks", "get_task_detail", "send_message"]),
-    ("REPLY", ["save_reply_class", "get_task_detail", "get_member_workload",
-               "rank_assignees", "create_reassign_vote"]),
     ("ASSIGNMENT_REJECTED", ["get_task_detail", "rank_assignees", "propose_assignee"]),
 ])
 def test_프롬프트는_트리거별_도구_순서를_번호_목록으로_고정한다(
@@ -464,3 +462,42 @@ def test_프롬프트는_한_번에_하나씩과_인자_오류_수정_재시도�
 
     for keyword in ("한 번에 하나", "같은 조회를 반복하지 않", "TOOL_ARGS_INVALID", "fields"):
         assert keyword in text
+
+
+def _reply_branch(label: str) -> str:
+    """REPLY 문단에서 `* <분류>`로 시작하는 갈래 하나를 꺼낸다."""
+    import re
+
+    match = re.search(rf"^  \* {label}\(.*?(?=^  \* |\Z)", _trigger_paragraph("REPLY"), re.S | re.M)
+    assert match, label
+    return match.group(0)
+
+
+@pytest.mark.parametrize(("label", "order"), [
+    ("DONE", ["save_reply_class"]),
+    ("BLOCKED", ["get_task_detail", "rank_assignees", "save_reply_class"]),
+    ("CANNOT", ["save_reply_class", "get_task_detail", "get_member_workload",
+                "rank_assignees", "create_reassign_vote"]),
+])
+def test_REPLY는_분류별로_도구_순서를_고정한다(label: str, order: list[str]) -> None:
+    """PRD F-11: 막힘은 팀원 연결, 못 함만 재배분 투표다."""
+    import re
+
+    from app.tools.registry import TOOLS
+
+    lines = re.findall(r"^\s+(\d+)\. (.*)$", _reply_branch(label), re.M)
+    used = [[name for name in TOOLS if name in line] for _, line in lines]
+
+    assert [int(no) for no, _ in lines] == list(range(1, len(lines) + 1))
+    assert all(len(names) <= 1 for names in used), used
+    assert [names[0] for names in used if names] == order
+
+
+def test_막힘_갈래는_연결할_팀원을_넣고_투표를_만들지_않는다() -> None:
+    blocked = _reply_branch("BLOCKED")
+
+    assert "connectedMemberId" in blocked and "현재 담당자를 뺀 첫 번째 후보" in blocked
+    assert "connectedMemberId 없이" in blocked and "오류" in blocked
+    assert "create_reassign_vote" not in blocked
+    assert "create_reassign_vote" in _reply_branch("CANNOT")
+    assert "connectedMemberId" not in _reply_branch("CANNOT")

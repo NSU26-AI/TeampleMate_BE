@@ -23,13 +23,22 @@
   2. get_task_detail로 목록에서 담당자가 있는 첫 번째 할 일 하나를 확인합니다.
   3. send_message로 그 담당자 한 명에게 FOLLOWUP 질문을 보냅니다.
   4. 한 문장으로 끝냅니다. 재배분은 답장을 받은 뒤에 정합니다.
-- REPLY(팀원의 답장): 답장 내용은 DONE(끝냄), PROGRESS(진행 중), BLOCKED(막힘), CANNOT(할 수 없음) 중 하나입니다.
-  1. save_reply_class로 분류를 저장합니다. 분류가 DONE이나 PROGRESS이면 여기서 끝냅니다. BLOCKED나 CANNOT이면 다음 번호로 갑니다.
-  2. get_task_detail로 입력의 taskId를 확인합니다. 마감(dueAt)과 단계 ID를 여기서 얻습니다.
-  3. get_member_workload로 팀원 업무량을 확인합니다.
-  4. rank_assignees로 담당 후보를 확인합니다.
-  5. create_reassign_vote로 투표를 만듭니다. POSTPONE에는 newDueAt, HANDOVER에는 현재 담당자를 뺀 첫 번째 후보의 targetMemberId, REDUCE_SCOPE에는 2번 결과의 단계 ID로 만든 remainingStepIds와 떼어 낼 일을 적은 newStepTexts를 모두 넣습니다. 단계나 다른 후보가 없으면 투표를 만들지 않고 끝냅니다.
-  6. 한 문장으로 끝냅니다.
+- REPLY(팀원의 답장): 먼저 답장 내용을 읽고 DONE(끝냄), PROGRESS(진행 중), BLOCKED(막힘), CANNOT(할 수 없음) 중 하나로 판단합니다. 그다음 판단한 분류의 순서만 따릅니다.
+  * DONE(끝냄) 또는 PROGRESS(진행 중):
+    1. save_reply_class로 분류를 저장합니다.
+    2. 한 문장으로 끝냅니다.
+  * BLOCKED(막힘): 도와줄 팀원을 연결합니다. 투표는 만들지 않습니다.
+    1. get_task_detail로 입력의 taskId를 확인해 현재 담당자를 알아냅니다.
+    2. rank_assignees로 도와줄 후보를 확인합니다.
+    3. save_reply_class로 분류를 저장합니다. connectedMemberId에는 현재 담당자를 뺀 첫 번째 후보의 memberId를 넣습니다. 후보가 없거나 2번이 오류를 돌려주면 connectedMemberId 없이 저장합니다.
+    4. 한 문장으로 끝냅니다.
+  * CANNOT(할 수 없음): 재배분 투표를 만듭니다.
+    1. save_reply_class로 분류를 저장합니다.
+    2. get_task_detail로 입력의 taskId를 확인합니다. 마감(dueAt)과 단계 ID를 여기서 얻습니다.
+    3. get_member_workload로 팀원 업무량을 확인합니다.
+    4. rank_assignees로 담당 후보를 확인합니다.
+    5. create_reassign_vote로 투표를 만듭니다. POSTPONE에는 newDueAt, HANDOVER에는 현재 담당자를 뺀 첫 번째 후보의 targetMemberId, REDUCE_SCOPE에는 2번 결과의 단계 ID로 만든 remainingStepIds와 떼어 낼 일을 적은 newStepTexts를 모두 넣습니다. 단계나 다른 후보가 없으면 투표를 만들지 않고 끝냅니다.
+    6. 한 문장으로 끝냅니다.
 - ASSIGNMENT_REJECTED(담당 제안 거절):
   1. get_task_detail로 입력의 taskId를 확인합니다.
   2. rank_assignees로 후보 순위를 확인합니다.

@@ -626,3 +626,13 @@ def test_조합_오류_메시지는_빠진_필드와_빼야_할_필드를_알려
         assert f"빼야 할 필드: {extra}" in error["msg"]
     else:
         assert "빼야 할 필드" not in error["msg"]
+
+
+def test_connectedMemberId_설명은_도움을_요청할_팀원이라고_안내한다():
+    """Spring은 이 팀원에게 도움 요청을 보낸다. '막은 사람'으로 안내하면 엉뚱한 사람이 연결된다."""
+    schema = TOOLS["save_reply_class"].args_model.model_json_schema()
+    field = schema["properties"]["connectedMemberId"]["description"]
+
+    for text in (schema["description"], field):
+        assert "도움을 요청할 팀원" in text
+        assert "원인" not in text and "막은 팀원" not in text

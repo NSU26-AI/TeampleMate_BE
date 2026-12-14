@@ -134,14 +134,14 @@ class SaveReplyClassArgs(_ToolArgs):
     """팀원의 답장을 분류해 저장한다.
 
     DONE은 끝냈다, PROGRESS는 진행 중이다, BLOCKED는 다른 사람이나 일에 막혔다,
-    CANNOT은 할 수 없다는 뜻이다. connectedMemberId는 BLOCKED일 때 막은 팀원이 있으면만 넣는다.
+    CANNOT은 할 수 없다는 뜻이다. connectedMemberId는 BLOCKED일 때 도움을 요청할 팀원이 있으면만 넣는다.
     """
 
     reply_message_id: _Id = Field(alias="replyMessageId", description="분류할 답장 메시지 ID")
     classification: ReplyClassification
     connected_member_id: _Id | None = Field(
         default=None, alias="connectedMemberId",
-        description="BLOCKED일 때 막힌 원인이 된 팀원 ID(선택)")
+        description="BLOCKED일 때 도움을 요청할 팀원 ID(rank_assignees 결과의 memberId, 현재 담당자 제외)")
 
     @model_validator(mode="after")
     def _check_connected_member(self) -> Self:
