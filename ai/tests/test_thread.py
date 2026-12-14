@@ -70,3 +70,50 @@ def test_1대1_thread_id는_잘못된_ID를_거절한다(bad: str) -> None:
         private_thread_id(bad, "3")
     with pytest.raises(ValueError):
         private_thread_id("7", bad)
+
+
+# ---------- 고충별 thread (#51) ----------
+
+def test_고충_thread_id_형식() -> None:
+    """고충 실행의 thread는 room:{id}:private:{memberId}:complaint:{complaintId}다.
+
+    막는 사고: 대기 중인 고충 하나가 같은 제보자의 다른 고충과 체크포인트를 함께 쓰는 것.
+    """
+    from app.graphs.thread import complaint_thread_id
+
+    assert complaint_thread_id("7", "3", "5") == "room:7:private:3:complaint:5"
+
+
+@pytest.mark.parametrize("bad", _BAD_IDS)
+def test_고충_thread_id는_잘못된_ID를_거절한다(bad: str) -> None:
+    """방, 팀원, 고충 ID 중 어느 하나가 잘못돼도 ValueError다."""
+    from app.graphs.thread import complaint_thread_id
+
+    for args in ((bad, "3", "5"), ("7", bad, "5"), ("7", "3", bad)):
+        with pytest.raises(ValueError):
+            complaint_thread_id(*args)
+
+
+def test_고충_thread는_그_방의_thread다() -> None:
+    """belongs_to_room은 고충 thread를 그 방 것으로만 인정한다(7번 방의 것은 70번 방의 것이 아니다)."""
+    from app.graphs.thread import belongs_to_room
+
+    thread = "room:7:private:3:complaint:5"
+
+    assert belongs_to_room(thread, "7") is True
+    assert belongs_to_room(thread, "70") is False
+
+
+@pytest.mark.parametrize("thread", [
+    "room:7:private:3:complaint:",
+    "room:7:private:3:complaint:0",
+    "room:7:private:3:complaint:5\n",
+    "room:7:private:3:complaint:5:x",
+    "room:7:private::complaint:5",
+    "room:7:complaint:5",
+])
+def test_형식이_틀린_고충_thread는_거절한다(thread: str) -> None:
+    """고충 접미사는 1:1 thread 뒤에 ID 하나로만 붙는다."""
+    from app.graphs.thread import belongs_to_room
+
+    assert belongs_to_room(thread, "7") is False

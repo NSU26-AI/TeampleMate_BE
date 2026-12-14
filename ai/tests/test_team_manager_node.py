@@ -407,6 +407,9 @@ def test_프롬프트의_트리거별_도구_이름은_허용_도구의_부분�
 
     text = load_prompt("team_manager", 1).text
     for trigger, allowed in TRIGGER_TOOLS.items():
+        # v1에는 고충 처리 절이 없다. COMPLAINT_BATCH는 프롬프트 v2(#51)가 안내한다
+        if trigger == "COMPLAINT_BATCH":
+            continue
         match = re.search(rf"^- {trigger}\(.*?(?=^- [A-Z_]+\(|\Z)", text, re.S | re.M)
         assert match, trigger
         used = {name for name in TOOLS if name in match.group(0)}

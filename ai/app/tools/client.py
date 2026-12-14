@@ -1,4 +1,7 @@
-"""Spring 도구 API(/internal/v1/tools/*) 클라이언트.
+"""Spring 내부 API 클라이언트. 주로 도구 API(/internal/v1/tools/*)를 부른다.
+
+규칙 초안·검토·승인 요청(A106~A108)처럼 도구 경로 밖의 내부 API도 post()로 같은 규칙을 써서
+부른다(app/tools/complaint.py).
 
 AI 서버는 DB를 직접 바꾸지 않는다. 데이터를 읽거나 바꾸려면 전부 여기서 Spring을 부른다.
 Spring의 RestClient/FeignClient에 해당하는 파일이다.
@@ -87,7 +90,7 @@ class SpringToolClient:
     ) -> Any:
         """도구를 호출해 응답 JSON을 돌려준다.
 
-        쓰기의 결과가 불명이면 같은 키·본문으로 한 번 더 호출한다.
+        경로와 멱등키를 도구 규칙대로 정해 post()를 부른다. 재시도 규칙은 post()와 같다.
 
         Args:
             name: 도구 이름 (URL의 마지막 부분)
@@ -100,22 +103,63 @@ class SpringToolClient:
             ToolError: 거절됨(4xx), 또는 조회 실패
             ToolResultUnknownError: 쓰기가 반영됐는지 알 수 없음(멱등키 409 포함)
         """
-        url = f"{self._base_url}/internal/v1/tools/{name}"  # f"..."는 문자열 안에 변수 삽입
+        return await self.post(
+            f"/internal/v1/tools/{name}",
+            payload,
+            run_id=run_id,
+            room_id=room_id,
+            # 명세상 조회 도구도 멱등키 헤더가 필수다
+            key=make_idempotency_key(run_id, step),
+            is_write=is_write,
+        )
+
+    async def post(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        run_id: str,
+        room_id: str,
+        key: str,
+        is_write: bool,
+        timeout: httpx.Timeout | None = None,
+    ) -> Any:
+        """Spring 내부 API에 POST하고 응답 JSON을 돌려준다.
+
+        쓰기의 결과가 불명이면 같은 키·본문으로 한 번 더 호출한다.
+
+        Args:
+            path: /internal/v1로 시작하는 경로
+            payload: 요청 본문. runId·roomId는 여기서 덮어쓴다
+            run_id, room_id: 어느 실행, 어느 방인지
+            key: Idempotency-Key. 같은 호출을 다시 하면 같은 값이어야 한다
+            is_write: 결과를 모를 때 다시 보내고 ToolResultUnknownError로 알릴 호출인지
+            timeout: 이 호출만의 시간 제한. 없으면 HTTP 클라이언트의 기본값
+
+        Raises:
+            ToolError: 거절됨(4xx), 또는 is_write=False인 호출의 실패
+            ToolResultUnknownError: 쓰기가 반영됐는지 알 수 없음(멱등키 409 포함)
+        """
+        url = f"{self._base_url}{path}"  # f"..."는 문자열 안에 변수 삽입
         headers = {
             "Authorization": f"Bearer {self._service_token}",
-            # 명세상 조회 도구도 이 헤더가 필수다
-            "Idempotency-Key": make_idempotency_key(run_id, step),
+            "Idempotency-Key": key,
         }
         # 실행 컨텍스트의 값이 도구 인자보다 우선한다
         # ({**a, ...}는 a를 복사한 뒤 뒤의 값으로 덮어쓴다. AI가 다른 방 ID를 넣어도 무시된다)
         body = {**payload, "runId": run_id, "roomId": room_id}
+        # USE_CLIENT_DEFAULT는 "따로 정하지 않음"을 뜻하는 httpx의 표시 값이다
+        # (None을 그대로 넘기면 httpx는 '제한 없음'으로 해석한다)
+        request_timeout = httpx.USE_CLIENT_DEFAULT if timeout is None else timeout
 
         attempts = 2 if is_write else 1
         for attempt in range(attempts):  # attempt는 0, 1
             # 성공하면 return, 첫 시도의 4xx면 raise로 빠져나간다.
             # 그 밖에는 마지막 실패가 failure에 남은 채 다음 시도나 반복문 뒤로 간다
             try:
-                response = await self._http.post(url, headers=headers, json=body)
+                response = await self._http.post(
+                    url, headers=headers, json=body, timeout=request_timeout
+                )
             except httpx.RequestError:
                 # 연결 끊김, 시간 초과 등. Spring이 받았는지조차 알 수 없다
                 failure = ToolError(0, _UNKNOWN_CODE, "Spring 서버와 통신하지 못했습니다")
@@ -148,7 +192,7 @@ class SpringToolClient:
 
         if is_write:
             raise ToolResultUnknownError(
-                f"도구 {name}의 반영 여부를 알 수 없습니다"
+                f"{path}의 반영 여부를 알 수 없습니다"
             ) from failure  # from은 원인 예외를 연결한다 (Java의 cause)
         raise failure
 
