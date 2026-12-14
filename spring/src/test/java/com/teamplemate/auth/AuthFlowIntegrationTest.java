@@ -247,6 +247,31 @@ class AuthFlowIntegrationTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items").isArray());
     }
 
+    @Test void kakaoLoginThenIssuesAndRevokesRoomInvite() throws Exception {
+        Cookie cookie = login();
+        String access = json.readTree(refresh(cookie, csrf(cookie)).getResponse().getContentAsString())
+                .get("accessToken").asString();
+        var created = mvc.perform(post("/api/v1/rooms").header("Authorization", "Bearer " + access)
+                        .header("Idempotency-Key", java.util.UUID.randomUUID().toString()).contentType("application/json")
+                        .content("""
+                                {"name":"초대 폐기 방","deadlineAt":"2027-01-01T00:00:00Z",
+                                 "nickname":"방장별명","shareSchedule":true,"acceptContributionNotice":true}
+                                """))
+                .andExpect(status().isCreated()).andReturn().getResponse();
+        String roomId = json.readTree(created.getContentAsString()).get("id").asString();
+        var invite = mvc.perform(post("/api/v1/rooms/" + roomId + "/invites").header("Authorization", "Bearer " + access)
+                        .header("Idempotency-Key", java.util.UUID.randomUUID().toString()))
+                .andExpect(status().isCreated()).andReturn().getResponse();
+        String inviteId = json.readTree(invite.getContentAsString()).get("id").asString();
+        for (int attempt = 0; attempt < 2; attempt++) {
+            mvc.perform(delete("/api/v1/rooms/" + roomId + "/invites/" + inviteId)
+                            .header("Authorization", "Bearer " + access).header("Origin", ORIGIN))
+                    .andExpect(status().isNoContent()).andExpect(content().string(""));
+        }
+        assertThat(jdbc.queryForObject("SELECT revoked_at IS NOT NULL FROM room_invites WHERE id = ?", Boolean.class,
+                Long.parseLong(inviteId))).isTrue();
+    }
+
     @Test void kakaoLoginThenIssuesAndReplaysRoomInvite() throws Exception {
         Cookie refreshCookie = login();
         String access = json.readTree(refresh(refreshCookie, csrf(refreshCookie)).getResponse().getContentAsString())
