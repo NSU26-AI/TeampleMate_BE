@@ -17,8 +17,8 @@
 마지막 저장 지점부터 이어 할 수 있다. 저장 단위를 구분하는 키가 thread_id(방 단위)다.
 
 ── 누가 부르나 ──
-아직 부르는 곳이 없다(골격). 나중에 트리거(정기 점검, 답장 등)가
-build_team_manager_graph()로 그래프를 만들고 start_run()으로 실행한다.
+app/nodes/team_manager.py의 run_team_manager가 build_team_manager_graph()로 그래프를
+만들고 start_run()으로 실행한다(트리거: 정기 점검, 답장, 담당 제안 거절).
 decide에는 LLMClient.choose_tool을 감싼 함수, execute에는 SpringToolClient.call_tool을 넣는다.
 """
 
@@ -261,9 +261,17 @@ def _config(thread_id: str) -> dict[str, Any]:
 
 
 async def start_run(
-    graph: Any, *, run_id: str, room_id: str, thread_id: str
+    graph: Any,
+    *,
+    run_id: str,
+    room_id: str,
+    thread_id: str,
+    input_items: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """새 실행을 시작한다. 카운터와 input_items는 0에서 시작한다.
+    """새 실행을 시작한다. 카운터는 0에서 시작한다.
+
+    input_items가 주어지면 그것이 모델에게 처음 보여 줄 입력("왜 깨어났는지")이다.
+    생략하면 빈 목록으로 시작한다.
 
     그 thread에서 이미 쓴 run_id는 거절한다. 끊긴 실행은 resume_run으로만 잇는다.
 
@@ -290,8 +298,9 @@ async def start_run(
     initial: TeamManagerState = {
         "run_id": run_id,
         "room_id": room_id,
-        # 지금은 빈 목록으로 시작한다. "왜 깨어났는지"(트리거 입력)를 넣는 것은 다음 작업이다
-        "input_items": [],
+        # 첫 입력(트리거 이름, 허용된 context)을 호출한 쪽이 만들어 준다. 없으면 빈 목록
+        # list(...)로 복사해 호출한 쪽의 리스트와 상태가 같은 객체를 공유하지 않게 한다
+        "input_items": list(input_items) if input_items is not None else [],
         "tool_call_count": 0,
         "write_call_count": 0,
         "pending_call": None,

@@ -1,0 +1,315 @@
+"""팀 매니저 실행 함수(app.nodes.team_manager.run_team_manager) 테스트.
+
+LLM과 Spring 도구 클라이언트는 가짜다. 네트워크를 호출하지 않는다. 체크포인터는 InMemorySaver.
+검증 대상은 "Spring이 시킨 실행 요청을 그래프로 안전하게 옮기는 배선"이다.
+- 트리거에 허용된 도구만 모델에 노출하고, 그 밖의 도구는 실행하지 않는다.
+- 첫 입력에는 트리거·triggerKey·허용된 context만 넣는다(고충 원문 같은 키는 버린다).
+- 같은 thread는 직렬, 다른 thread는 병렬. 모르는 트리거와 PRIVATE 실행은 아무것도 부르지 않고 거절.
+"""
+
+import asyncio
+import copy
+from typing import Any
+
+import pytest
+from langgraph.checkpoint.memory import InMemorySaver
+
+from app.graphs.locks import ThreadLocks
+from app.prompts import Prompt, load_prompt
+from app.schemas.run import RunRequest
+from app.tools.registry import UnknownTriggerError, tools_for
+from app.tools.spec import ToolCall, ToolChoice
+
+_PROMPT = Prompt(text="팀 매니저 지시문(테스트)", prompt_version="team_manager.v1")
+_REPLY_ARGS = {"replyMessageId": "55", "classification": "DONE"}
+_LIST_RISKY = ("list_risky_tasks", {})
+
+
+def _request(**overrides: Any) -> RunRequest:
+    """기본값은 7번 방 REPLY 실행. overrides는 camelCase 필드명으로 준다."""
+    body: dict[str, Any] = {
+        "runId": "101",
+        "roomId": "7",
+        "trigger": "REPLY",
+        "triggerKey": "reply:55",
+        "visibility": "TEAM",
+        "threadId": "room:7",
+        "context": {"replyMessageId": "55", "replyText": "다 했어요", "memberId": "3"},
+    }
+    body.update(overrides)
+    return RunRequest.model_validate(body)
+
+
+class FakeLLM:
+    """LLMClient.choose_tool의 대역. 정한 순서대로 도구를 고르고 받은 인자를 기록한다."""
+
+    def __init__(self, *picks: tuple[str, dict[str, Any]] | None,
+                 repeat: tuple[str, dict[str, Any]] | None = None, delay: float = 0.0) -> None:
+        self._picks = list(picks)
+        self._repeat = repeat
+        self._delay = delay
+        self._no = 0
+        self.calls: list[dict[str, Any]] = []
+        self.running = 0
+        self.max_running = 0
+
+    async def choose_tool(
+        self, *, instructions: str, input_items: list[dict[str, Any]], tools: list[Any]
+    ) -> ToolChoice:
+        assert len(self.calls) < 30, "끝나지 않고 계속 판단합니다"
+        self.calls.append(
+            {
+                "instructions": instructions,
+                "input_items": copy.deepcopy(input_items),
+                "tool_names": [t.name for t in tools],
+            }
+        )
+        self.running += 1
+        self.max_running = max(self.max_running, self.running)
+        if self._delay:
+            await asyncio.sleep(self._delay)
+        self.running -= 1
+        pick = self._picks.pop(0) if self._picks else self._repeat
+        self._no += 1
+        if pick is None:
+            return ToolChoice(
+                call=None,
+                output_items=[{"role": "model", "parts": [{"text": "끝"}]}],
+            )
+        name, args = pick
+        call_id = f"call_{self._no}"
+        return ToolChoice(
+            call=ToolCall(name=name, args=copy.deepcopy(args), call_id=call_id),
+            output_items=[
+                {
+                    "role": "model",
+                    "parts": [
+                        {"function_call": {"id": call_id, "name": name, "args": copy.deepcopy(args)}}
+                    ],
+                }
+            ],
+        )
+
+
+class FakeToolClient:
+    """SpringToolClient.call_tool의 대역. 호출을 기록하고 {"ok": True}를 돌려준다."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    async def call_tool(
+        self, name: str, payload: dict[str, Any], *,
+        run_id: str, room_id: str, step: int, is_write: bool,
+    ) -> Any:
+        self.calls.append(
+            {"name": name, "payload": copy.deepcopy(payload), "run_id": run_id,
+             "room_id": room_id, "step": step, "is_write": is_write}
+        )
+        return {"ok": True}
+
+
+async def _run(llm: FakeLLM, tool: FakeToolClient, request: RunRequest,
+               checkpointer: Any = None, locks: ThreadLocks | None = None) -> Any:
+    from app.nodes.team_manager import run_team_manager
+
+    return await run_team_manager(
+        llm=llm,  # type: ignore[arg-type]
+        tool_client=tool,  # type: ignore[arg-type]
+        checkpointer=checkpointer if checkpointer is not None else InMemorySaver(),
+        request=request,
+        prompt=_PROMPT,
+        locks=locks,
+    )
+
+
+def _first_text(llm: FakeLLM) -> str:
+    """모델에 처음 전달된 입력의 텍스트. 첫 입력은 user content 한 개여야 한다."""
+    items = llm.calls[0]["input_items"]
+    assert len(items) == 1
+    assert items[0]["role"] == "user"
+    (part,) = items[0]["parts"]
+    return part["text"]
+
+
+# --- 정상 경로 ---
+
+
+async def test_REPLY에서_save_reply_class를_고르면_Spring을_정해진_값으로_부르고_COMPLETED() -> None:
+    """모델이 허용 도구를 고르면 이름, run_id, room_id, step=1로 Spring을 부르고 COMPLETED로 끝난다."""
+    llm, tool = FakeLLM(("save_reply_class", _REPLY_ARGS)), FakeToolClient()
+
+    stop = await _run(llm, tool, _request())
+
+    assert stop == "COMPLETED"
+    assert tool.calls == [
+        {"name": "save_reply_class", "payload": _REPLY_ARGS, "run_id": "101",
+         "room_id": "7", "step": 1, "is_write": True}
+    ]
+
+
+async def test_모델에는_트리거_허용_도구만_전달하고_instructions는_프롬프트_본문이다() -> None:
+    """tools_for(trigger)의 도구만, 같은 순서로 choose_tool에 전달한다. 16개를 다 주지 않는다."""
+    llm = FakeLLM()
+
+    await _run(llm, FakeToolClient(), _request())
+
+    assert llm.calls[0]["tool_names"] == [t.name for t in tools_for("REPLY")]
+    assert llm.calls[0]["instructions"] == _PROMPT.text
+
+
+# --- 거절 경로 ---
+
+
+async def test_HOURLY에서_허용_밖_save_reply_class를_고르면_TOOL_NOT_ALLOWED가_돌아가고_Spring은_안_불린다() -> None:
+    """허용표에 없는 도구는 실행하지 않고, 모델에게는 TOOL_NOT_ALLOWED 결과가 돌아간다."""
+    llm, tool = FakeLLM(("save_reply_class", _REPLY_ARGS)), FakeToolClient()
+
+    stop = await _run(
+        llm, tool,
+        _request(trigger="HOURLY", triggerKey="hourly:2026-12-14T10", context={}),
+    )
+
+    assert tool.calls == []
+    assert stop == "COMPLETED"
+    assert "save_reply_class" not in llm.calls[0]["tool_names"]
+    # 두 번째 판단 때 모델이 받은 마지막 항목이 거절 결과다
+    last = llm.calls[1]["input_items"][-1]
+    assert "TOOL_NOT_ALLOWED" in str(last)
+
+
+async def test_도구_9번째_호출은_TOOL_BUDGET_EXCEEDED로_끝난다() -> None:
+    """한 번 실행에 도구 8회를 넘기면 Spring 호출 8번 뒤 TOOL_BUDGET_EXCEEDED로 끝난다."""
+    llm, tool = FakeLLM(repeat=_LIST_RISKY), FakeToolClient()
+
+    stop = await _run(
+        llm, tool,
+        _request(trigger="HOURLY", triggerKey="hourly:2026-12-14T10", context={}),
+    )
+
+    assert stop == "TOOL_BUDGET_EXCEEDED"
+    assert len(tool.calls) == 8
+    assert [c["step"] for c in tool.calls] == list(range(1, 9))
+
+
+async def test_모르는_트리거는_UnknownTriggerError이고_LLM과_Spring을_부르지_않는다() -> None:
+    """허용표에 없는 트리거는 빈 도구로 조용히 진행하지 않고 오류를 그대로 올린다."""
+    llm, tool = FakeLLM(_LIST_RISKY), FakeToolClient()
+
+    with pytest.raises(UnknownTriggerError):
+        await _run(llm, tool, _request(trigger="NOPE"))
+
+    assert llm.calls == []
+    assert tool.calls == []
+
+
+async def test_PRIVATE_실행은_UnsupportedRunError이고_LLM과_Spring을_부르지_않는다() -> None:
+    """고충(PRIVATE) 실행은 다음 이슈 범위라 거절한다."""
+    from app.nodes.team_manager import UnsupportedRunError
+
+    llm, tool = FakeLLM(_LIST_RISKY), FakeToolClient()
+    request = _request(visibility="PRIVATE", privateMemberId="3", threadId="room:7:private:3")
+
+    with pytest.raises(UnsupportedRunError):
+        await _run(llm, tool, request)
+
+    assert llm.calls == []
+    assert tool.calls == []
+
+
+async def test_같은_thread에서_이미_쓴_run_id로_다시_시작하면_ValueError() -> None:
+    """체크포인트에 이미 있는 run_id는 거절한다(step과 멱등키가 겹치는 것을 막는다)."""
+    saver = InMemorySaver()
+    await _run(FakeLLM(), FakeToolClient(), _request(), saver)
+    llm, tool = FakeLLM(("save_reply_class", _REPLY_ARGS)), FakeToolClient()
+
+    with pytest.raises(ValueError):
+        await _run(llm, tool, _request(), saver)
+
+    assert llm.calls == []
+    assert tool.calls == []
+
+
+# --- 첫 입력 ---
+
+
+async def test_첫_입력에_트리거_triggerKey_허용_context가_들어_있다() -> None:
+    """첫 입력은 user content 1개이고, 트리거 이름, triggerKey, 허용 context 값을 담는다."""
+    llm = FakeLLM()
+
+    await _run(llm, FakeToolClient(), _request())
+
+    text = _first_text(llm)
+    for expected in ("REPLY", "reply:55", "55", "다 했어요", "3"):
+        assert expected in text
+
+
+async def test_허용_밖_context_키는_첫_입력과_도구_호출_어디에도_나타나지_않는다() -> None:
+    """허용 키(taskId, replyMessageId, replyText, memberId) 외에는 조용히 버린다. 오류도 내지 않는다."""
+    llm, tool = FakeLLM(("save_reply_class", _REPLY_ARGS)), FakeToolClient()
+    context = {
+        "replyMessageId": "55",
+        "complaintText": "원문-비밀-내용",
+        "reporterId": "99999",
+    }
+
+    await _run(llm, tool, _request(context=context))
+
+    everything = repr(llm.calls) + repr(tool.calls)
+    for secret in ("complaintText", "원문-비밀-내용", "reporterId", "99999"):
+        assert secret not in everything
+    assert "55" in _first_text(llm)
+
+
+async def test_replyText가_상한을_넘으면_잘라서_넣는다() -> None:
+    """값 길이 상한(예: 2000자)을 넘는 context는 잘라 넣는다. 정확한 상한은 구현이 정한다."""
+    llm = FakeLLM()
+    long_text = "가" * 5000
+
+    await _run(llm, FakeToolClient(), _request(context={"replyText": long_text}))
+
+    text = _first_text(llm)
+    assert "가" * 100 in text
+    assert long_text not in text
+    assert len(text) < 5000
+
+
+# --- thread 직렬화 ---
+
+
+async def test_같은_thread의_두_실행은_동시에_돌지_않는다() -> None:
+    """같은 threadId로 동시에 시작해도 모델 판단이 겹치지 않는다."""
+    llm, locks = FakeLLM(delay=0.05), ThreadLocks()
+
+    await asyncio.gather(
+        _run(llm, FakeToolClient(), _request(runId="101"), InMemorySaver(), locks),
+        _run(llm, FakeToolClient(), _request(runId="102"), InMemorySaver(), locks),
+    )
+
+    assert len(llm.calls) == 2
+    assert llm.max_running == 1
+
+
+async def test_다른_thread의_실행은_동시에_돈다() -> None:
+    """다른 방(threadId)의 실행은 서로 기다리지 않는다."""
+    llm, locks = FakeLLM(delay=0.05), ThreadLocks()
+
+    await asyncio.gather(
+        _run(llm, FakeToolClient(), _request(), InMemorySaver(), locks),
+        _run(llm, FakeToolClient(),
+             _request(runId="102", roomId="8", threadId="room:8"), InMemorySaver(), locks),
+    )
+
+    assert llm.max_running == 2
+
+
+# --- 프롬프트 파일 ---
+
+
+def test_team_manager_v1_프롬프트가_로드되고_핵심_규칙어를_담는다() -> None:
+    """파일이 있고 비어 있지 않으며 규칙의 핵심어(질문, 이름, 순위, 숫자, 도구 결과, 한 문장)가 있다."""
+    prompt = load_prompt("team_manager", 1)
+
+    assert prompt.prompt_version == "team_manager.v1"
+    assert prompt.text.strip()
+    for keyword in ("위험", "이름", "순위", "숫자", "도구 결과", "한 문장"):
+        assert keyword in prompt.text
