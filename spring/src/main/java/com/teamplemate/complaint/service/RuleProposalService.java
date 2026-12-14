@@ -84,7 +84,8 @@ public class RuleProposalService {
     }
 
     /**
-     * 초안을 저장한다. 처음이면 version 1, 검토에 실패한(REVIEW_FAILED) 제안이 있으면 그 제안을 다시 쓴다.
+     * 초안을 저장한다. 처음이면 version 1, 다시 쓸 수 있는 제안(검토에 실패했거나, 이 실행이 쓰고 아직 검토
+     * 결과가 없는 것)이 있으면 그 제안을 다시 쓴다(RuleProposal.canRewrite).
      * 고충에서 나온 초안이면 고충은 REVIEWING이 된다. 팀에는 아직 아무것도 보이지 않는다.
      *
      * @throws ApiException INVALID_RUN_CAPABILITY(실행 없음), FORBIDDEN(트리거·공개 범위·신고자가 맞지 않음),
@@ -120,7 +121,7 @@ public class RuleProposalService {
         RuleProposal existing = (complaint != null
                 ? proposals.findByComplaintId(complaint.getId())
                 : proposals.findByAgentRunIdAndSource(runId, ProposalSource.DATA_PATTERN)).orElse(null);
-        if (existing != null && existing.getStatus() != ProposalStatus.REVIEW_FAILED) {
+        if (existing != null && !existing.canRewrite(runId)) {
             throw new ApiException(ErrorCode.INVALID_STATE);
         }
         // HOURLY 실행은 매시간 새로 생긴다. 같은 제안이 반복해서 올라오지 않게 방 전체에서 확인한다
