@@ -84,6 +84,8 @@ class BApiExceptionHandlerTest {
             "RESOURCE_NOT_FOUND, 404",
             "VERSION_CONFLICT, 409",
             "INVALID_STATE, 409",
+            "IDEMPOTENCY_KEY_REUSED, 409",
+            "REQUEST_IN_PROGRESS, 409",
             "APPROVAL_VERSION_MISMATCH, 409",
             "APPROVAL_EXPIRED, 409",
             "REPORT_NOT_CONFIRMED, 409",
@@ -102,10 +104,10 @@ class BApiExceptionHandlerTest {
     }
 
     @Test
-    @DisplayName("오류 코드는 B가 쓰는 15개만 둔다")
+    @DisplayName("오류 코드는 B와 멱등 기반이 쓰는 17개만 둔다")
     void onlyBErrorCodes() {
         // 위 표의 행 수와 같아야 한다. 코드를 추가하면 표에도 함께 넣게 만든다
-        assertThat(Arrays.stream(ErrorCode.values()).map(Enum::name)).hasSize(15);
+        assertThat(Arrays.stream(ErrorCode.values()).map(Enum::name)).hasSize(17);
     }
 
     // ------------------------------------------------------------------ 오류 응답

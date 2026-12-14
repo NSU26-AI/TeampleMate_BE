@@ -179,6 +179,13 @@ class AuthFlowIntegrationTest {
     }
 
     @Test void corsAllowsOnlyConfiguredOriginAndHeaders() throws Exception {
+        mvc.perform(options("/api/v1/rooms").header("Origin", ORIGIN)
+                        .header("Access-Control-Request-Method", "POST")
+                        .header("Access-Control-Request-Headers", "Authorization,Content-Type,Idempotency-Key"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Allow-Origin", ORIGIN))
+                .andExpect(header().string("Access-Control-Allow-Headers",
+                        org.hamcrest.Matchers.containsString("Idempotency-Key")));
         mvc.perform(options("/api/v1/auth/refresh").header("Origin", ORIGIN)
                         .header("Access-Control-Request-Method", "POST").header("Access-Control-Request-Headers", "X-CSRF-Token"))
                 .andExpect(status().isOk()).andExpect(header().string("Access-Control-Allow-Origin", ORIGIN))
