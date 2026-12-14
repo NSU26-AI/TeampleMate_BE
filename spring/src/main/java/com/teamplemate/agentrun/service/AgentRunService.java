@@ -26,6 +26,7 @@ import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import java.time.Instant;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -130,11 +131,26 @@ public class AgentRunService {
     }
 
     /**
+     * AI 문맥을 만든다: 트리거에 맞는 제공자의 문맥에 서버의 현재 시각(nowAt)을 더한다.
+     *
+     * nowAt이 필요한 이유: AI 모델은 "지금"을 알 방법이 없는데, 재배분 투표의 closesAt이나 POSTPONE의 newDueAt은
+     * 지금보다 뒤여야 한다. 모델이 시각을 지어내 400이 나는 일을 막으려고 방 시계의 값을 항상 넣는다.
+     * 제공자가 없는 트리거(HOURLY)와 제공자가 예외를 던져 빈 맵으로 진행한 경우에도 들어간다.
+     * 제공자가 nowAt 키를 돌려줘도 이 값이 우선한다(덮어쓴다). 값은 Instant.toString(예 2026-12-14T11:00:00Z)이다.
+     */
+    private Map<String, String> contextOf(AgentRun run) {
+        // 제공자가 불변 맵을 돌려줄 수 있어 복사해서 쓴다
+        Map<String, String> context = new HashMap<>(providerContextOf(run));
+        context.put("nowAt", clock.roomNow(run.getRoomId()).toString());
+        return context;
+    }
+
+    /**
      * 트리거에 맞는 제공자로 AI 문맥을 만든다. 제공자가 없으면 빈 맵이다.
      * 제공자는 예외 대신 빈 맵을 돌려주는 것이 계약이지만, 예상 못 한 예외가 나도 claim 전체를 죽이지 않는다:
      * 문맥 없이도 에이전트가 도구로 조회할 수 있기 때문이다. 로그에는 클래스 이름만 남긴다(원문 노출 방지).
      */
-    private Map<String, String> contextOf(AgentRun run) {
+    private Map<String, String> providerContextOf(AgentRun run) {
         return contextProviders.stream()
                 .filter(provider -> provider.supports(run.getTriggerKind()))
                 .findFirst()

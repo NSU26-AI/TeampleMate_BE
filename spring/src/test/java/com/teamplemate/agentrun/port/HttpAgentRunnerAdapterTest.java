@@ -291,4 +291,40 @@ class HttpAgentRunnerAdapterTest {
 
         assertThat(logs.list).extracting(ILoggingEvent::getFormattedMessage).anyMatch(m -> m.contains("runId=1"));
     }
+
+    @Test
+    @DisplayName("401과 503은 실패 로그에 상태 코드 숫자만 남고 응답 본문은 남지 않는다")
+    void failureLogHasStatusCodeButNotBody() {
+        for (int s : new int[] {401, 503}) {
+            status = s;
+            responseBody = "{\"detail\":\"" + SECRET + "\"}";
+
+            assertUnavailable(adapter());
+
+            assertThat(logs.list).extracting(ILoggingEvent::getFormattedMessage)
+                    .anyMatch(m -> m.contains("runId=1") && m.contains("status=" + s));
+        }
+        assertThat(logs.list).extracting(ILoggingEvent::getFormattedMessage).noneMatch(m -> m.contains(SECRET));
+    }
+
+    @Test
+    @DisplayName("시간 초과는 로그에 예외 클래스 이름만 남는다")
+    void timeoutLogHasExceptionClassName() {
+        delayMillis = 1500;
+
+        assertUnavailable(new HttpAgentRunnerAdapter(
+                client("http://127.0.0.1:" + stub.getAddress().getPort(), Duration.ofMillis(300))));
+
+        assertThat(logs.list).extracting(ILoggingEvent::getFormattedMessage)
+                .anyMatch(m -> m.contains("runId=1") && m.contains("Exception"));
+    }
+
+    @Test
+    @DisplayName("Spring→AI 계약: context의 nowAt을 값 그대로 문자열로 보낸다")
+    void sendsNowAtInContext() {
+        adapter().run(launch(Map.of("nowAt", "2026-12-14T11:00:00Z")));
+
+        Map<String, Object> body = JsonPath.read(received.get(0).body(), "$");
+        assertThat(body).containsEntry("context", Map.of("nowAt", "2026-12-14T11:00:00Z"));
+    }
 }

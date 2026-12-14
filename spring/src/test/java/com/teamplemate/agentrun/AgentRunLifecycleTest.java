@@ -105,7 +105,7 @@ class AgentRunLifecycleTest {
     }
 
     @Test
-    @DisplayName("TEAM 실행의 RunLaunch는 threadId가 room:{roomId}이고 소유자가 없으며 context는 빈 맵이다")
+    @DisplayName("TEAM 실행의 RunLaunch는 threadId가 room:{roomId}이고 소유자가 없으며 context는 nowAt뿐이다")
     void teamLaunchCarriesRoomThread() {
         RunLaunch launch = runs.claim(RUN).orElseThrow();
 
@@ -117,7 +117,7 @@ class AgentRunLifecycleTest {
         assertThat(launch.privateMemberId()).isNull();
         // AI 체크포인트 규칙의 thread_id. 엔티티의 checkpointThreadId(room-1)와 다른 값이다
         assertThat(launch.threadId()).isEqualTo("room:1");
-        assertThat(launch.context()).isEmpty();
+        assertThat(launch.context()).containsOnlyKeys("nowAt");
     }
 
     @Test

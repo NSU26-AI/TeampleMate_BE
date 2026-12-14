@@ -8,7 +8,7 @@
  * 처리하지 않기 위해).
  *
  * 실패하면 원인 예외를 연결하지 않고 새 예외를 던진다. HTTP·JSON 예외 메시지에 context(답장 글 등)가
- * 들어 있을 수 있기 때문이다. 로그에는 실행 ID와 실패 종류만 남기고, 요청·응답 record는 toString에서
+ * 들어 있을 수 있기 때문이다. 로그에는 실행 ID와 실패 종류(상태 코드 숫자 또는 예외 클래스 이름)만 남기고, 요청·응답 record는 toString에서
  * 본문을 숨긴다(CLAUDE.md 7절).
  */
 package com.teamplemate.agentrun.port;
@@ -39,21 +39,29 @@ public class HttpAgentRunnerAdapter implements AgentRunnerPort {
 
     @Override
     public RunResult run(RunLaunch launch) {
+        // 로그에 남길 실패 설명. 상태 코드 숫자나 예외 클래스 이름만 담는다(본문·메시지는 값이 섞일 수 있어 제외)
         String failure;
         try {
+            // exchange 안에서 비정상 상태 코드를 여기에 적어 둔다(람다가 바깥 변수를 바꿀 수 없어 배열을 쓴다)
+            String[] statusFailure = new String[1];
             // exchange: 상태 코드를 직접 본다. 200만 성공이고 202 같은 다른 2xx도 실패다.
             Reply reply = ai.post()
                     .uri(PATH)
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(Request.from(launch))
-                    .exchange((request, response) -> response.getStatusCode().isSameCodeAs(HttpStatus.OK)
-                            ? response.bodyTo(Reply.class)
-                            : null);
+                    .exchange((request, response) -> {
+                        if (response.getStatusCode().isSameCodeAs(HttpStatus.OK)) {
+                            return response.bodyTo(Reply.class);
+                        }
+                        // 401(토큰), 422(요청 거절), 503(AI 서버 불가)을 구분할 수 있게 숫자만 남기고 본문은 읽지 않는다
+                        statusFailure[0] = "status=" + response.getStatusCode().value();
+                        return null;
+                    });
             RunOutcome outcome = reply == null ? null : toOutcome(reply.stopReason());
             if (outcome != null) {
                 return new RunResult(outcome);
             }
-            failure = "200이 아니거나 알 수 없는 응답";
+            failure = statusFailure[0] != null ? statusFailure[0] : "200이지만 알 수 없는 응답";
         } catch (RuntimeException e) {
             // 연결 실패, 시간 초과, 읽을 수 없는 본문
             failure = e.getClass().getSimpleName();

@@ -218,7 +218,7 @@ class TriggerContextTest {
 
         RunLaunch launch = runs.claim(runId).orElseThrow();
 
-        assertThat(launch.context()).containsOnlyKeys("replyMessageId", "replyText", "taskId", "memberId");
+        assertThat(launch.context()).containsOnlyKeys("replyMessageId", "replyText", "taskId", "memberId", "nowAt");
         assertThat(launch.context()).containsEntry("replyText", "거의 다 했어요")
                 .containsEntry("taskId", String.valueOf(taskId));
     }
@@ -233,30 +233,32 @@ class TriggerContextTest {
 
         RunLaunch launch = runs.claim(runId).orElseThrow();
 
-        assertThat(launch.context()).containsOnlyKeys("taskId", "memberId");
+        assertThat(launch.context()).containsOnlyKeys("taskId", "memberId", "nowAt");
         assertThat(launch.context()).containsEntry("taskId", String.valueOf(taskId))
                 .containsEntry("memberId", String.valueOf(MATE));
     }
 
     @Test
-    @DisplayName("지원하는 제공자가 없는 트리거(HOURLY)는 claim의 context가 빈 맵이다")
+    @DisplayName("지원하는 제공자가 없는 트리거(HOURLY)는 claim의 context는 nowAt뿐이다")
     void claimWithoutProviderGivesEmptyContext() {
         long runId = runs.start(ROOM, TriggerType.HOURLY, "2026-12-14T00:00:00Z");
 
         RunLaunch launch = runs.claim(runId).orElseThrow();
 
-        assertThat(launch.context()).isEmpty();
+        // 제공자가 만들 문맥이 없어도 서버 현재 시각(nowAt)은 항상 들어간다
+        assertThat(launch.context()).containsOnlyKeys("nowAt");
     }
 
     @Test
-    @DisplayName("PRIVATE 메시지 ID를 키로 가진 REPLY 실행도 claim의 context가 빈 맵이다(고충 원문 차단)")
+    @DisplayName("PRIVATE 메시지 ID를 키로 가진 REPLY 실행도 claim의 context는 nowAt뿐이다(고충 원문 차단)")
     void claimWithPrivateMessageKeyGivesEmptyContext() {
         long privateMessage = insertMessage(ROOM, "PRIVATE", MATE, MATE, "CHAT", SECRET);
         long runId = runs.start(ROOM, TriggerType.REPLY, String.valueOf(privateMessage));
 
         RunLaunch launch = runs.claim(runId).orElseThrow();
 
-        assertThat(launch.context()).isEmpty();
+        // 제공자가 만들 문맥이 없어도 서버 현재 시각(nowAt)은 항상 들어간다
+        assertThat(launch.context()).containsOnlyKeys("nowAt");
     }
 
     // 모든 제공자 구현이 같은 계약을 따르는지 보는 데 쓰는 타입 확인(컴파일 시점에 인터페이스를 고정한다)
