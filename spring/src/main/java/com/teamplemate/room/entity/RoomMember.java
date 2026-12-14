@@ -1,0 +1,36 @@
+package com.teamplemate.room.entity;
+
+import com.teamplemate.shared.entity.BaseEntity;
+import jakarta.persistence.*;
+import java.time.Instant;
+
+@Entity
+@Table(name = "room_members")
+public class RoomMember extends BaseEntity {
+    public enum Role { OWNER, MEMBER }
+    public enum Status { ACTIVE, LEFT }
+
+    @Column(name = "room_id", nullable = false) private long roomId;
+    @Column(name = "user_id", nullable = false) private long userId;
+    @Column(nullable = false, length = 10) private String nickname;
+    @Enumerated(EnumType.STRING) @Column(nullable = false, length = 20) private Role role;
+    @Enumerated(EnumType.STRING) @Column(nullable = false, length = 20) private Status status;
+    @Column(name = "schedule_consent_at", nullable = false) private Instant scheduleConsentAt;
+    @Column(name = "contribution_notice_at", nullable = false) private Instant contributionNoticeAt;
+    @Column(name = "joined_at", nullable = false) private Instant joinedAt;
+
+    protected RoomMember() { }
+
+    public static RoomMember owner(long roomId, long userId, String nickname, Instant consentedAt) {
+        RoomMember member = new RoomMember();
+        member.roomId = roomId;
+        member.userId = userId;
+        member.nickname = nickname;
+        member.role = Role.OWNER;
+        member.status = Status.ACTIVE;
+        member.scheduleConsentAt = consentedAt;
+        member.contributionNoticeAt = consentedAt;
+        member.joinedAt = consentedAt;
+        return member;
+    }
+}
