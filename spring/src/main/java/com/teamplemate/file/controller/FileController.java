@@ -2,6 +2,12 @@ package com.teamplemate.file.controller;
 
 import com.teamplemate.file.dto.FileResponse;
 import com.teamplemate.file.service.TimetableUploadService;
+import com.teamplemate.file.service.FileContentService;
+import java.nio.charset.StandardCharsets;
+import org.springframework.core.io.InputStreamResource;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import com.teamplemate.shared.error.ApiException;
 import com.teamplemate.shared.error.ErrorCode;
 import java.util.Set;
@@ -17,7 +23,23 @@ import org.springframework.web.util.WebUtils;
 @RequestMapping("/api/v1/files")
 public class FileController {
     private final TimetableUploadService uploads;
-    public FileController(TimetableUploadService uploads) { this.uploads = uploads; }
+    private final FileContentService contents;
+    public FileController(TimetableUploadService uploads, FileContentService contents) {
+        this.uploads = uploads;
+        this.contents = contents;
+    }
+
+    @GetMapping("/{fileId}/content")
+    public ResponseEntity<InputStreamResource> content(@AuthenticationPrincipal Jwt jwt,
+            @PathVariable String fileId, HttpServletRequest request) {
+        var metadata = contents.metadata(Long.parseLong(jwt.getSubject()), fileId);
+        var response = ResponseEntity.ok().contentType(MediaType.APPLICATION_OCTET_STREAM)
+                .contentLength(metadata.sizeBytes()).header(HttpHeaders.CONTENT_DISPOSITION,
+                        ContentDisposition.attachment().filename(metadata.name(), StandardCharsets.UTF_8).build().toString());
+        if ("HEAD".equals(request.getMethod())) return response.build();
+        var object = contents.open(metadata);
+        return response.body(new InputStreamResource(object.stream(), "private file content"));
+    }
 
     @PostMapping
     public ResponseEntity<FileResponse> upload(@AuthenticationPrincipal Jwt jwt,

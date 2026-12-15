@@ -1,4 +1,4 @@
-"""팀 매니저 도구의 인자 모델 11개.
+"""팀 매니저 도구의 인자 모델 13개(고충 3개, 회의 2개 포함).
 
 각 모델은 Spring 도구 요청 DTO(/internal/v1/tools/{name})와 필드 이름·제약이 같다.
 재배분 투표만 모델에게는 vote 겹 없이 보여 주고, 직렬화할 때 Spring 모양으로 감싼다.
@@ -301,3 +301,26 @@ class SendPrivateMessageArgs(_ToolArgs):
 
 class CreateRuleVoteArgs(_ToolArgs):
     """승인된 팀 규칙 제안으로 투표를 연다. 어느 제안인지는 정해져 있어 넣지 않는다."""
+
+
+# ---------- 회의 도구 (A096·A097, #91) ----------
+# 등록부에는 올라 있지만 어떤 트리거에도 아직 허용되지 않았다(트리거 결정은 이슈 #66).
+# roomId·runId는 SpringToolClient가 채우므로 여기에 없다.
+
+
+class GetAttendanceStatsArgs(_ToolArgs):
+    """기간 안 회의의 지각·미체크 출석 통계를 조회한다. 멤버별 수치는 돌아오지 않는다."""
+
+    # Python 예약어 from은 필드 이름으로 못 쓰므로 from_로 두고 alias "from"으로 받고 내보낸다
+    # (Spring 요청 본문 키는 from, to). populate_by_name은 켜지 않아 alias만 허용한다
+    from_: _AwareTime = Field(
+        alias="from", description="조회 시작 시각. 시간대 offset을 포함한 ISO 8601")
+    to: _AwareTime = Field(description="조회 끝 시각. 시간대 offset을 포함한 ISO 8601")
+
+
+class SearchMemoryArgs(_ToolArgs):
+    """지난 회의에서 확정된 결정과 그 근거 발언을 검색한다."""
+
+    query: str = Field(min_length=1, description="찾을 내용을 적은 검색 문장")
+    limit: int | None = Field(
+        default=None, ge=1, le=10, description="가져올 결과 수(1~10, 생략하면 5)")

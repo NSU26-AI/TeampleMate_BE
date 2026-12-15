@@ -8,7 +8,8 @@ pytest는 이 파일을 수집하지 않는다. 이유: testpaths가 tests/ 뿐�
 
 무엇이 진짜이고 무엇이 가짜인가
     진짜  LLMClient(ai/.env의 GEMINI_API_KEY, MODEL_ID, temperature 0), 팀 매니저 그래프·노드,
-          ComplaintExecute, SpringToolClient(HTTP 계층까지), 프롬프트 team_manager.v2
+          ComplaintExecute, SpringToolClient(HTTP 계층까지),
+          서버가 쓰는 버전의 team_manager 프롬프트(TEAM_MANAGER_PROMPT_VERSION)
     가짜  Spring 서버. httpx.MockTransport가 고정 응답을 돌려주고 요청을 기록한다.
           체크포인트는 InMemorySaver(PostgreSQL 없이).
 
@@ -41,7 +42,11 @@ from app.config import Settings
 from app.deps import _genai_client
 from app.graphs.thread import complaint_thread_id
 from app.llm.client import ExtractionFailedError, LLMClient
-from app.nodes.team_manager import resume_team_manager, run_team_manager
+from app.nodes.team_manager import (
+    TEAM_MANAGER_PROMPT_VERSION,
+    resume_team_manager,
+    run_team_manager,
+)
 from app.prompts import load_prompt
 from app.schemas.run import RunRequest
 from app.tools.client import SpringToolClient
@@ -159,7 +164,7 @@ async def run_once(index: int, make_llm: Any, retries: list[int]) -> dict[str, A
     saver = InMemorySaver()
     # LLMClient는 429·503 재시도를 객체당 한 번만 한다. 실제 서버는 요청마다 새로 만드므로 실행마다 새로 만든다
     watched = WatchedLLM(make_llm())
-    prompt = load_prompt("team_manager", 2)
+    prompt = load_prompt("team_manager", TEAM_MANAGER_PROMPT_VERSION)
     run_id = str(1000 + index)
     record: dict[str, Any] = {"run": index + 1, "error": None, "retried": False}
     retries_before = retries[0]
@@ -256,7 +261,7 @@ def build_report(records: list[dict[str, Any]], model_id: str, aborted: str | No
                        f"stop={sig[1]}/{sig[2]}, error={sig[3]}")
     lines = [
         "# COMPLAINT_BATCH 재현성 평가 (진짜 Gemini, 가짜 Spring)", "",
-        f"- 모델: {model_id}, temperature 0, 프롬프트 team_manager.v2, 완료 실행 {len(records)}/{REPEAT}",
+        f"- 모델: {model_id}, temperature 0, 프롬프트 team_manager.v{TEAM_MANAGER_PROMPT_VERSION}, 완료 실행 {len(records)}/{REPEAT}",
     ]
     if aborted:
         lines.append(f"- 중단: {aborted}")

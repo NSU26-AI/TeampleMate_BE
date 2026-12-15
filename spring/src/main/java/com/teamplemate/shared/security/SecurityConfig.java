@@ -60,9 +60,9 @@ public class SecurityConfig {
     @Bean CorsConfigurationSource corsConfigurationSource(AuthProperties properties) {
         var config = new CorsConfiguration();
         config.setAllowedOrigins(List.of(properties.frontendOrigin().toString()));
-        config.setAllowedMethods(List.of("GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"));
+        config.setAllowedMethods(List.of("GET", "HEAD", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"));
         config.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-CSRF-Token", "Idempotency-Key"));
-        config.setExposedHeaders(List.of("X-Request-Id"));
+        config.setExposedHeaders(List.of("X-Request-Id", "Content-Disposition"));
         config.setAllowCredentials(true);
         var source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/api/**", config);

@@ -176,6 +176,7 @@ class RoomPortAdapter implements RoomPort {
 - B 외부 API의 JWT·활성 멤버 확인은 [방 멤버 권한 안내](ROOM_ACCESS.md)를 따른다.
 - 팀원 목록 A024의 반환 범위·역량·검증 방법은 [팀원 목록 안내](ROOM_MEMBERS.md)를 따른다.
 - 시간표 PNG·JPEG 업로드(A008 TIMETABLE)의 설정과 검증은 [Spring 실행 안내](spring/README.md#시간표-이미지-업로드)를 따른다.
+- 본인 시간표 원본 다운로드(A009 TIMETABLE)의 권한과 스트림 검증은 [Spring 실행 안내](spring/README.md#본인-시간표-원본-다운로드)를 따른다.
 - `version`이 다르면 409, 타인의 비공개 자원은 404
 - 엔티티를 직접 직렬화하지 않고, 고충 연결 정보·검토 원문·저장 경로는 팀 응답에 넣지 않습니다.
 

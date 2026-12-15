@@ -14,6 +14,13 @@ public final class FakeAssigneeCandidatePort implements AssigneeCandidatePort {
 
     private final Map<Long, List<AssigneeProfile>> profiles = new HashMap<>();
     private final List<Call> calls = new ArrayList<>();
+    // true면 운영의 UnavailableAssigneeCandidateAdapter처럼 항상 DEPENDENCY_UNAVAILABLE을 던진다
+    private boolean unavailable;
+
+    /** A 도메인 어댑터가 아직 없는 운영 구성을 흉내 낸다(항상 503). */
+    public void setUnavailable(boolean value) {
+        this.unavailable = value;
+    }
 
     public void setProfiles(long roomId, List<AssigneeProfile> values) {
         profiles.put(roomId, List.copyOf(values));
@@ -22,6 +29,9 @@ public final class FakeAssigneeCandidatePort implements AssigneeCandidatePort {
     @Override
     public List<AssigneeProfile> findActiveProfiles(long roomId, Instant until) {
         calls.add(new Call(roomId, until));
+        if (unavailable) {
+            throw new com.teamplemate.shared.error.ApiException(com.teamplemate.shared.error.ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
         // 넣지 않은 방은 후보가 없는 방으로 본다.
         return profiles.getOrDefault(roomId, List.of());
     }
@@ -34,5 +44,6 @@ public final class FakeAssigneeCandidatePort implements AssigneeCandidatePort {
     public void clear() {
         profiles.clear();
         calls.clear();
+        unavailable = false;
     }
 }

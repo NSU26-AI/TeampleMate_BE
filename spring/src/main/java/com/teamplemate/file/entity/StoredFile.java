@@ -32,4 +32,21 @@ public class StoredFile extends BaseEntity {
         file.state = State.UPLOADED;
         return file;
     }
+
+    /** 회의 녹음. 시간표와 달리 방에 속하므로 room_id가 필수다(files 테이블 CHECK). */
+    public static StoredFile recording(long userId, long roomId, String key, String name, String mime, long size) {
+        StoredFile file = timetable(userId, key, name, mime, size);
+        file.kind = Kind.RECORDING;
+        file.roomId = roomId;
+        return file;
+    }
+
+    public Kind kind() { return kind; }
+    /** 내부 전용: R2 객체 키. 공개 API 응답에 절대 넣지 않는다(presigned URL 발급 등 서버 내부에서만 쓴다). */
+    public String storageKey() { return storageKey; }
+    public String originalName() { return originalName; }
+    public long sizeBytes() { return sizeBytes; }
+    public boolean availableAt(Instant now) {
+        return state != State.REJECTED && (retentionUntil == null || retentionUntil.isAfter(now));
+    }
 }

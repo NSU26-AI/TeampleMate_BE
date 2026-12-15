@@ -1,4 +1,4 @@
-"""팀 매니저가 쓸 수 있는 도구 11개와 트리거별 허용 목록.
+"""팀 매니저가 쓸 수 있는 등록 도구 13개와 트리거별 허용 목록.
 
 흐름: 그래프가 실행을 시작할 때 tools_for(trigger)로 그 트리거에 허용된 ToolSpec만 골라
 LLM에 노출한다(ai.md 3절: 16개를 모두 주지 않는다). 허용되지 않은 도구는 모델이 이름을
@@ -8,13 +8,17 @@ LLM에 노출한다(ai.md 3절: 16개를 모두 주지 않는다). 허용되지 
 둔다. 고충 접수 직후의 다른 실행에서 규칙 투표를 열 수 없어야 한다(CLAUDE.md 7절). 이 3개 중
 review_proposal은 Spring 도구 API가 아니라 app/tools/complaint.py가 A106·A107로 나눠 부른다.
 
-범위 밖: A 소유 도구 6개(get_room_status 등)는 이 등록부에 넣지 않는다. 쓰기 여부(is_write)는 Spring @AgentTool(write=...)와 같아야 하며
+회의 도구 2개(get_attendance_stats, search_memory)는 #91에서 등록만 했고 어떤 트리거에도 아직
+허용되지 않았다. 허용 목록·프롬프트를 바꾸면 ai-eval 재검증이 필요하므로 트리거 결정은 이슈 #66에서 한다.
+
+범위 밖: 나머지 A 소유 도구 4개(get_room_status 등)는 이 등록부에 넣지 않는다. 쓰기 여부(is_write)는 Spring @AgentTool(write=...)와 같아야 하며
 도구 8회·쓰기 3회 한도를 세는 기준이다.
 """
 
 from app.schemas.tools import (
     CreateReassignVoteArgs,
     CreateRuleVoteArgs,
+    GetAttendanceStatsArgs,
     GetMemberWorkloadArgs,
     GetTaskDetailArgs,
     ListRiskyTasksArgs,
@@ -22,6 +26,7 @@ from app.schemas.tools import (
     RankAssigneesArgs,
     ReviewProposalArgs,
     SaveReplyClassArgs,
+    SearchMemoryArgs,
     SendMessageArgs,
     SendPrivateMessageArgs,
 )
@@ -79,6 +84,13 @@ TOOLS: dict[str, ToolSpec] = dict([
     _spec("create_rule_vote",
           "제보자가 승인한 규칙 제안으로 팀 투표를 연다. 승인되었다는 안내를 받은 뒤에 쓴다.",
           CreateRuleVoteArgs, True),
+    # 회의 도구(#91): 등록만 됐고 TRIGGER_TOOLS에는 없다. 조회 전용이라 쓰기 3회에 들지 않는다
+    _spec("get_attendance_stats",
+          "기간 안 회의의 지각·미체크 출석 통계를 조회한다(멤버별 수치 없음).",
+          GetAttendanceStatsArgs, False),
+    _spec("search_memory",
+          "지난 회의의 확정된 결정과 근거 발언을 검색한다.",
+          SearchMemoryArgs, False),
 ])
 
 # 트리거 -> 허용 도구 이름. 순서는 모델에 노출하는 순서다
@@ -92,6 +104,11 @@ TRIGGER_TOOLS: dict[str, tuple[str, ...]] = {
     ),
     # 담당 제안 거절: 다른 후보를 찾아 다시 제안한다. 메시지·투표는 보이지 않는다
     "ASSIGNMENT_REJECTED": (
+        "get_task_detail", "rank_assignees", "get_member_workload", "propose_assignee",
+    ),
+    # 회의 정리 후(회의록 확정, #85): 담당 제안이 필요한 할 일에 후보를 제안한다. 메시지·투표는 없다.
+    # 프롬프트 v3는 rank_assignees와 propose_assignee만 쓰게 한다(할 일 3건이면 6회로 도구 8회 한도 안)
+    "MINUTES_READY": (
         "get_task_detail", "rank_assignees", "get_member_workload", "propose_assignee",
     ),
     # 고충 처리: 데이터 확인 → 규칙 초안 검토 → 본인 답장 또는 (승인 뒤) 투표. 팀 메시지는 없다

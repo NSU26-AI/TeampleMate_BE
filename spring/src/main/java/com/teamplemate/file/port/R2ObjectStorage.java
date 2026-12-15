@@ -18,15 +18,39 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.retries.StandardRetryStrategy;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3Configuration;
+import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 
 @Component
 public class R2ObjectStorage implements ObjectStoragePort {
     private final R2Properties properties;
+    /** presigned URL 최대 유효 시간. AI 서버가 곧바로 내려받는 용도라 길 필요가 없다. */
+    static final Duration MAX_PRESIGN_TTL = Duration.ofHours(1);
     private S3Client client;
+    private S3Presigner presigner;
 
     @Autowired
     public R2ObjectStorage(R2Properties properties) { this.properties = properties; }
     R2ObjectStorage(R2Properties properties, S3Client client) { this.properties = properties; this.client = client; }
+    R2ObjectStorage(R2Properties properties, S3Client client, S3Presigner presigner) {
+        this.properties = properties; this.client = client; this.presigner = presigner;
+    }
+
+    private synchronized S3Presigner presigner() {
+        properties.requireConfigured();
+        if (presigner == null) presigner = buildPresigner(properties,
+                URI.create("https://" + properties.accountId() + ".r2.cloudflarestorage.com"));
+        return presigner;
+    }
+
+    /** 서명은 로컬에서 계산하므로 네트워크를 쓰지 않는다. 클라이언트와 같은 endpoint·path-style·region 설정을 쓴다. */
+    static S3Presigner buildPresigner(R2Properties properties, URI endpoint) {
+        properties.requireConfigured();
+        return S3Presigner.builder().endpointOverride(endpoint).region(Region.of("auto"))
+                .credentialsProvider(StaticCredentialsProvider.create(
+                        AwsBasicCredentials.create(properties.accessKeyId(), properties.secretAccessKey())))
+                .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build())
+                .build();
+    }
 
     private synchronized S3Client client() {
         properties.requireConfigured();
@@ -67,6 +91,37 @@ public class R2ObjectStorage implements ObjectStoragePort {
         catch (SdkException | IllegalArgumentException ex) { throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE); }
     }
 
+    @Override
+    public String presignGet(String key, Duration ttl) {
+        if (ttl == null || ttl.isZero() || ttl.isNegative() || ttl.compareTo(MAX_PRESIGN_TTL) > 0) {
+            throw new IllegalArgumentException("presigned URL 유효 시간은 1시간 이하의 양수여야 합니다.");
+        }
+        try {
+            return presigner().presignGetObject(r -> r.signatureDuration(ttl)
+                    .getObjectRequest(g -> g.bucket(properties.bucket()).key(key))).url().toString();
+        } catch (SdkException ex) {
+            throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
+    }
+
+    @Override
+    public StoredObject open(String key) {
+        try {
+            var response = client().getObject(b -> b.bucket(properties.bucket()).key(key));
+            Long size = response.response().contentLength();
+            if (size == null || size < 0) {
+                response.abort();
+                throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+            }
+            return new StoredObject(new ObjectReadStream(response, size), size);
+        } catch (SdkException | IllegalArgumentException ex) {
+            throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
+    }
+
     @PreDestroy
-    public synchronized void close() { if (client != null) client.close(); }
+    public synchronized void close() {
+        if (client != null) client.close();
+        if (presigner != null) presigner.close();
+    }
 }
