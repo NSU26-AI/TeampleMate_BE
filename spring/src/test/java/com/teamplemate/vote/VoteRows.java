@@ -12,7 +12,7 @@ final class VoteRows {
 
     /** 투표·방 관련 테이블을 비운다. 다른 테스트가 남긴 행과 섞이지 않게 한다. */
     static void clear(JdbcTemplate jdbc) {
-        jdbc.execute("truncate table ballots, vote_eligible_members, vote_options, votes, messages, agent_steps, "
+        jdbc.execute("truncate table rule_proposals, proposal_reviews, proposal_approvals, complaints, ballots, vote_eligible_members, vote_options, votes, messages, agent_steps, "
                 + "agent_runs, task_events, task_steps, task_assignments, tasks, rooms, room_members, users "
                 + "restart identity cascade");
     }
@@ -46,9 +46,24 @@ final class VoteRows {
     }
 
     static long task(JdbcTemplate jdbc, long roomId, String title) {
-        return jdbc.queryForObject("insert into tasks (room_id, title, required_skills, estimated_minutes, due_at, "
+        long taskId = jdbc.queryForObject("insert into tasks (room_id, title, required_skills, estimated_minutes, due_at, "
                 + "status, source, is_active, version, created_at, updated_at) values (?, ?, '[]'::jsonb, 60, "
                 + "now() + interval '1 day', 'TODO', 'MANUAL', true, 1, now(), now()) returning id", Long.class,
                 roomId, title);
+        // 업무는 단계가 최소 1개다(ERD 4절). 조회가 단계 수로 진행률을 계산한다
+        jdbc.update("insert into task_steps (task_id, text, position, created_at, updated_at) "
+                + "values (?, '초안', 0, now(), now())", taskId);
+        return taskId;
+    }
+
+    /** 규칙 투표가 가리킬 데이터 패턴 제안 한 건(agent_runs 포함). */
+    static long proposal(JdbcTemplate jdbc, long roomId) {
+        long runId = jdbc.queryForObject("insert into agent_runs (room_id, trigger_kind, trigger_key, status, "
+                + "visibility, checkpoint_thread_id, created_at, updated_at) values (?, 'HOURLY', gen_random_uuid()::text, 'SUCCEEDED', "
+                + "'TEAM', 'seed', now(), now()) returning id", Long.class, roomId);
+        return jdbc.queryForObject("insert into rule_proposals (room_id, source, agent_run_id, version, text, "
+                + "options, content_hash, status, evidence_snapshot, created_at, updated_at) values (?, "
+                + "'DATA_PATTERN', ?, 1, '규칙', '[\"찬성\",\"반대\"]'::jsonb, repeat('a', 64), 'REVIEW_PASSED', "
+                + "'{}'::jsonb, now(), now()) returning id", Long.class, roomId, runId);
     }
 }

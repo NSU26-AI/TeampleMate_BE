@@ -384,6 +384,9 @@ class RuleProposalApiTest {
         Map<String, Object> noEvidenceIds = draft(run, complaint);
         noEvidenceIds.remove("evidenceIds");
         bodies.add(noEvidenceIds);
+        // 문구와 선택지는 투표 제목·선택지(varchar 300)가 되므로 301자는 받지 않는다
+        bodies.add(with(draft(run, complaint), "text", "가".repeat(301)));
+        bodies.add(with(draft(run, complaint), "options", List.of("찬성", "가".repeat(301))));
 
         for (Map<String, Object> body : bodies) {
             assertError(propose(body), 400, "VALIDATION_ERROR");

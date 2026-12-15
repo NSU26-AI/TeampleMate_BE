@@ -51,7 +51,7 @@ public record ReassignVoteRequest(
      * action은 문자열로 받는다. 재배분에 쓸 수 없는 값(ADOPT_RULE 포함)도 서비스에서 400이 된다.
      */
     public record Option(
-            @NotBlank String label,
+            @NotBlank @Size(max = 300) String label,
             @NotNull String action,
             @JsonDeserialize(using = StrictJson.IsoDateTime.class) OffsetDateTime newDueAt,
             @Pattern(regexp = ID) String targetMemberId,
