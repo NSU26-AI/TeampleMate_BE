@@ -51,6 +51,8 @@ class RecordingPipelineTest {
     @Autowired
     private RecordingPipeline pipeline;
     @Autowired
+    private com.teamplemate.meeting.service.MinutesDraftWriter writer;
+    @Autowired
     private FakeMeetingJobPort jobs;
     @Autowired
     private FakeAiMeetingClient ai;
@@ -61,6 +63,7 @@ class RecordingPipelineTest {
 
     private final ListAppender<ILoggingEvent> logs = new ListAppender<>();
     private long roomId;
+    private long ownerMember;
     private long meetingId;
     private long fileId;
     private long jobId;
@@ -74,6 +77,7 @@ class RecordingPipelineTest {
         names.clear();
         roomId = VoteRows.room(jdbc);
         long owner = VoteRows.owner(jdbc, roomId);
+        ownerMember = owner;
         meetingId = creation.createScheduled(roomId, STARTS, ENDS, List.of(owner));
         fileId = MeetingTestRows.file(jdbc, MeetingTestRows.userIdOf(jdbc, owner), roomId, "RECORDING");
         clock.setRoomNow(roomId, ENDS.plusSeconds(60));
@@ -237,6 +241,60 @@ class RecordingPipelineTest {
         assertThat(ai.extractNicknames).isEmpty();
         assertThat(jdbc.queryForObject("select count(*) from meeting_minutes where meeting_id = ?", Integer.class,
                 meetingId)).isZero();
+        assertThat(jdbc.queryForObject("select status from meetings where id = ?", String.class, meetingId))
+                .isEqualTo("SCHEDULED");
+    }
+
+    @Test
+    @DisplayName("정리기가 이미 회의를 SCHEDULED로 되돌린 뒤 늦게 실행된 파이프라인은 AI를 부르지 않고 회의록을 쓰지 않으며 작업만 INVALID_STATE로 닫는다")
+    void lateRunAfterRevertDoesNothing() {
+        jdbc.update("update meetings set status = 'SCHEDULED' where id = ?", meetingId);
+
+        pipeline.execute(jobId, meetingId, roomId, fileId);
+
+        assertThat(jobs.job(jobId).status).isEqualTo("FAILED");
+        assertThat(jobs.job(jobId).errorCode).isEqualTo("INVALID_STATE");
+        assertThat(ai.transcribeUrls).isEmpty();
+        assertThat(jdbc.queryForObject("select count(*) from meeting_minutes where meeting_id = ?", Integer.class,
+                meetingId)).isZero();
+        assertThat(jdbc.queryForObject("select status from meetings where id = ?", String.class, meetingId))
+                .isEqualTo("SCHEDULED");
+    }
+
+    @Test
+    @DisplayName("다른 녹음으로 새 정리가 시작된 회의(PROCESSING, 다른 파일)는 옛 파이프라인이 건드리지 않고, 새 작업의 PROCESSING도 되돌리지 않는다")
+    void staleRunDoesNotTouchNewerRun() {
+        long otherFile = MeetingTestRows.file(jdbc, MeetingTestRows.userIdOf(jdbc, ownerMember), roomId, "RECORDING");
+        jdbc.update("update meetings set recording_file_id = ? where id = ?", otherFile, meetingId);
+
+        pipeline.execute(jobId, meetingId, roomId, fileId);
+
+        assertThat(jobs.job(jobId).errorCode).isEqualTo("INVALID_STATE");
+        assertThat(ai.transcribeUrls).isEmpty();
+        assertThat(jdbc.queryForObject("select status from meetings where id = ?", String.class, meetingId))
+                .isEqualTo("PROCESSING");
+    }
+
+    @Test
+    @DisplayName("저장 단계(write)도 PROCESSING·같은 녹음이 아니면 INVALID_STATE로 거절하고 아무것도 쓰지 않으며, 실패 복구(revert)는 다른 녹음의 PROCESSING을 되돌리지 않는다")
+    void writerAndRevertCheckRecordingFile() {
+        long otherFile = fileId + 999;
+        var transcript = ai.transcribe("u");
+        var extracted = ai.extract(transcript.utterances(), List.of());
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () -> writer.write(meetingId, roomId, otherFile, transcript, extracted))
+                .isInstanceOf(com.teamplemate.shared.error.ApiException.class);
+        writer.revert(meetingId, otherFile);
+
+        assertThat(jdbc.queryForObject("select count(*) from meeting_minutes where meeting_id = ?", Integer.class,
+                meetingId)).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from utterances where meeting_id = ?", Integer.class,
+                meetingId)).isZero();
+        assertThat(jdbc.queryForObject("select status from meetings where id = ?", String.class, meetingId))
+                .isEqualTo("PROCESSING");
+        // 같은 녹음이면 되돌린다
+        writer.revert(meetingId, fileId);
         assertThat(jdbc.queryForObject("select status from meetings where id = ?", String.class, meetingId))
                 .isEqualTo("SCHEDULED");
     }

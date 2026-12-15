@@ -59,13 +59,18 @@ public class MinutesDraftWriter {
     /**
      * 정리 결과를 저장하고 회의를 COMPLETED로 바꾼다.
      *
-     * @throws ApiException INVALID_STATE: 이미 회의록이 있거나(재처리가 덮어쓰지 않는다) 회의가 PROCESSING이 아닐 때,
+     * @param fileId 이 정리가 시작된 녹음 파일. 회의의 현재 녹음과 다르면 다른 작업이 이어받은 것이라 쓰지 않는다
+     * @throws ApiException INVALID_STATE: 이미 회의록이 있거나(재처리가 덮어쓰지 않는다), 회의가 PROCESSING이 아니거나,
+     *                      회의의 녹음 파일이 fileId와 다를 때(정리기가 되돌렸거나 새 작업이 시작된 경우),
      *                      RESOURCE_NOT_FOUND: 이 방의 회의가 아닐 때
      */
     @Transactional
-    public void write(long meetingId, long roomId, Transcript transcript, ExtractedMinutes extracted) {
+    public void write(long meetingId, long roomId, long fileId, Transcript transcript, ExtractedMinutes extracted) {
         Meeting meeting = meetings.findByIdAndRoomId(meetingId, roomId)
                 .orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
+        if (!isProcessingFor(meeting, fileId)) {
+            throw new ApiException(ErrorCode.INVALID_STATE);
+        }
         // 회의록은 회의마다 하나다(DB UNIQUE). 사람이 이미 고친 회의록을 AI 결과로 덮어쓰지 않으려고 먼저 막는다
         if (minutes.existsByMeetingId(meetingId)) {
             throw new ApiException(ErrorCode.INVALID_STATE);
@@ -98,13 +103,28 @@ public class MinutesDraftWriter {
     }
 
     /**
-     * 정리가 실패했을 때 회의를 SCHEDULED로 되돌린다. 이미 PROCESSING이 아니면(완료됐거나 다른 사정) 건드리지 않는다.
+     * 정리가 실패했을 때 회의를 SCHEDULED로 되돌린다. PROCESSING이 아니거나(완료됐거나 다른 사정), 회의의 녹음 파일이
+     * fileId와 다르면(이미 정리기가 되돌린 뒤 다른 녹음으로 새 정리가 시작된 경우) 건드리지 않는다. 늦게 끝난 옛 작업이
+     * 새 작업의 PROCESSING을 되돌리면 안 되기 때문이다.
      * 새 트랜잭션이다: 실행기 거절처럼 호출자가 방금 커밋이 끝난 트랜잭션 안에서 부르는 경우에도 안전하다.
      */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void revert(long meetingId) {
-        meetings.findById(meetingId).filter(m -> m.getStatus() == MeetingStatus.PROCESSING)
-                .ifPresent(Meeting::failProcessing);
+    public void revert(long meetingId, long fileId) {
+        meetings.findById(meetingId).filter(m -> isProcessingFor(m, fileId)).ifPresent(Meeting::failProcessing);
+    }
+
+    /**
+     * 파이프라인이 시작할 때 쓰는 확인. 회의가 PROCESSING이고 이 녹음(fileId)으로 정리 중일 때만 true다.
+     * 아니면 정리기가 이미 되돌렸거나 다른 작업이 이어받은 것이라 이 실행은 아무것도 하지 않아야 한다.
+     */
+    @Transactional(readOnly = true)
+    public boolean isCurrentRun(long meetingId, long fileId) {
+        return meetings.findById(meetingId).filter(m -> isProcessingFor(m, fileId)).isPresent();
+    }
+
+    // 회의가 PROCESSING이면서 이 녹음 파일로 정리 중인가
+    private static boolean isProcessingFor(Meeting meeting, long fileId) {
+        return meeting.getStatus() == MeetingStatus.PROCESSING && Long.valueOf(fileId).equals(meeting.getRecordingFileId());
     }
 
     // AI가 모르는 결정 상태를 주면 그 결정만 미결(DEFERRED)로 둔다. 작업 전체를 실패시키지 않는다

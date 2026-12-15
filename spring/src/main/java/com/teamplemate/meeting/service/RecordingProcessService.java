@@ -126,7 +126,7 @@ public class RecordingProcessService {
             log.warn("회의 정리 제출 실패 jobId={} meetingId={} error={}", jobId, meetingId, e.getClass().getSimpleName());
             // afterCommit 콜백은 이미 커밋이 끝난 트랜잭션 안에서 돈다. 여기서 바로 abort하면 jobs.fail이 그 트랜잭션에
             // 합류해 기록되지 않을 수 있으므로, 새 트랜잭션(REQUIRES_NEW)을 열어 그 안에서 실패 처리를 한다
-            requiresNew.executeWithoutResult(status -> pipeline.abort(jobId, meetingId, SERVER_BUSY));
+            requiresNew.executeWithoutResult(status -> pipeline.abort(jobId, meetingId, fileId, SERVER_BUSY));
         }
     }
 }
