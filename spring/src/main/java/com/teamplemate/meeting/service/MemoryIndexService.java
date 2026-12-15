@@ -4,7 +4,7 @@
  * 누가 부르나: 회의록 확정(MinutesConfirmedEvent, 커밋 뒤)과 재색인 호출자.
  * 무엇을 부르나: 결정·발언·회의록 저장소, EmbeddingClient(AI 서버), MemoryChunkRepository.
  *
- * 무엇을 색인하나: 확정된(confirmed) 결정의 text를 DECISION 청크로, 그 결정의 근거 발언(source_utterance_ids)을
+ * 무엇을 색인하나: 확정된(confirmed)이고 결정됨(DECIDED)인 결정의 text를(미결 DEFERRED는 제외) DECISION 청크로, 그 결정의 근거 발언(source_utterance_ids)을
  * UTTERANCE 청크로 만든다. 한 발언이 여러 결정의 근거여도 청크는 한 번만 만든다. 청크의 version은 색인 시점의
  * 회의록 version이다. 문장은 외부 임베딩 서비스로 나가는데, 전사·추출 단계가 이미 같은 서비스로 원문을 보내므로
  * 같은 신뢰 경계다.
@@ -16,6 +16,7 @@
 package com.teamplemate.meeting.service;
 
 import com.teamplemate.meeting.entity.Decision;
+import com.teamplemate.meeting.entity.DecisionStatus;
 import com.teamplemate.meeting.entity.MeetingMinutes;
 import com.teamplemate.meeting.entity.MinutesState;
 import com.teamplemate.meeting.entity.Utterance;
@@ -91,7 +92,10 @@ public class MemoryIndexService {
             return;
         }
         List<Decision> confirmedDecisions = decisions.findByMeetingIdOrderById(meetingId).stream()
-                .filter(Decision::isConfirmed).toList();
+                .filter(Decision::isConfirmed)
+                // 미결(DEFERRED)은 아직 정해지지 않은 일이라 "회의에서 결정한 것"으로 기억하면 틀린 답이 나온다.
+                // 근거 발언도 이 목록의 결정에서만 모으므로 함께 빠진다
+                .filter(decision -> decision.getStatus() == DecisionStatus.DECIDED).toList();
 
         // 청크가 될 문장을 (종류, ID) 순서대로 모은다. 발언은 이 회의 것만, 중복 없이 모은다
         Map<Long, String> utteranceTexts = utteranceTexts(meetingId, confirmedDecisions);

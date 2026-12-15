@@ -128,6 +128,24 @@ class MemoryIndexTest {
     }
 
     @Test
+    @DisplayName("미결(DEFERRED) 결정은 확정돼도 색인하지 않고, 그 결정만의 근거 발언도 색인하지 않는다(결정된 것만 기억한다)")
+    void deferredDecisionIsNotIndexed() throws Exception {
+        long decided = decision("발표는 금요일", "[" + u1 + "]");
+        long deferred = decision("다음 모임 장소는 나중에", "[" + u2 + "]");
+        jdbc.update("update decisions set status = 'DEFERRED' where id = ?", deferred);
+
+        assertThat(confirm().getStatus()).isEqualTo(200);
+
+        List<Map<String, Object>> rows = jdbc.queryForList("select source_type, source_id, text from memory_chunks");
+        assertThat(rows).hasSize(2);
+        assertThat(rows.stream().filter(r -> "DECISION".equals(r.get("source_type"))).map(r -> r.get("source_id")))
+                .containsExactly(decided);
+        // u2는 미결 결정의 근거뿐이라 청크가 없다
+        assertThat(rows.stream().filter(r -> "UTTERANCE".equals(r.get("source_type"))).map(r -> r.get("text")))
+                .containsExactly("발표는 금요일에 하자");
+    }
+
+    @Test
     @DisplayName("미확정(DRAFT) 회의록의 결정은 색인하지 않는다")
     void draftIsNotIndexed() {
         decision("발표는 금요일", "[" + u1 + "]");
