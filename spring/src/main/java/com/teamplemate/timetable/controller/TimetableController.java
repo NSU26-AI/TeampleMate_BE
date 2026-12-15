@@ -1,6 +1,8 @@
 package com.teamplemate.timetable.controller;
 
 import com.teamplemate.timetable.dto.Accepted;
+import com.teamplemate.timetable.dto.TimetableResponse;
+import com.teamplemate.timetable.service.TimetableQueryService;
 import com.teamplemate.timetable.dto.FileInput;
 import com.teamplemate.timetable.service.TimetableStartService;
 import org.springframework.http.MediaType;
@@ -13,7 +15,12 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/v1/users/me/timetables")
 public class TimetableController {
     private final TimetableStartService start;
-    public TimetableController(TimetableStartService start) { this.start = start; }
+    private final TimetableQueryService query;
+    public TimetableController(TimetableStartService start, TimetableQueryService query) { this.start = start; this.query = query; }
+    @GetMapping("/{timetableId}")
+    public TimetableResponse get(@AuthenticationPrincipal Jwt jwt, @PathVariable String timetableId) {
+        return query.get(Long.parseLong(jwt.getSubject()), timetableId);
+    }
     @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<Accepted> start(@AuthenticationPrincipal Jwt jwt, @RequestHeader("Idempotency-Key") String key,
             @RequestBody FileInput input) {

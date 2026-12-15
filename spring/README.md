@@ -172,6 +172,31 @@ AI 응답은 `{events:[{title,dayOfWeek,startTime,endTime,location}],modelId,pro
 
 새 마이그레이션 V202612151943__a_create_timetables.sql을 적용한다. 기존 SQL은 수정하지 않는다. `./gradlew test --tests 'com.teamplemate.timetable.*'`로 권한·엄격한 입력·멱등·동시 버전 배정·롤백·worker 오류와 실제 Spring HTTP→로컬 AI HTTP→DRAFT 저장을 검증한다. 자동 검증은 전용 PostgreSQL·테스트 객체 저장소·로컬 AI 서버를 사용한다. 실제 R2·Gemini 연결은 포함하지 않는다.
 
+## 인식 초안·시간표 버전 조회
+
+A014 `GET /api/v1/users/me/timetables/{timetableId}`는 활성 사용자 본인의 특정 시간표 버전을 조회한다. A010의 resourceId가 timetableId이며 fileId·jobId와 구분한다. JWT가 필요하고 GET에는 Idempotency-Key가 필요하지 않다.
+
+```bash
+curl "http://localhost:8080/api/v1/users/me/timetables/$TIMETABLE_ID" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+응답은 id·state·version·events 4개 필드다. DRAFT·CONFIRMED·ARCHIVED 모두 본인 조회가 가능하며 새 버전을 만들어도 이전 버전의 수업과 섞이지 않는다. 인식 대기·실패로 수업이 없으면 events=[]를 반환하며 조회만으로 인식을 다시 실행하지 않는다.
+
+```json
+{"id":"45","state":"DRAFT","version":1,"events":[{"id":"101","kind":"CLASS","title":"알고리즘","recurrence":"WEEKLY","dayOfWeek":1,"startTime":"09:00","endTime":"10:00","timezone":"Asia/Seoul"}]}
+```
+
+인식 수업은 schedule_events의 실제 문자열 BIGINT ID를 사용하고 반복 조회해도 같은 ID를 반환한다. 사용자 선택에 따라 인식 완료 시 DRAFT에 연결된 CLASS·WEEKLY 일정으로 저장하며 timezone 기본값은 Asia/Seoul이다. 조회할 때는 저장된 timezone을 그대로 반환한다. 장소·적용 날짜·단일 일정 시각은 저장된 값이 있을 때만 해당 필드를 반환한다. 선택 필드에 null을 넣지 않으며 원시 parsed_result·원본 파일 정보·소유자 ID·작업 정보는 공개하지 않는다.
+
+일정·인식 초안·작업 성공 상태는 한 트랜잭션에 저장하고 실패 시 함께 롤백한다. 새 마이그레이션 V202612151944__a_create_schedule_events.sql은 기존 인식 결과의 수업도 이관하며 원래 시간표의 상태·버전·수정 시각을 바꾸지 않는다. 조회는 구조화 일정만 읽으므로 원본 이미지가 만료되어도 저장된 시간표는 조회할 수 있다. GET은 DB 쓰기·원격 저장소·AI 호출 없이 실행하며 Cache-Control: no-store를 사용한다.
+
+타인·없는 시간표는 같은 404 RESOURCE_NOT_FOUND로 숨긴다. 방장·팀원 권한이나 요청의 userId·헤더로 우회할 수 없다. 잘못된 ID는 400 VALIDATION_ERROR, 미인증·없는 사용자·탈퇴는 401 UNAUTHENTICATED다. 오류는 공통 4필드와 X-Request-Id를 따른다.
+
+DRAFT 일정은 확인용 초안이며 가용 시간·담당 추천·입장 조건의 확정 시간표로 사용하지 않는다. 이 단계에는 계산 연결, 현재 확정 시간표 조회(A013), 수정·확정(A015), 수업 외 일정 CRUD와 입장(A029)을 포함하지 않는다. 확정 시 학기 적용 날짜·timezone·수업 수정본을 검증하는 흐름은 A015에서 완성한다.
+
+`./gradlew test --tests 'com.teamplemate.timetable.*'`로 인식→조회·일정 ID 안정성·상태·소유권·스푸핑·버전 격리·큰 ID·조회 무변경과 저장 실패 롤백을 검증한다. TimetableEventsMigrationTest는 기존 초안이 있는 PostgreSQL에 새 마이그레이션을 적용해 이관·재실행을 확인한다. TimetableParseHttpTest는 실제 Spring HTTP→로컬 AI HTTP→DRAFT 저장→A014 조회 흐름을 포함한다.
+
 ## 초대 링크 발급
 
 A026 `POST /api/v1/rooms/{roomId}/invites`는 활성 방장만 호출한다. access JWT와 `Idempotency-Key`가 필수이며 요청 본문은 보내지 않는다. 성공하면 `201`과 `{id, url, expiresAt}`를 반환한다. ID는 문자열이고 만료 시각은 UTC offset이 포함된 ISO 8601이다.

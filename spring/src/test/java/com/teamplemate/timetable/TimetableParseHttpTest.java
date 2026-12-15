@@ -104,6 +104,15 @@ class TimetableParseHttpTest {
                     .header("Authorization", "Bearer " + tokens.issue(user).accessToken()).build(), HttpResponse.BodyHandlers.ofString());
             assertThat(poll.statusCode()).isEqualTo(200);
             assertThat(JSON.readTree(poll.body()).get("resourceType").asString()).isEqualTo("TIMETABLE");
+            String timetableId = JSON.readTree(poll.body()).get("resourceId").asString();
+            var draft = http.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/v1/users/me/timetables/" + timetableId))
+                    .header("Authorization", "Bearer " + tokens.issue(user).accessToken()).build(), HttpResponse.BodyHandlers.ofString());
+            assertThat(draft.statusCode()).isEqualTo(200);
+            var snapshot = JSON.readTree(draft.body());
+            assertThat(snapshot.get("state").asString()).isEqualTo("DRAFT");
+            assertThat(snapshot.get("events").get(0).get("id").isString()).isTrue();
+            assertThat(snapshot.get("events").get(0).get("title").asString()).isEqualTo("알고리즘");
+            assertThat(snapshot.get("events").get(0).get("timezone").asString()).isEqualTo("Asia/Seoul");
             assertThat(calls.get()).isEqualTo(1); assertThat(storage.reads.get()).isEqualTo(1); assertThat(storage.closes.get()).isEqualTo(1);
             assertThat(authorization).isEqualTo("Bearer timetable-test-service-token");
             var sent = JSON.readTree(requestBody); assertThat(sent.size()).isEqualTo(2);

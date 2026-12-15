@@ -28,6 +28,7 @@ public class Timetable extends BaseEntity {
         return timetable;
     }
     public Long sourceFileId() { return sourceFileId; }
+    public int version() { return version; }
     public State state() { return state; }
     public void storeDraft(String json) {
         if (state != State.DRAFT) throw new IllegalStateException("초안만 변경할 수 있습니다.");
