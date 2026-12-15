@@ -6,9 +6,10 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import java.util.List;
 
-public record AgendaPatch(@Min(1) int version, @NotNull @Valid List<Item> items) {
+public record AgendaPatch(@Min(1) int version, @NotNull List<@NotNull @Valid Item> items) {
 
     /** 정의하지 않은 필드가 오면 거절한다(API 명세 1절). */
     @JsonAnySetter
@@ -16,7 +17,7 @@ public record AgendaPatch(@Min(1) int version, @NotNull @Valid List<Item> items)
         throw new IllegalArgumentException("정의되지 않은 필드입니다.");
     }
 
-    public record Item(String id, @NotBlank String text) {
+    public record Item(@Pattern(regexp = "[1-9][0-9]{0,17}") String id, @NotBlank String text) {
 
         @JsonAnySetter
         void rejectUnknown(String name, Object value) {

@@ -8,11 +8,16 @@ import com.teamplemate.BFakePortConfig;
 import com.teamplemate.PostgresTestConfig;
 import com.teamplemate.meeting.service.MeetingCreationService;
 import com.teamplemate.shared.port.FakeCurrentMemberPort;
+import com.teamplemate.shared.port.FakeRoomClockPort;
 import com.teamplemate.vote.VoteRows;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -45,6 +50,9 @@ class MeetingAgendaApiTest {
     @Autowired
     private FakeCurrentMemberPort currentMember;
 
+    @Autowired
+    private FakeRoomClockPort clock;
+
     private MockMvc mvc;
     private long roomId;
     private long owner;
@@ -56,10 +64,12 @@ class MeetingAgendaApiTest {
         mvc = MockMvcBuilders.webAppContextSetup(context).build();
         VoteRows.clear(jdbc);
         currentMember.clear();
+        clock.clear();
         roomId = VoteRows.room(jdbc);
         owner = VoteRows.owner(jdbc, roomId);
         mate = VoteRows.member(jdbc, roomId, "나영", "ACTIVE");
         meetingId = creation.createScheduled(roomId, STARTS, ENDS, List.of(owner, mate));
+        clock.setRoomNow(roomId, STARTS);
         currentMember.signIn(roomId, owner, true);
     }
 
@@ -128,6 +138,64 @@ class MeetingAgendaApiTest {
                 .isEqualTo("SCHEDULED");
         assertThat(jdbc.queryForObject("select count(*) from meeting_participants where meeting_id = ?",
                 Integer.class, meetingId)).isEqualTo(2);
+    }
+
+    // 같은 version을 든 두 요청이 모두 성공하면 한쪽 수정이 조용히 사라진다(분실 갱신). 정확히 하나만 이겨야 한다
+    @Test
+    @DisplayName("같은 version으로 동시에 보내면 하나만 200이고 나머지는 409")
+    void concurrentSameVersionOnlyOneWins() throws Exception {
+        int n = 4;
+        ExecutorService pool = Executors.newFixedThreadPool(n);
+        CountDownLatch ready = new CountDownLatch(n);
+        CountDownLatch go = new CountDownLatch(1);
+        List<Future<Integer>> results = new java.util.ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            String text = "안건" + i;
+            results.add(pool.submit(() -> {
+                ready.countDown();
+                go.await();
+                return patch(roomId, meetingId, 1, text).getStatus();
+            }));
+        }
+        ready.await();
+        go.countDown();
+        List<Integer> statuses = new java.util.ArrayList<>();
+        for (Future<Integer> f : results) {
+            statuses.add(f.get());
+        }
+        pool.shutdown();
+
+        assertThat(statuses.stream().filter(s -> s == 200).count()).isEqualTo(1);
+        assertThat(statuses.stream().filter(s -> s == 409).count()).isEqualTo(n - 1);
+        assertThat(jdbc.queryForObject("select count(*) from meeting_agenda_items where meeting_id = ?",
+                Integer.class, meetingId)).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("알 수 없는 필드, version 0·누락, null 항목, 잘못된 항목 id는 400")
+    void invalidBodiesAreRejected() throws Exception {
+        assertThat(raw("{\"version\":1,\"items\":[],\"x\":1}").getStatus()).isEqualTo(400);
+        assertThat(raw("{\"version\":1,\"items\":[{\"text\":\"a\",\"x\":1}]}").getStatus()).isEqualTo(400);
+        assertThat(raw("{\"version\":0,\"items\":[]}").getStatus()).isEqualTo(400);
+        assertThat(raw("{\"items\":[]}").getStatus()).isEqualTo(400);
+        assertThat(raw("{\"version\":1,\"items\":[null]}").getStatus()).isEqualTo(400);
+        assertThat(raw("{\"version\":1,\"items\":[{\"id\":\"abc\",\"text\":\"a\"}]}").getStatus())
+                .isEqualTo(400);
+        assertThat(raw("{\"version\":1,\"items\":[{\"id\":\"12\",\"text\":\"a\"}]}").getStatus())
+                .isEqualTo(200);
+    }
+
+    @Test
+    @DisplayName("방 구성원이 아니면 403, 없는 회의는 404")
+    void nonMemberAndMissingMeeting() throws Exception {
+        assertThat(patch(roomId, meetingId + 9999, 1, "A").getStatus()).isEqualTo(404);
+        currentMember.clear();
+        assertThat(patch(roomId, meetingId, 1, "A").getStatus()).isEqualTo(403);
+    }
+
+    private MockHttpServletResponse raw(String content) throws Exception {
+        return mvc.perform(put("/api/v1/rooms/" + roomId + "/meetings/" + meetingId + "/agenda")
+                .contentType(MediaType.APPLICATION_JSON).content(content)).andReturn().getResponse();
     }
 
     private MockHttpServletResponse patch(long room, long meeting, int version, String... texts) throws Exception {

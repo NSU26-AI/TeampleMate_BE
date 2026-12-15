@@ -27,7 +27,7 @@ public class MeetingCreationService {
     }
 
     /**
-     * @param participantMemberIds 참석 예정자(방 구성원 ID). 중복이나 방 밖 팀원은 DB 제약(유일, FK)이 거절한다
+     * @param participantMemberIds 참석 예정자(방 구성원 ID). 이 방의 구성원인지는 호출자가 보장한다(FK는 room_members(id)만 보므로 다른 방 팀원은 막지 못한다). 중복은 DB 유일 제약이 거절한다
      * @return 새 회의 ID
      */
     @Transactional
