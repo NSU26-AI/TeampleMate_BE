@@ -34,7 +34,7 @@ public class TimetableQueryService {
                 .orElseThrow(() -> new ApiException(ErrorCode.TIMETABLE_NOT_FOUND));
         return response(timetable, userId);
     }
-    private TimetableResponse response(Timetable timetable, long userId) {
+    TimetableResponse response(Timetable timetable, long userId) {
         var classes = events.findByTimetableIdAndUserIdOrderByDayOfWeekAscStartTimeAscIdAsc(timetable.getId(), userId)
                 .stream().map(ScheduleEventResponse::from).toList();
         return new TimetableResponse(timetable.getId().toString(), timetable.state().name(), timetable.version(), classes);

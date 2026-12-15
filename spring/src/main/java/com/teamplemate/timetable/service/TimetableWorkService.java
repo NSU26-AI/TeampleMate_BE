@@ -43,7 +43,8 @@ public class TimetableWorkService {
         if (claim.isEmpty()) return;
         var owner = claim.get();
         users.requireActive(owner.userId());
-        var timetable = timetables.findByIdAndUserId(owner.timetableId(), owner.userId()).orElseThrow();
+        var timetable = timetables.lockByIdAndUserId(owner.timetableId(), owner.userId()).orElseThrow();
+        if (timetable.state() != Timetable.State.DRAFT) throw new IllegalStateException();
         var validated = TimetableDrafts.validate(events);
         scheduleEvents.saveAllAndFlush(validated.stream().map(event -> ScheduleEvent.draftClass(owner.userId(), owner.timetableId(), event)).toList());
         timetable.storeDraft(json.writeValueAsString(Map.of("events", validated)));

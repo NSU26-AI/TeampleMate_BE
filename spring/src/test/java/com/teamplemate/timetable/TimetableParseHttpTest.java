@@ -124,6 +124,55 @@ class TimetableParseHttpTest {
     }
 
     @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void actualHttpConfirmsRecognizedOrManuallyEnteredClasses(boolean failedRecognition) throws Exception {
+        if (failedRecognition) responseStatus = 503;
+        try (var http = HttpClient.newHttpClient()) {
+            var accepted = http.send(request(UUID.randomUUID().toString(), "{\"fileId\":\"" + file + "\"}"),
+                    HttpResponse.BodyHandlers.ofString());
+            assertThat(accepted.statusCode()).isEqualTo(202);
+            long job = Long.parseLong(JSON.readTree(accepted.body()).get("jobId").asString());
+            terminal(job, failedRecognition ? "FAILED" : "SUCCEEDED");
+            var poll = http.send(getRequest("/api/v1/jobs/" + job), HttpResponse.BodyHandlers.ofString());
+            assertThat(poll.statusCode()).isEqualTo(200);
+            var jobBody = JSON.readTree(poll.body());
+            assertThat(jobBody.get("manualEntryAvailable").booleanValue()).isEqualTo(failedRecognition);
+            String id = jobBody.get("resourceId").asString();
+            String path = "/api/v1/users/me/timetables/" + id;
+            var draft = http.send(getRequest(path), HttpResponse.BodyHandlers.ofString());
+            assertThat(draft.statusCode()).isEqualTo(200);
+            var snapshot = JSON.readTree(draft.body());
+            assertThat(snapshot.get("state").asString()).isEqualTo("DRAFT");
+            assertThat(snapshot.get("events").size()).isEqualTo(failedRecognition ? 0 : 1);
+            int version = snapshot.get("version").intValue();
+            String input = """
+                    {"version":%d,"events":[{"kind":"CLASS","title":"수정한 수업","recurrence":"WEEKLY",
+                    "dayOfWeek":2,"startTime":"13:00","endTime":"14:30","validFrom":"2026-09-01",
+                    "validUntil":"2026-12-31","timezone":"Asia/Seoul"}]}
+                    """.formatted(version);
+            String key = UUID.randomUUID().toString();
+            var confirm = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path + "/confirmation"))
+                    .timeout(Duration.ofSeconds(5)).header("Authorization", "Bearer " + tokens.issue(user).accessToken())
+                    .header("Idempotency-Key", key).header("Content-Type", "application/json")
+                    .PUT(HttpRequest.BodyPublishers.ofString(input)).build();
+            var confirmed = http.send(confirm, HttpResponse.BodyHandlers.ofString());
+            assertThat(confirmed.statusCode()).isEqualTo(200);
+            var confirmedBody = JSON.readTree(confirmed.body());
+            assertThat(confirmedBody.get("state").asString()).isEqualTo("CONFIRMED");
+            assertThat(confirmedBody.get("events").get(0).get("title").asString()).isEqualTo("수정한 수업");
+            assertThat(http.send(confirm, HttpResponse.BodyHandlers.ofString()).body()).isEqualTo(confirmed.body());
+            var current = http.send(getRequest("/api/v1/users/me/timetables/current"), HttpResponse.BodyHandlers.ofString());
+            assertThat(current.statusCode()).isEqualTo(200);
+            assertThat(current.body()).isEqualTo(confirmed.body());
+        }
+    }
+
+    private HttpRequest getRequest(String path) {
+        return HttpRequest.newBuilder(URI.create("http://localhost:" + port + path)).timeout(Duration.ofSeconds(5))
+                .header("Authorization", "Bearer " + tokens.issue(user).accessToken()).GET().build();
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"bad-time", "overlap", "fractional-day", "long-title", "empty", "malformed", "too-large",
             "provider-503", "unknown-422", "extraction-422", "empty-422", "wrong-202", "missing-field"})
     void invalidAiResponsesLeaveFailedJobAndManualDraftWithoutLeakingProviderText(String mode, CapturedOutput output) throws Exception {
