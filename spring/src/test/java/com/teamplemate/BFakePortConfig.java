@@ -14,6 +14,8 @@ import com.teamplemate.complaint.port.FakeRoomSettingsPort;
 import com.teamplemate.conversation.port.FakeMemberDisplayNamePort;
 import com.teamplemate.conversation.port.FakeMilestonePort;
 import com.teamplemate.conversation.port.FakePushPort;
+import com.teamplemate.meeting.port.FakeAiMeetingClient;
+import com.teamplemate.meeting.port.FakeMeetingJobPort;
 import com.teamplemate.report.port.FakeMeetingAttendancePort;
 import com.teamplemate.shared.port.FakeActiveRoomPort;
 import com.teamplemate.shared.port.FakeCurrentMemberPort;
@@ -137,5 +139,19 @@ public class BFakePortConfig {
     @Primary
     FakeStepSuggestionPort fakeStepSuggestionPort() {
         return new FakeStepSuggestionPort();
+    }
+
+    // jobs 테이블(팀원 PR #78)이 main에 없어 운영 빈은 503 임시 어댑터다. 회의 정리 테스트는 메모리 Fake로 작업을 기록한다
+    @Bean
+    @Primary
+    FakeMeetingJobPort fakeMeetingJobPort() {
+        return new FakeMeetingJobPort();
+    }
+
+    // AI 서버를 부르지 않는다. 실제 HTTP 클라이언트는 HttpAiMeetingClientTest가 따로 확인한다
+    @Bean
+    @Primary
+    FakeAiMeetingClient fakeAiMeetingClient() {
+        return new FakeAiMeetingClient();
     }
 }

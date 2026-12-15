@@ -5,6 +5,8 @@
 package com.teamplemate.meeting.entity;
 
 import com.teamplemate.shared.entity.BaseEntity;
+import com.teamplemate.shared.error.ApiException;
+import com.teamplemate.shared.error.ErrorCode;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -77,6 +79,47 @@ public class Meeting extends BaseEntity {
      */
     public void touch(Instant at) {
         markUpdated(at);
+    }
+
+    /**
+     * 녹음 정리를 시작한다(A048). 예정(SCHEDULED) 회의만 시작할 수 있고, 처리 중에는 PROCESSING이다.
+     * 어떤 녹음으로 정리하는지 recording_file_id에 함께 남긴다(파일은 A 도메인 소유라 ID만 둔다).
+     *
+     * @throws ApiException INVALID_STATE: SCHEDULED가 아닐 때(취소, 이미 처리 중, 이미 정리 끝)
+     */
+    public void startProcessing(long recordingFileId) {
+        requireStatus(MeetingStatus.SCHEDULED);
+        this.status = MeetingStatus.PROCESSING;
+        this.recordingFileId = recordingFileId;
+    }
+
+    /**
+     * 정리가 끝났다. PROCESSING에서만 COMPLETED가 된다.
+     *
+     * @param at 정리 완료 시각(데모 시간 이동을 따르도록 호출자가 넘긴다)
+     * @throws ApiException INVALID_STATE: PROCESSING이 아닐 때
+     */
+    public void completeProcessing(Instant at) {
+        requireStatus(MeetingStatus.PROCESSING);
+        this.status = MeetingStatus.COMPLETED;
+        this.processedAt = at;
+    }
+
+    /**
+     * 정리가 실패했다. 다시 시도하거나 회의록을 직접 쓸 수 있도록 SCHEDULED로 되돌린다.
+     * 녹음 파일 연결은 그대로 둔다(어떤 녹음에서 실패했는지 남고, 다음 시작이 덮어쓴다).
+     *
+     * @throws ApiException INVALID_STATE: PROCESSING이 아닐 때
+     */
+    public void failProcessing() {
+        requireStatus(MeetingStatus.PROCESSING);
+        this.status = MeetingStatus.SCHEDULED;
+    }
+
+    private void requireStatus(MeetingStatus expected) {
+        if (status != expected) {
+            throw new ApiException(ErrorCode.INVALID_STATE);
+        }
     }
 
     public long getRoomId() {

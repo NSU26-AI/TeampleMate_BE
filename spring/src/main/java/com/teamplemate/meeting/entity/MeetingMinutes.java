@@ -23,6 +23,8 @@ import org.hibernate.type.SqlTypes;
 @Table(name = "meeting_minutes")
 public class MeetingMinutes extends BaseEntity {
 
+    private static final int FIRST_VERSION = 1;
+
     /** 회의마다 하나다(DB UNIQUE). */
     @Column(nullable = false, updatable = false)
     private long meetingId;
@@ -58,6 +60,8 @@ public class MeetingMinutes extends BaseEntity {
         minutes.summary = summary;
         minutes.taskCandidates = taskCandidates;
         minutes.state = MinutesState.DRAFT;
+        // API의 version 최소값이 1이다(Meeting과 같다). 지정하지 않으면 0으로 시작해 계약을 어긴다
+        minutes.version = FIRST_VERSION;
         return minutes;
     }
 
