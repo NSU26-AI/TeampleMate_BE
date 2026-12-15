@@ -26,6 +26,10 @@ public class Vote extends BaseEntity {
     @Column(nullable = false, updatable = false, length = 20)
     private VoteKind kind;
 
+    /** 회의 시간 투표(MEETING_TIME)가 가리키는 회의. 다른 종류는 null이다. */
+    @Column(updatable = false)
+    private Long meetingId;
+
     @Column(updatable = false)
     private Long taskId;
 
@@ -58,7 +62,14 @@ public class Vote extends BaseEntity {
     /** 새로 연 투표(OPEN). 종류에 맞지 않는 연결 ID는 DB 제약이 거절한다. */
     public static Vote open(long roomId, VoteKind kind, Long taskId, Long ruleProposalId, String title,
             Instant closesAt) {
+        return open(roomId, kind, null, taskId, ruleProposalId, title, closesAt);
+    }
+
+    /** 회의 시간 투표처럼 회의를 가리키는 투표. MEETING_TIME이면 meetingId가 필수다(DB CHECK). */
+    public static Vote open(long roomId, VoteKind kind, Long meetingId, Long taskId, Long ruleProposalId,
+            String title, Instant closesAt) {
         Vote vote = new Vote();
+        vote.meetingId = meetingId;
         vote.roomId = roomId;
         vote.kind = kind;
         vote.taskId = taskId;
@@ -114,6 +125,10 @@ public class Vote extends BaseEntity {
 
     public VoteKind getKind() {
         return kind;
+    }
+
+    public Long getMeetingId() {
+        return meetingId;
     }
 
     public Long getTaskId() {
