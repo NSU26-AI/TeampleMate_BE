@@ -150,8 +150,11 @@ public class MinutesDraftWriter {
             m.put("existingTaskId", null);
             m.put("title", c.title());
             m.put("description", c.description() == null ? "" : c.description());
-            // 화자와 팀원의 연결(A053) 전이라 자원자는 비워 둔다
+            // 화자와 팀원의 연결(A053) 전이라 자원자 팀원은 비워 두고, AI가 준 자원 화자 구분 코드를 함께 남긴다.
+            // 확정 때(MinutesConfirmService) 이 코드를 meeting_speakers 매핑으로 팀원에 연결한다.
+            // volunteerSpeakerKey는 내부 저장용이라 MinutesResponse(openapi)에는 내보내지 않는다
             m.put("volunteerMemberId", null);
+            m.put("volunteerSpeakerKey", c.volunteerSpeakerKey());
             m.put("dueAt", toDueAt(c.dueAt()));
             m.put("requiredSkills", c.requiredSkills() == null ? List.of() : c.requiredSkills());
             // 0 이하는 의미 없는 추정이라 모른다(null)로 둔다

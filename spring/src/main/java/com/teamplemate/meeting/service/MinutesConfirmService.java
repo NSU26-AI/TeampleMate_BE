@@ -24,6 +24,8 @@ import com.teamplemate.meeting.entity.MinutesState;
 import com.teamplemate.meeting.repository.DecisionRepository;
 import com.teamplemate.meeting.repository.MeetingMinutesRepository;
 import com.teamplemate.meeting.repository.MeetingRepository;
+import com.teamplemate.meeting.entity.MeetingSpeaker;
+import com.teamplemate.meeting.port.RoomMemberPort;
 import com.teamplemate.meeting.repository.MeetingSpeakerRepository;
 import com.teamplemate.shared.error.ApiException;
 import com.teamplemate.shared.error.ErrorCode;
@@ -75,10 +77,12 @@ public class MinutesConfirmService {
     private final RoomClockPort clock;
     private final IdempotencyService idempotency;
     private final ApplicationEventPublisher events;
+    private final RoomMemberPort roomMembers;
 
     public MinutesConfirmService(MeetingRepository meetings, MeetingMinutesRepository minutes,
             DecisionRepository decisions, MeetingSpeakerRepository speakers, TaskCreationService tasks,
-            RoomClockPort clock, IdempotencyService idempotency, ApplicationEventPublisher events) {
+            RoomClockPort clock, IdempotencyService idempotency, ApplicationEventPublisher events,
+            RoomMemberPort roomMembers) {
         this.meetings = meetings;
         this.minutes = minutes;
         this.decisions = decisions;
@@ -87,6 +91,7 @@ public class MinutesConfirmService {
         this.clock = clock;
         this.idempotency = idempotency;
         this.events = events;
+        this.roomMembers = roomMembers;
     }
 
     /**
@@ -131,9 +136,16 @@ public class MinutesConfirmService {
         minutes.flush();
 
         ZoneId zone = clock.roomZone(roomId);
+        // 자원 화자 -> 팀원 연결에 쓸 화자 매핑(speakerKey -> memberId). 매핑 안 된 화자(member_id null)는 넣지 않는다
+        Map<String, Long> memberBySpeaker = new LinkedHashMap<>();
+        for (MeetingSpeaker speaker : speakers.findByMeetingIdOrderById(meetingId)) {
+            if (speaker.getMemberId() != null) {
+                memberBySpeaker.put(speaker.getSpeakerKey(), speaker.getMemberId());
+            }
+        }
         List<MinutesCandidate> accepted = new ArrayList<>();
         for (String candidateKey : request.acceptedCandidateKeys()) {
-            accepted.add(toCandidate(byKey.get(candidateKey), meeting, now, zone));
+            accepted.add(toCandidate(byKey.get(candidateKey), meeting, now, zone, roomId, memberBySpeaker));
         }
         List<ExistingTaskLink> links = request.existingTaskLinks().stream()
                 .map(link -> new ExistingTaskLink(link.candidateKey(), Long.parseLong(link.taskId()))).toList();
@@ -174,7 +186,8 @@ public class MinutesConfirmService {
     }
 
     // jsonb 후보를 task 도메인의 입력으로 바꾼다. 비어 있는 값은 위 상수의 기본값으로 채운다(보고서 "새로 정한 것")
-    private MinutesCandidate toCandidate(Map<String, Object> c, Meeting meeting, Instant now, ZoneId zone) {
+    private MinutesCandidate toCandidate(Map<String, Object> c, Meeting meeting, Instant now, ZoneId zone,
+            long roomId, Map<String, Long> memberBySpeaker) {
         String title = c.get("title") == null ? null : String.valueOf(c.get("title"));
         List<String> steps = strings(c.get("stepTexts"));
         if (steps.isEmpty() && title != null) {
@@ -185,8 +198,24 @@ public class MinutesConfirmService {
                 ? n.intValue() : DEFAULT_ESTIMATED_MINUTES;
         return new MinutesCandidate(String.valueOf(c.get("candidateKey")), title,
                 c.get("description") == null ? null : String.valueOf(c.get("description")),
-                id(c.get("volunteerMemberId")), dueAt(c.get("dueAt"), meeting, now, zone), strings(c.get("requiredSkills")),
+                volunteer(c, roomId, memberBySpeaker), dueAt(c.get("dueAt"), meeting, now, zone), strings(c.get("requiredSkills")),
                 minutesToSpend, steps, ids(c.get("rubricItemIds")));
+    }
+
+    /**
+     * 후보의 자원자 팀원을 정한다. 후보에 volunteerMemberId가 직접 있으면 그 값이 우선이고, 없으면 volunteerSpeakerKey를
+     * 이 회의의 화자 매핑에서 찾는다. 화자가 매핑되지 않았거나(UNMAPPED) 매핑된 팀원이 방의 활성 구성원이 아니면
+     * 자원자 없음(null)으로 둔다. 후자를 걸러 두는 이유: task 쪽 proposeToVolunteer가 나간 구성원을 거절하면
+     * 확정 전체가 롤백되기 때문이다. 자원자가 없으면 MINUTES_READY 실행이 담당을 제안한다.
+     */
+    private Long volunteer(Map<String, Object> c, long roomId, Map<String, Long> memberBySpeaker) {
+        Long direct = id(c.get("volunteerMemberId"));
+        if (direct != null) {
+            return direct;
+        }
+        Object speakerKey = c.get("volunteerSpeakerKey");
+        Long mapped = speakerKey == null ? null : memberBySpeaker.get(String.valueOf(speakerKey));
+        return mapped != null && roomMembers.isActiveMember(roomId, mapped) ? mapped : null;
     }
 
     // 마감일(YYYY-MM-DD)은 방 시간대의 그날 23:59:59로, 없으면 회의 종료(없으면 확정 시각)에서 7일 뒤의 같은 현지 시각으로 한다
