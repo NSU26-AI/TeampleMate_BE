@@ -31,6 +31,8 @@ public class TimetableTestConfig {
         public void requireConfigured() { }
         public void put(String key, String mime, byte[] content) { objects.put(key, content.clone()); }
         public void delete(String key) { objects.remove(key); }
+        // main에 새로 생긴 포트 메서드(#75 시간표 다운로드). 이 테스트는 서명 URL을 쓰지 않아 고정 문자열만 돌려준다
+        public String presignGet(String key, java.time.Duration ttl) { return "https://test-storage.invalid/" + key; }
         public StoredObject open(String key) {
             reads.incrementAndGet(); transaction |= TransactionSynchronizationManager.isActualTransactionActive();
             beforeRead.run();
