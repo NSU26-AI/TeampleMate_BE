@@ -95,6 +95,7 @@ from app.nodes.team_manager import (
     resume_team_manager,
     run_team_manager,
 )
+from app.planning_api import router as planning_router
 from app.prompts import load_prompt
 from app.schemas.classification import ClassificationRequest, ClassificationResponse
 from app.schemas.embedding import EmbeddingRequest, EmbeddingResponse
@@ -197,6 +198,9 @@ def _error_detail(error: Exception) -> str:
     if isinstance(error, genai_errors.APIError) and isinstance(error.code, int):
         detail += f" code={error.code}"
     return detail
+
+
+app.include_router(planning_router)
 
 
 # dependencies에 적은 검사는 다른 주입과 본문 검증 결과보다 먼저 처리된다.
