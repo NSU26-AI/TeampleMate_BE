@@ -15,6 +15,7 @@ import jakarta.persistence.EntityManager;
 import java.time.Clock;
 import java.time.DateTimeException;
 import java.time.ZoneId;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -25,15 +26,18 @@ public class RoomCreationService {
     private final IdempotencyService idempotency;
     private final EntityManager entities;
     private final Clock clock;
+    private final boolean demoEnabled;
 
     public RoomCreationService(RoomRepository rooms, RoomMemberRepository members, UserService users,
-            IdempotencyService idempotency, EntityManager entities, Clock clock) {
+            IdempotencyService idempotency, EntityManager entities, Clock clock,
+            @Value("${teamplemate.demo.enabled:false}") boolean demoEnabled) {
         this.rooms = rooms;
         this.members = members;
         this.users = users;
         this.idempotency = idempotency;
         this.entities = entities;
         this.clock = clock;
+        this.demoEnabled = demoEnabled;
     }
 
     public IdempotentResponse<RoomResponse> create(long userId, String key, RoomInput input) {
@@ -56,7 +60,9 @@ public class RoomCreationService {
         } catch (DateTimeException ex) {
             throw new ApiException(ErrorCode.VALIDATION_ERROR);
         }
-        Room room = rooms.saveAndFlush(Room.create(input.name(), input.deadlineAt().toInstant(), input.timezone()));
+        Room room = Room.create(input.name(), input.deadlineAt().toInstant(), input.timezone());
+        if (demoEnabled) room.enableDemo();
+        rooms.saveAndFlush(room);
         RoomMember owner = members.saveAndFlush(RoomMember.owner(room.getId(), userId, input.nickname(), clock.instant()));
         if (rooms.initializeOwner(room.getId(), owner.getId()) != 1) {
             throw new IllegalStateException("방장 초기화에 실패했습니다.");

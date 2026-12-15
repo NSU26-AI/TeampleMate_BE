@@ -18,12 +18,13 @@ class MeetingSlotCalculatorTest {
 
     @Test
     void prefersEveryoneFreeAndLimitsToThree() {
-        var candidates = MeetingSlotCalculator.fullDuration(search(150, 60), zone, Set.of(1L, 2L),
+        var candidates = MeetingSlotCalculator.fullDuration(search(210, 60), zone, Set.of(1L, 2L),
                 List.of(new Busy(1, start, start.plusSeconds(1800))));
         assertThat(candidates).hasSize(3);
         assertThat(candidates).allMatch(c -> c.relaxation().equals("NONE"));
         assertThat(candidates.getFirst().startsAt()).isEqualTo(start.plusSeconds(1800));
         assertThat(candidates.getFirst().lateMemberId()).isNull();
+        assertThat(candidates.get(1).startsAt()).isEqualTo(candidates.getFirst().endsAt());
     }
 
     @Test
@@ -59,6 +60,30 @@ class MeetingSlotCalculatorTest {
         assertThat(MeetingSlotCalculator.fullDuration(search, zone, Set.of(1L), List.of())).isEmpty();
         var weekends = new Search(search.from(), search.to(), 30, search.dayStart(), search.dayEnd(), true);
         assertThat(MeetingSlotCalculator.fullDuration(weekends, zone, Set.of(1L), List.of())).hasSize(2);
+    }
+
+    @Test
+    void choosesEarliestCandidateFromDifferentDaysBeforeRepeatingADay() {
+        var search = new Search(start, start.plusSeconds(3 * 86400L), 60, LocalTime.of(9, 0),
+                LocalTime.of(12, 0), true);
+
+        var candidates = MeetingSlotCalculator.fullDuration(search, zone, Set.of(1L), List.of());
+
+        assertThat(candidates).hasSize(3);
+        assertThat(candidates).extracting(c -> c.startsAt().atZone(zone).toLocalDate()).doesNotHaveDuplicates();
+        assertThat(candidates).allMatch(c -> c.startsAt().atZone(zone).toLocalTime().equals(LocalTime.of(9, 0)));
+    }
+
+    @Test
+    void fillsRemainingCandidatesWithNonOverlappingTimesWhenOnlyOneDayIsAvailable() {
+        var search = new Search(start, start.plusSeconds(3 * 3600L), 60, LocalTime.of(9, 0),
+                LocalTime.of(12, 0), true);
+
+        var candidates = MeetingSlotCalculator.fullDuration(search, zone, Set.of(1L), List.of());
+
+        assertThat(candidates).hasSize(3);
+        assertThat(candidates.get(1).startsAt()).isEqualTo(candidates.get(0).endsAt());
+        assertThat(candidates.get(2).startsAt()).isEqualTo(candidates.get(1).endsAt());
     }
 
     private Search search(int windowMinutes, int duration) {

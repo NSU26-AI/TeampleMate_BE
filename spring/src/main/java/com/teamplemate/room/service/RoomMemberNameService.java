@@ -45,7 +45,7 @@ public class RoomMemberNameService {
             throw ex;
         }
         return MemberResponse.of(member, users.activeSkills(List.of(member.userId()))
-                .getOrDefault(member.userId(), List.of()));
+                .getOrDefault(member.userId(), List.of()), true);
     }
 
     private static long roomId(String value) {

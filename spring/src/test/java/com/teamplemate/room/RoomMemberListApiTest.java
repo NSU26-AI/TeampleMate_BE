@@ -71,8 +71,9 @@ class RoomMemberListApiTest {
         assertThat(owner.get("nickname").asString()).isEqualTo("방장별명");
         assertThat(owner.get("role").asString()).isEqualTo("OWNER");
         assertThat(owner.get("status").asString()).isEqualTo("ACTIVE");
+        assertThat(owner.get("isMe").asBoolean()).isTrue();
         for (JsonNode member : result) {
-            assertThat(member.size()).isEqualTo(5);
+            assertThat(member.size()).isEqualTo(6);
             assertThat(member.get("id").isString()).isTrue();
             assertThat(member.get("skills").isArray()).isTrue();
             assertThat(member.has("userId")).isFalse();
@@ -81,6 +82,7 @@ class RoomMemberListApiTest {
             assertThat(member.has("kakaoSubject")).isFalse();
             assertThat(member.has("notificationEnabled")).isFalse();
         }
+        assertThat(find(result, memberId).get("isMe").asBoolean()).isFalse();
     }
 
     @Test
@@ -90,6 +92,8 @@ class RoomMemberListApiTest {
         JsonNode member = find(roster, memberId);
         assertThat(member.get("nickname").asString()).isEqualTo("팀원별명");
         assertThat(member.get("role").asString()).isEqualTo("MEMBER");
+        assertThat(member.get("isMe").asBoolean()).isTrue();
+        assertThat(find(roster, ownerMember).get("isMe").asBoolean()).isFalse();
     }
 
     @Test

@@ -7,8 +7,12 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /** 회의 참석자의 바쁜 시간을 기준으로 30분 간격의 후보를 계산한다. */
@@ -30,9 +34,9 @@ public final class MeetingSlotCalculator {
             throw new IllegalArgumentException("후보 검색 범위가 올바르지 않습니다.");
         }
         if (Duration.between(search.from(), search.to()).toMinutes() < search.durationMinutes()) return List.of();
-        var none = collect(starts(search, zone), search.durationMinutes(), members, busy, false);
+        var none = collect(starts(search, zone), search.durationMinutes(), members, busy, false, zone);
         if (!none.isEmpty()) return none;
-        return collect(starts(search, zone), search.durationMinutes(), members, busy, true);
+        return collect(starts(search, zone), search.durationMinutes(), members, busy, true, zone);
     }
 
     /** 원래 길이의 후보가 없을 때만 30분씩 줄여 전원이 참석할 수 있는 후보를 찾는다. */
@@ -44,7 +48,7 @@ public final class MeetingSlotCalculator {
         for (int minutes = longest; minutes >= 30; minutes -= 30) {
             var shorter = new Search(search.from(), search.to(), minutes, search.dayStart(), search.dayEnd(),
                     search.includeWeekends());
-            var candidates = collect(starts(shorter, zone), minutes, members, busy, false);
+            var candidates = collect(starts(shorter, zone), minutes, members, busy, false, zone);
             if (!candidates.isEmpty()) {
                 return candidates.stream().map(c -> new Candidate(c.startsAt(), c.endsAt(), "SHORTEN", null, null)).toList();
             }
@@ -73,8 +77,8 @@ public final class MeetingSlotCalculator {
     }
 
     private static List<Candidate> collect(Stream<Instant> starts, int minutes, Set<Long> members, List<Busy> busy,
-            boolean late) {
-        var result = new ArrayList<Candidate>();
+            boolean late, ZoneId zone) {
+        var feasible = new ArrayList<Candidate>();
         Duration duration = Duration.ofMinutes(minutes);
         var iterator = starts.iterator();
         while (iterator.hasNext()) {
@@ -94,12 +98,30 @@ public final class MeetingSlotCalculator {
                 lateMember = member;
             }
             if (valid && (!late || lateMember != null)) {
-                result.add(new Candidate(start, end, late ? "LATE_JOIN" : "NONE", lateMember,
+                feasible.add(new Candidate(start, end, late ? "LATE_JOIN" : "NONE", lateMember,
                         late ? join : null));
-                if (result.size() == MAX_CANDIDATES) break;
             }
         }
-        return List.copyOf(result);
+        return diversify(feasible, zone);
+    }
+
+    private static List<Candidate> diversify(List<Candidate> feasible, ZoneId zone) {
+        if (feasible.size() <= MAX_CANDIDATES) return List.copyOf(feasible);
+
+        Map<LocalDate, Candidate> earliestByDate = feasible.stream().collect(Collectors.toMap(
+                candidate -> candidate.startsAt().atZone(zone).toLocalDate(),
+                candidate -> candidate, (earlier, ignored) -> earlier, LinkedHashMap::new));
+        var selected = new ArrayList<Candidate>();
+        earliestByDate.values().stream().limit(MAX_CANDIDATES).forEach(selected::add);
+        for (Candidate candidate : feasible) {
+            if (selected.size() == MAX_CANDIDATES) break;
+            if (selected.stream().noneMatch(chosen -> overlaps(candidate, chosen))) selected.add(candidate);
+        }
+        return selected.stream().sorted(Comparator.comparing(Candidate::startsAt)).toList();
+    }
+
+    private static boolean overlaps(Candidate left, Candidate right) {
+        return left.startsAt().isBefore(right.endsAt()) && right.startsAt().isBefore(left.endsAt());
     }
 
     private static boolean overlaps(List<Busy> busy, long member, Instant start, Instant end) {

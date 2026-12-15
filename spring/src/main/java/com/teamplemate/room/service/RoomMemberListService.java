@@ -26,11 +26,12 @@ public class RoomMemberListService {
     @Transactional(readOnly = true)
     public List<MemberResponse> list(String value) {
         long roomId = roomId(value);
-        currentMember.require(roomId);
+        long currentMemberId = currentMember.require(roomId).memberId();
         var found = members.findByRoomIdAndStatusOrderByCreatedAtDescIdDesc(roomId, RoomMember.Status.ACTIVE);
         var skills = users.activeSkills(found.stream().map(RoomMember::userId).toList());
         return found.stream().filter(member -> skills.containsKey(member.userId()))
-                .map(member -> MemberResponse.of(member, skills.get(member.userId()))).toList();
+                .map(member -> MemberResponse.of(member, skills.get(member.userId()),
+                        member.getId() == currentMemberId)).toList();
     }
 
     private static long roomId(String value) {
