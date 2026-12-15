@@ -15,6 +15,7 @@ import com.teamplemate.conversation.port.FakeMemberDisplayNamePort;
 import com.teamplemate.conversation.port.FakeMilestonePort;
 import com.teamplemate.conversation.port.FakePushPort;
 import com.teamplemate.meeting.port.FakeAiMeetingClient;
+import com.teamplemate.meeting.port.FakeEmbeddingClient;
 import com.teamplemate.meeting.port.FakeMeetingJobPort;
 import com.teamplemate.report.port.FakeMeetingAttendancePort;
 import com.teamplemate.shared.port.FakeActiveRoomPort;
@@ -153,5 +154,12 @@ public class BFakePortConfig {
     @Primary
     FakeAiMeetingClient fakeAiMeetingClient() {
         return new FakeAiMeetingClient();
+    }
+
+    // 임베딩 서버(AI 서버 /internal/v1/embeddings)를 부르지 않는다. 실제 HTTP 클라이언트는 HttpEmbeddingClientTest가 확인한다
+    @Bean
+    @Primary
+    FakeEmbeddingClient fakeEmbeddingClient() {
+        return new FakeEmbeddingClient();
     }
 }
