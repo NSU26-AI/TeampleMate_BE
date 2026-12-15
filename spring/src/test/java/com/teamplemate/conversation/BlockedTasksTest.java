@@ -152,6 +152,46 @@ class BlockedTasksTest {
         assertThat(followupService.currentBlockedTasks(ROOM)).isEmpty();
     }
 
+    @Test
+    @DisplayName("응답 시각이 같으면 id가 큰(나중에 만든) 팔로업이 최신이다: BLOCKED 뒤 PROGRESS면 제외")
+    void sameRespondedAtLargerIdWins() {
+        long task = task(ROOM, "동점 업무");
+        seed(ROOM, task, "TEAM", "BLOCKED", "막혔어요", NOW);
+        seed(ROOM, task, "TEAM", "PROGRESS", "풀렸어요", NOW);
+
+        assertThat(followupService.currentBlockedTasks(ROOM)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("예전 BLOCKED 뒤의 최신 응답이 아직 분류되지 않았으면 예전 BLOCKED로 되돌아가지 않고 제외한다")
+    void latestUnclassifiedHidesOlderBlocked() {
+        long task = task(ROOM, "분류 대기 업무");
+        seed(ROOM, task, "TEAM", "BLOCKED", "막혔어요", NOW);
+        seed(ROOM, task, "TEAM", null, "음...", NOW.plusSeconds(3600));
+
+        assertThat(followupService.currentBlockedTasks(ROOM)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("예전 TEAM BLOCKED 뒤에 최신 PRIVATE BLOCKED 답장이 있으면 제외한다(가시성은 최신 선택 뒤에 거른다)")
+    void latestPrivateHidesOlderTeamBlocked() {
+        long task = task(ROOM, "비공개로 바뀐 업무");
+        seed(ROOM, task, "TEAM", "BLOCKED", "공개로 막혔어요", NOW);
+        seed(ROOM, task, "PRIVATE", "BLOCKED", "비공개로 막혔어요", NOW.plusSeconds(3600));
+
+        assertThat(followupService.currentBlockedTasks(ROOM)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("같은 업무의 팔로업은 사람 구분 없이 최신 1건만 본다: 담당이 바뀌어 새 담당자가 답하면 이전 BLOCKED는 덮인다")
+    void latestAcrossMembers() {
+        long task = task(ROOM, "담당 바뀐 업무");
+        seed(ROOM, task, "TEAM", "BLOCKED", "이전 담당자가 막혔어요", NOW, MATE);
+        seed(ROOM, task, "TEAM", "PROGRESS", "새 담당자가 진행 중", NOW.plusSeconds(3600), ME);
+
+        assertThat(followupService.currentBlockedTasks(ROOM)).isEmpty();
+    }
+
     private long task(long roomId, String title) {
         return creation.createManual(roomId, ME, new NewTaskCommand(title, null, DUE, null, List.of(), 90,
                 List.of("초안", "검토"), List.of(), null));
@@ -160,6 +200,12 @@ class BlockedTasksTest {
     // 팔로업 한 건을 넣는다. replyVisibility가 null이면 답장 없는 질문만 있는 상태다
     private void seed(long roomId, long taskId, String replyVisibility, String replyClass, String replyBody,
             Instant respondedAt) {
+        seed(roomId, taskId, replyVisibility, replyClass, replyBody, respondedAt, MATE);
+    }
+
+    // 질문 대상 팀원(memberId)을 지정하는 버전
+    private void seed(long roomId, long taskId, String replyVisibility, String replyClass, String replyBody,
+            Instant respondedAt, long memberId) {
         long question = message(roomId, "TEAM", "FOLLOWUP", "AGENT", "어디까지 됐나요?");
         Long reply = null;
         if (replyVisibility != null) {
@@ -168,7 +214,7 @@ class BlockedTasksTest {
         jdbc.update("insert into followups (room_id, member_id, local_date, task_id, question_message_id, "
                         + "reply_message_id, reply_class, responded_at, created_at, updated_at) "
                         + "values (?, ?, date '2026-12-14' + ?, ?, ?, ?, ?, ?, now(), now())",
-                roomId, MATE, seedDay++, taskId, question, reply, replyClass,
+                roomId, memberId, seedDay++, taskId, question, reply, replyClass,
                 respondedAt == null ? null : Timestamp.from(respondedAt));
     }
 

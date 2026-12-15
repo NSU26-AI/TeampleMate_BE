@@ -108,7 +108,7 @@ public class FollowupService {
     }
 
     /**
-     * 지금 막혀 있는 업무. 회의 안건 초안의 BLOCKED_TASK가 쓴다(A 도메인 회의 기능과 meeting이 호출).
+     * 지금 막혀 있는 업무. 회의 안건 초안의 BLOCKED_TASK가 쓴다(호출 주체는 BlockedTask 주석 참고).
      * 조건은 모두 만족해야 한다.
      *  - 그 업무의 가장 최근 응답(respondedAt이 가장 늦은 팔로업)의 분류가 BLOCKED
      *  - 같은 방의 활성 업무이고 DONE·CANCELLED가 아님(task 도메인의 서비스가 정한다)
@@ -122,6 +122,7 @@ public class FollowupService {
         // 활성이고 끝나지 않은 업무만 대상이다. 제목도 여기서 얻는다(다른 도메인 저장소는 직접 읽지 않는다)
         Map<Long, String> titles = tasks.openTaskTitles(roomId);
 
+        // 사람 구분 없이 업무별 최신 1건만 본다: 재배분으로 담당이 바뀐 뒤 이전 담당자의 BLOCKED가 덮이는 것이 의도다
         // 최근 응답 순으로 읽으므로 업무마다 처음 만나는 팔로업이 가장 최근 응답이다
         Map<Long, Followup> latestByTask = new LinkedHashMap<>();
         for (Followup followup : followups
