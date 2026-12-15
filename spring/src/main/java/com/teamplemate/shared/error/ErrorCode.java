@@ -43,6 +43,10 @@ public enum ErrorCode {
     FILE_TOO_LARGE(HttpStatus.CONTENT_TOO_LARGE, "파일 크기 제한을 초과했습니다."),
     UNSUPPORTED_FILE_TYPE(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "지원하지 않는 파일 형식입니다."),
 
+    // 422: 요청은 올바르지만 내용을 처리할 수 없다(명세 1절: 확인·직접 입력으로 안내). 회의 녹음 정리가 쓴다
+    NO_VALID_CONTENT(HttpStatus.UNPROCESSABLE_CONTENT, "처리할 수 있는 내용이 없습니다. 내용을 직접 입력해 주세요."),
+    EXTRACTION_FAILED(HttpStatus.UNPROCESSABLE_CONTENT, "내용을 정리하지 못했습니다. 확인 후 직접 입력해 주세요."),
+
     // 5xx: 서버나 외부 의존성의 문제
     INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "서버에서 오류가 발생했습니다."),
     DEPENDENCY_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "외부 서비스에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.");

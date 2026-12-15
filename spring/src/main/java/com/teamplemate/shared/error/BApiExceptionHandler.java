@@ -51,8 +51,10 @@ import org.springframework.web.multipart.support.MissingServletRequestPartExcept
         "com.teamplemate.task",
         "com.teamplemate.conversation",
         "com.teamplemate.complaint",
+        "com.teamplemate.vote",
         "com.teamplemate.report",
-        "com.teamplemate.agentrun"
+        "com.teamplemate.agentrun",
+        "com.teamplemate.meeting"
 })
 // 나중에 전역 처리기가 생겨도 B 컨트롤러에는 이 처리기가 먼저 적용되게 한다
 @Order(Ordered.HIGHEST_PRECEDENCE)

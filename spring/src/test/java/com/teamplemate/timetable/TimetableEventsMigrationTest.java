@@ -19,7 +19,7 @@ class TimetableEventsMigrationTest {
     @Test
     void existingDraftAndVersionClassesReceiveStableIdsWithoutChangingTimetables() {
         var source = new DriverManagerDataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
-        Flyway.configure().dataSource(source).target("202612151120").load().migrate();
+        Flyway.configure().dataSource(source).target("202612151943").load().migrate();
         var jdbc = new JdbcTemplate(source);
         long user = jdbc.queryForObject("""
                 INSERT INTO users(kakao_subject, nickname, status, created_at, updated_at)

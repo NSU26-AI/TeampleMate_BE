@@ -127,6 +127,11 @@ public class Complaint extends BaseEntity {
         move(ComplaintStatus.APPROVED, ComplaintStatus.PUBLISHED);
     }
 
+    /** 규칙 투표의 결과가 적용됐다. 게시(PUBLISHED)한 고충만 끝낼 수 있다(ERD 4절). */
+    public void closeAfterVote() {
+        move(ComplaintStatus.PUBLISHED, ComplaintStatus.RESOLVED);
+    }
+
     /** 심각한 내용이라 상담 안내로 끝낸다. */
     public void resolve() {
         move(ComplaintStatus.RECEIVED, ComplaintStatus.RESOLVED);
