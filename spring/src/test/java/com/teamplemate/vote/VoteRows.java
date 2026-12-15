@@ -5,20 +5,20 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
-final class VoteRows {
+public final class VoteRows {
 
     private VoteRows() {
     }
 
     /** 투표·방 관련 테이블을 비운다. 다른 테스트가 남긴 행과 섞이지 않게 한다. */
-    static void clear(JdbcTemplate jdbc) {
+    public static void clear(JdbcTemplate jdbc) {
         jdbc.execute("truncate table rule_proposals, proposal_reviews, proposal_approvals, complaints, ballots, vote_eligible_members, vote_options, votes, messages, agent_steps, "
                 + "agent_runs, task_events, task_steps, task_assignments, tasks, rooms, room_members, users "
                 + "restart identity cascade");
     }
 
     /** 방은 활성 방장이 있어야 커밋되므로(DB 트리거) 방장까지 한 트랜잭션에서 넣는다. */
-    static long room(JdbcTemplate jdbc) {
+    public static long room(JdbcTemplate jdbc) {
         TransactionTemplate tx = new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
         return tx.execute(status -> {
             long roomId = jdbc.queryForObject("insert into rooms (name, phase, deadline_at, version, created_at, "
@@ -31,11 +31,11 @@ final class VoteRows {
         });
     }
 
-    static long owner(JdbcTemplate jdbc, long roomId) {
+    public static long owner(JdbcTemplate jdbc, long roomId) {
         return jdbc.queryForObject("select owner_member_id from rooms where id = ?", Long.class, roomId);
     }
 
-    static long member(JdbcTemplate jdbc, long roomId, String nickname, String status) {
+    public static long member(JdbcTemplate jdbc, long roomId, String nickname, String status) {
         long userId = jdbc.queryForObject("insert into users (kakao_subject, nickname, status, created_at, "
                 + "updated_at) values (?, ?, 'ACTIVE', now(), now()) returning id", Long.class,
                 "kakao-" + nickname + "-" + roomId, nickname);
@@ -45,7 +45,7 @@ final class VoteRows {
                 roomId, userId, nickname, status);
     }
 
-    static long task(JdbcTemplate jdbc, long roomId, String title) {
+    public static long task(JdbcTemplate jdbc, long roomId, String title) {
         long taskId = jdbc.queryForObject("insert into tasks (room_id, title, required_skills, estimated_minutes, due_at, "
                 + "status, source, is_active, version, created_at, updated_at) values (?, ?, '[]'::jsonb, 60, "
                 + "now() + interval '1 day', 'TODO', 'MANUAL', true, 1, now(), now()) returning id", Long.class,
@@ -57,7 +57,7 @@ final class VoteRows {
     }
 
     /** 규칙 투표가 가리킬 데이터 패턴 제안 한 건(agent_runs 포함). */
-    static long proposal(JdbcTemplate jdbc, long roomId) {
+    public static long proposal(JdbcTemplate jdbc, long roomId) {
         long runId = jdbc.queryForObject("insert into agent_runs (room_id, trigger_kind, trigger_key, status, "
                 + "visibility, checkpoint_thread_id, created_at, updated_at) values (?, 'HOURLY', gen_random_uuid()::text, 'SUCCEEDED', "
                 + "'TEAM', 'seed', now(), now()) returning id", Long.class, roomId);
