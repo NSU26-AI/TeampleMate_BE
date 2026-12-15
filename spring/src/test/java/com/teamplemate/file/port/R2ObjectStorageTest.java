@@ -19,6 +19,7 @@ class R2ObjectStorageTest {
     private HttpServer server;
     private R2ObjectStorage storage;
     private final LinkedBlockingQueue<Request> requests = new LinkedBlockingQueue<>();
+    private final byte[] download = new byte[]{7, 8, 9};
     private final AtomicInteger responseStatus = new AtomicInteger(200);
     private final R2Properties properties = new R2Properties("0".repeat(32), "test-access", "test-secret-not-real", "private-test");
 
@@ -33,6 +34,10 @@ class R2ObjectStorageTest {
                 byte[] body = "<Error><Code>AccessDenied</Code><Message>private provider detail</Message></Error>".getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().add("Content-Type", "application/xml");
                 exchange.sendResponseHeaders(code, body.length); exchange.getResponseBody().write(body);
+            } else if (exchange.getRequestMethod().equals("GET") && code == 200) {
+                exchange.getResponseHeaders().add("Content-Type", "image/png");
+                exchange.sendResponseHeaders(200, download.length);
+                exchange.getResponseBody().write(download);
             } else exchange.sendResponseHeaders(exchange.getRequestMethod().equals("DELETE") ? 204 : code, -1);
             exchange.close();
         });
@@ -84,6 +89,31 @@ class R2ObjectStorageTest {
         assertThatThrownBy(() -> storage.delete("private-key")).isInstanceOfSatisfying(ApiException.class,
                 ex -> assertThat(ex.code()).isEqualTo(ErrorCode.DEPENDENCY_UNAVAILABLE));
         assertThat(requests).hasSize(2);
+    }
+
+    @Test
+    void getUsesSignedRequestAndReturnsStreamAndConfirmedLength() throws Exception {
+        try (var object = storage.open("timetables/original")) {
+            assertThat(object.sizeBytes()).isEqualTo(download.length);
+            assertThat(object.stream().readAllBytes()).isEqualTo(download);
+            assertThat(object.toString()).doesNotContain("original", "private-test");
+        }
+        Request request = requests.remove();
+        assertThat(request.method()).isEqualTo("GET");
+        assertThat(request.path()).isEqualTo("/private-test/timetables/original");
+        assertThat(request.header("Authorization")).startsWith("AWS4-HMAC-SHA256 ").contains("/auto/s3/aws4_request");
+    }
+
+    @Test
+    void missingRemoteObjectIsGeneric503() {
+        responseStatus.set(404);
+        assertThatThrownBy(() -> storage.open("private-missing-key"))
+                .isInstanceOfSatisfying(ApiException.class, ex -> {
+                    assertThat(ex.code()).isEqualTo(ErrorCode.DEPENDENCY_UNAVAILABLE);
+                    assertThat(ex.getMessage()).doesNotContain("private-missing-key", "private-test");
+                    assertThat(ex.getCause()).isNull();
+                });
+        assertThat(requests).hasSize(1);
     }
 
     @Test

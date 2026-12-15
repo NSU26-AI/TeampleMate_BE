@@ -85,7 +85,7 @@ A008 `POST /api/v1/files`의 TIMETABLE 분기를 구현했다. 활성 사용자 
 
 사용자 선택에 따라 PNG·JPEG만 허용하고 파일당 최대 10 MiB다. 확장자·MIME·매직 바이트·이미지 헤더를 함께 확인한다. 전체 이미지 디코딩이나 시간표 인식은 수행하지 않는다. 경로·제어 문자가 포함되거나 255자를 넘는 표시 이름은 거절한다. 잘못된 입력은 400 VALIDATION_ERROR, roomId 조합은 400 INVALID_FIELD_COMBINATION, 크기 초과는 413 FILE_TOO_LARGE, 지원하지 않는 형식은 415 UNSUPPORTED_FILE_TYPE이다. 미인증·탈퇴 사용자는 401이다.
 
-성공하면 201과 `{id, kind, name, mimeType, sizeBytes, state}` 여섯 필드를 반환한다. id는 문자열, state는 UPLOADED이며 크기·MIME는 서버가 확인한 값이다. 원본은 비공개 R2 버킷에 저장하고 저장 키·버킷·업로더 ID·접근 URL은 응답에 넣지 않는다. 이 단계에는 다운로드(A009), 인식(A012), 시간표 확정(A015), 입장(A029)이 포함되지 않는다.
+성공하면 201과 `{id, kind, name, mimeType, sizeBytes, state}` 여섯 필드를 반환한다. id는 문자열, state는 UPLOADED이며 크기·MIME는 서버가 확인한 값이다. 원본은 비공개 R2 버킷에 저장하고 저장 키·버킷·업로더 ID·접근 URL은 응답에 넣지 않는다. 시간표 원본 다운로드(A009)는 아래 안내를 참고한다. 인식(A012), 시간표 확정(A015), 입장(A029)은 후속 단계다.
 
 spring/.env에 R2_ACCOUNT_ID·R2_ACCESS_KEY_ID·R2_SECRET_ACCESS_KEY·R2_BUCKET을 설정하고 버킷 공개 접근을 끈다. R2 계정 ID는 32자리 16진수이며 나머지는 해당 버킷에 객체 쓰기·삭제 권한을 가진 값으로 설정한다. 설정이 없으면 신규 업로드만 503 DEPENDENCY_UNAVAILABLE로 거절한다. 실제 R2 연결은 이 설정 후 확인해야 한다.
 
@@ -129,6 +129,24 @@ resourceId가 없으면 resourceType도 null이다. 실패한 시간표 작업�
 이번 단계에는 작업 상태를 저장할 jobs 테이블과 조회 API만 추가한다. **업로드 응답의 file id를 jobId로 사용하면 안 된다. 현재 업로드는 작업을 만들지 않으며 A012가 구현되기 전에는 정상 사용 흐름에서 조회할 작업이 생기지 않는다.** 인식 시작·실행(A012), 실패 작업 수동 재시도(A011), 시간표 조회·확정(A013~A015), 입장(A029)은 후속 단계다.
 
 새 마이그레이션 V202612151100__a_create_jobs.sql은 현재 main의 기존 마이그레이션 뒤에 적용한다. 기존 SQL은 수정하지 않는다. DB 준비는 기존 LOCAL_DATABASE.md 절차를 따른다. 테스트는 전용 PostgreSQL에만 작업을 만들며 개발 DB에 임의 작업을 넣지 않는다.
+
+## 본인 시간표 원본 다운로드
+
+A009 `GET /api/v1/files/{fileId}/content`의 TIMETABLE 분기다. 활성 사용자 JWT가 필요하며 업로더 본인만 읽을 수 있다. 같은 방의 방장도 타인의 시간표 원본을 읽을 수 없다. 잘못된 문자열 BIGINT ID는 400, 미인증·탈퇴 사용자는 401, 없는 파일·타인 파일·REJECTED·보존 기간 만료는 404다. 보존 기한이 NULL이면 이 만료 조건은 적용하지 않고, 기한과 같은 순간부터 거절한다. 서버 UTC 기준이며 데모 방 시각에 영향을 받지 않는다.
+
+성공하면 application/octet-stream과 원본 바이트를 스트리밍한다. Content-Disposition은 attachment이며 UTF-8 파일명을 제공하고 Content-Length와 Cache-Control: no-store를 반환한다. R2 주소로 리다이렉트하지 않으며 내부 저장 키·버킷·서명 URL을 응답에 넣지 않는다. 허용된 프론트 Origin에서 Content-Disposition을 읽을 수 있도록 CORS expose 헤더에 추가했다.
+
+```bash
+curl "http://localhost:8080/api/v1/files/$FILE_ID/content" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  --output timetable.png
+```
+
+FILE_ID는 A008 업로드 응답의 id다. DB 권한·상태를 확인한 뒤 R2 GET을 열며 스트림을 전송하는 동안 DB 트랜잭션을 유지하지 않는다. 객체 헤더의 크기가 메타데이터와 다르면 스트림을 닫고 503으로 거절한다. 원격 객체 누락·저장소 오류도 503이다. 전송 도중 연결이 끊기면 이미 전송한 바이트를 JSON 오류로 바꿀 수 없으므로 클라이언트는 불완전한 다운로드를 다시 요청해야 한다. 스트림 읽기·종료 오류에는 원격 내부 경로를 전달하지 않고, 완료 전 종료는 SDK 연결을 중단한다.
+
+HEAD는 같은 본인 권한을 검사하고 본문 없이 헤더만 반환하며 R2 객체를 열지 않는다. Range 부분 전송은 이번 범위에서 지원하지 않고 전체 파일을 200으로 반환한다. UPLOADED·PROCESSING·READY 원본은 조회할 수 있다. ASSIGNMENT·RUBRIC·RECORDING·REPORT 다운로드는 각 접근 규칙이 연결되기 전까지 본인 요청도 503으로 거절한다. 기여 PDF의 전원 확인 규칙은 후속 단계에서 연결한다.
+
+`./gradlew test --tests com.teamplemate.file.TimetableDownloadApiTest --tests com.teamplemate.file.TimetableDownloadHttpTest --tests com.teamplemate.file.port.R2ObjectStorageTest --tests com.teamplemate.file.port.ObjectReadStreamTest`로 실제 JWT·PostgreSQL의 업로드→다운로드·권한·만료·헤더·CORS와 실제 Tomcat 응답, 로컬 서버의 SDK GET·중단 스트림을 확인한다. `./scripts/test-auth-integration.sh`에는 Fake 카카오 로그인→업로드→본인 다운로드가 포함된다. 실제 R2 실연결 점검은 이번 작업 범위에서 제외하며 새 마이그레이션은 없다.
 
 ## 초대 링크 발급
 

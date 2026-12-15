@@ -264,6 +264,13 @@ class AuthFlowIntegrationTest {
                 .andExpect(status().isCreated()).andReturn().getResponse();
         assertThat(json.readTree(second.getContentAsString())).isEqualTo(json.readTree(first.getContentAsString()));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM files", Integer.class)).isEqualTo(1);
+        when(objectStorage.open(anyString())).thenAnswer(call -> new com.teamplemate.file.port.ObjectStoragePort.StoredObject(
+                new java.io.ByteArrayInputStream(png), png.length));
+        String fileId = json.readTree(first.getContentAsString()).get("id").asString();
+        mvc.perform(get("/api/v1/files/" + fileId + "/content").header("Authorization", "Bearer " + access))
+                .andExpect(status().isOk()).andExpect(content().contentType("application/octet-stream"))
+                .andExpect(content().bytes(png)).andExpect(header().exists("Content-Disposition"));
+        verify(objectStorage, times(1)).open(anyString());
         verify(objectStorage, times(1)).put(anyString(), eq("image/png"), any(byte[].class));
     }
 
