@@ -38,8 +38,8 @@ public class RecordingProcessService {
 
     private static final Logger log = LoggerFactory.getLogger(RecordingProcessService.class);
 
-    /** 실행기 대기열이 가득 차 시작하지 못했을 때 작업에 남기는 공개 오류 코드. */
-    static final String SERVER_BUSY = "MEETING_PROCESS_BUSY";
+    /** 실행기 대기열이 가득 차 시작하지 못했을 때 작업에 남기는 공개 오류 코드(명세 1절: 잠시 후 재시도할 외부 장애). */
+    static final String SERVER_BUSY = ErrorCode.DEPENDENCY_UNAVAILABLE.name();
 
     private final MeetingRepository meetings;
     private final MeetingParticipantRepository participants;

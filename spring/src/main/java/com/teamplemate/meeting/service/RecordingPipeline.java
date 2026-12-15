@@ -33,11 +33,11 @@ public class RecordingPipeline {
     /** 전사 요청이 녹음을 받는 데 필요한 시간만 허용한다(CLAUDE.md 8절: 짧은 TTL). */
     private static final Duration URL_TTL = Duration.ofMinutes(5);
 
-    /** 예상하지 못한 실패에 쓰는 공개 가능한 오류 코드. */
-    static final String PROCESS_FAILED = "MEETING_PROCESS_FAILED";
+    /** 예상하지 못한 내부 예외에 쓰는 공개 가능한 오류 코드(명세 1절 코드표). */
+    static final String PROCESS_FAILED = ErrorCode.INTERNAL_ERROR.name();
 
-    /** 발언이 하나도 없는 전사. 무음이거나 인식 실패라 회의록을 만들 수 없다. */
-    static final String TRANSCRIPT_EMPTY = "MEETING_TRANSCRIPT_EMPTY";
+    /** 발언이 하나도 없는 전사(무음이거나 인식 실패)라 회의록을 만들 수 없을 때. 명세 1절 코드표의 422 코드다. */
+    static final String TRANSCRIPT_EMPTY = ErrorCode.NO_VALID_CONTENT.name();
 
     private final MeetingJobPort jobs;
     private final RecordingFilePort files;

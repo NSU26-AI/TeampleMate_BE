@@ -71,7 +71,7 @@ class RecordingSubmitRejectedTest {
     }
 
     @Test
-    @DisplayName("실행기가 가득 차 제출이 거절되면 작업은 FAILED(MEETING_PROCESS_BUSY), 회의는 SCHEDULED로 돌아간다")
+    @DisplayName("실행기가 가득 차 제출이 거절되면 작업은 FAILED(DEPENDENCY_UNAVAILABLE), 회의는 SCHEDULED로 돌아간다")
     void rejectedSubmissionClosesJobAndRevertsMeeting() throws Exception {
         VoteRows.clear(jdbc);
         currentMember.clear();
@@ -101,7 +101,7 @@ class RecordingSubmitRejectedTest {
         assertThat(response.getStatus()).isEqualTo(202);
         assertThat(jobs.all()).hasSize(1);
         assertThat(jobs.all().getFirst().status).isEqualTo("FAILED");
-        assertThat(jobs.all().getFirst().errorCode).isEqualTo("MEETING_PROCESS_BUSY");
+        assertThat(jobs.all().getFirst().errorCode).isEqualTo("DEPENDENCY_UNAVAILABLE");
         assertThat(jdbc.queryForObject("select status from meetings where id = ?", String.class, meetingId))
                 .isEqualTo("SCHEDULED");
     }

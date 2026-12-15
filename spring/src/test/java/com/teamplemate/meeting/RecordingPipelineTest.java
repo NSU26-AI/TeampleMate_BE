@@ -225,20 +225,32 @@ class RecordingPipelineTest {
     }
 
     @Test
-    @DisplayName("발언이 0개인 전사는 성공이 아니라 MEETING_TRANSCRIPT_EMPTY 실패이고, 회의는 SCHEDULED로 돌아가며 회의록이 없다")
+    @DisplayName("발언이 0개인 전사는 성공이 아니라 NO_VALID_CONTENT 실패이고, 회의는 SCHEDULED로 돌아가며 회의록이 없다")
     void emptyTranscriptFails() {
         ai.setTranscript(new com.teamplemate.meeting.port.Transcript("fake", List.of(), List.of()));
 
         pipeline.execute(jobId, meetingId, roomId, fileId);
 
         assertThat(jobs.job(jobId).status).isEqualTo("FAILED");
-        assertThat(jobs.job(jobId).errorCode).isEqualTo("MEETING_TRANSCRIPT_EMPTY");
+        assertThat(jobs.job(jobId).errorCode).isEqualTo("NO_VALID_CONTENT");
         // 빈 전사로는 추출을 부르지 않는다
         assertThat(ai.extractNicknames).isEmpty();
         assertThat(jdbc.queryForObject("select count(*) from meeting_minutes where meeting_id = ?", Integer.class,
                 meetingId)).isZero();
         assertThat(jdbc.queryForObject("select status from meetings where id = ?", String.class, meetingId))
                 .isEqualTo("SCHEDULED");
+    }
+
+    @Test
+    @DisplayName("AI 호출이 명세 코드의 ApiException(예: EXTRACTION_FAILED)으로 실패하면 작업의 errorCode가 그 코드 그대로다")
+    void apiExceptionCodeIsPassedThrough() {
+        ai.failExtract(new com.teamplemate.shared.error.ApiException(
+                com.teamplemate.shared.error.ErrorCode.EXTRACTION_FAILED));
+
+        pipeline.execute(jobId, meetingId, roomId, fileId);
+
+        assertThat(jobs.job(jobId).status).isEqualTo("FAILED");
+        assertThat(jobs.job(jobId).errorCode).isEqualTo("EXTRACTION_FAILED");
     }
 
     @Test
@@ -273,7 +285,7 @@ class RecordingPipelineTest {
     private void assertFailedAndReverted() {
         FakeMeetingJobPort.Job job = jobs.job(jobId);
         assertThat(job.status).isEqualTo("FAILED");
-        assertThat(job.errorCode).isEqualTo("MEETING_PROCESS_FAILED");
+        assertThat(job.errorCode).isEqualTo("INTERNAL_ERROR");
         assertThat(jdbc.queryForObject("select count(*) from meeting_minutes where meeting_id = ?", Integer.class,
                 meetingId)).isZero();
         assertThat(jdbc.queryForObject("select status from meetings where id = ?", String.class, meetingId))

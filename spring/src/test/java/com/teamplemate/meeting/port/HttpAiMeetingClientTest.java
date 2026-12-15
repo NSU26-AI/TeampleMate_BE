@@ -79,15 +79,49 @@ class HttpAiMeetingClientTest {
     }
 
     @Test
-    @DisplayName("200이 아닌 응답은 DEPENDENCY_UNAVAILABLE")
-    void nonOkIsUnavailable() {
+    @DisplayName("AI 서버의 5xx와 본문 없는 오류 응답은 DEPENDENCY_UNAVAILABLE")
+    void serverErrorIsUnavailable() {
         server.expect(requestTo("http://ai.test/internal/v1/meetings/transcribe"))
                 .andRespond(withStatus(HttpStatus.BAD_GATEWAY));
         server.expect(requestTo("http://ai.test/internal/v1/meetings/extract"))
-                .andRespond(withStatus(HttpStatus.UNPROCESSABLE_ENTITY));
+                .andRespond(withStatus(HttpStatus.UNAUTHORIZED));
 
-        assertUnavailable(() -> client.transcribe("u"));
-        assertUnavailable(() -> client.extract(List.of(), List.of()));
+        assertFails(() -> client.transcribe("u"), ErrorCode.DEPENDENCY_UNAVAILABLE);
+        assertFails(() -> client.extract(List.of(), List.of()), ErrorCode.DEPENDENCY_UNAVAILABLE);
+    }
+
+    @Test
+    @DisplayName("AI가 413을 주면 FILE_TOO_LARGE, 415면 UNSUPPORTED_FILE_TYPE로 그대로 전달한다(명세 1절 코드표)")
+    void tooLargeAndUnsupportedAreMapped() {
+        server.expect(requestTo("http://ai.test/internal/v1/meetings/transcribe"))
+                .andRespond(withStatus(HttpStatus.CONTENT_TOO_LARGE).contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"code\":\"FILE_TOO_LARGE\",\"message\":\"m\"}"));
+        server.expect(requestTo("http://ai.test/internal/v1/meetings/transcribe"))
+                .andRespond(withStatus(HttpStatus.UNSUPPORTED_MEDIA_TYPE));
+
+        assertFails(() -> client.transcribe("u"), ErrorCode.FILE_TOO_LARGE);
+        assertFails(() -> client.transcribe("u"), ErrorCode.UNSUPPORTED_FILE_TYPE);
+    }
+
+    @Test
+    @DisplayName("AI가 422를 주면 본문 code(NO_VALID_CONTENT/EXTRACTION_FAILED)를 그대로 쓰고, 모르는 code나 본문 없음은 EXTRACTION_FAILED")
+    void unprocessableUsesBodyCode() {
+        server.expect(requestTo("http://ai.test/internal/v1/meetings/transcribe"))
+                .andRespond(withStatus(HttpStatus.UNPROCESSABLE_CONTENT).contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"code\":\"NO_VALID_CONTENT\",\"message\":\"m\"}"));
+        server.expect(requestTo("http://ai.test/internal/v1/meetings/extract"))
+                .andRespond(withStatus(HttpStatus.UNPROCESSABLE_CONTENT).contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"code\":\"EXTRACTION_FAILED\"}"));
+        server.expect(requestTo("http://ai.test/internal/v1/meetings/extract"))
+                .andRespond(withStatus(HttpStatus.UNPROCESSABLE_CONTENT).contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"code\":\"SOMETHING_ELSE\"}"));
+        server.expect(requestTo("http://ai.test/internal/v1/meetings/extract"))
+                .andRespond(withStatus(HttpStatus.UNPROCESSABLE_CONTENT));
+
+        assertFails(() -> client.transcribe("u"), ErrorCode.NO_VALID_CONTENT);
+        assertFails(() -> client.extract(List.of(), List.of()), ErrorCode.EXTRACTION_FAILED);
+        assertFails(() -> client.extract(List.of(), List.of()), ErrorCode.EXTRACTION_FAILED);
+        assertFails(() -> client.extract(List.of(), List.of()), ErrorCode.EXTRACTION_FAILED);
     }
 
     @Test
@@ -98,12 +132,12 @@ class HttpAiMeetingClientTest {
         server.expect(requestTo("http://ai.test/internal/v1/meetings/extract"))
                 .andRespond(withSuccess("{\"summary\":\"요약\",\"decisions\":[]}", MediaType.APPLICATION_JSON));
 
-        assertUnavailable(() -> client.transcribe("u"));
-        assertUnavailable(() -> client.extract(List.of(), List.of()));
+        assertFails(() -> client.transcribe("u"), ErrorCode.DEPENDENCY_UNAVAILABLE);
+        assertFails(() -> client.extract(List.of(), List.of()), ErrorCode.DEPENDENCY_UNAVAILABLE);
     }
 
-    private static void assertUnavailable(Runnable call) {
+    private static void assertFails(Runnable call, ErrorCode expected) {
         assertThatThrownBy(call::run).isInstanceOf(ApiException.class)
-                .satisfies(e -> assertThat(((ApiException) e).code()).isEqualTo(ErrorCode.DEPENDENCY_UNAVAILABLE));
+                .satisfies(e -> assertThat(((ApiException) e).code()).isEqualTo(expected));
     }
 }

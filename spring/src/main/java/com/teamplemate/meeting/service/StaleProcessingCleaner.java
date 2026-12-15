@@ -9,7 +9,7 @@
  * updated_at(BaseEntity)을 시작 시각 대신 쓴다. 현재 시각은 데모 시간 이동과 무관한 "실제 경과"를 재야 하므로 방 시각이 아니라
  * 서버 Clock을 쓴다.
  *
- * 한계: 회의 -> 작업(jobs) 연결 컬럼이 없어 어떤 작업이 이 회의의 것인지 알 수 없다. 그래서 작업을 fail(MEETING_PROCESS_TIMEOUT)로
+ * 한계: 회의 -> 작업(jobs) 연결 컬럼이 없어 어떤 작업이 이 회의의 것인지 알 수 없다. 그래서 작업을 fail(DEPENDENCY_UNAVAILABLE)로
  * 닫지는 못하고 회의만 되돌린다. jobs 어댑터(#78)가 병합되면 resource_id=meetingId로 작업을 찾아 닫는 호출을 여기에 더해야 한다.
  */
 package com.teamplemate.meeting.service;
