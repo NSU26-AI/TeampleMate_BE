@@ -17,6 +17,7 @@ import com.jayway.jsonpath.JsonPath;
 import com.teamplemate.BFakePortConfig;
 import com.teamplemate.PostgresTestConfig;
 import com.teamplemate.agentrun.service.AgentRunService;
+import com.teamplemate.agentrun.service.RunOutcome;
 import com.teamplemate.agentrun.service.TriggerType;
 import com.teamplemate.complaint.port.AttendancePort;
 import com.teamplemate.complaint.port.FakeAttendancePort;
@@ -54,6 +55,7 @@ import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -572,6 +574,31 @@ class RuleProposalApiTest {
         assertThat(count("rule_proposals where version = 1 and text = '" + TEXT + "'")).isOne();
     }
 
+    // 검토가 실패한 채 실행이 끝나면 배치가 새 실행을 만든다(이슈 #73). 새 실행이 다시 쓰지 못하면 계속 멈춘다
+    @ParameterizedTest
+    @EnumSource(value = RunOutcome.class, names = {"COMPLETED", "ERROR", "TOOL_BUDGET_EXCEEDED"})
+    @DisplayName("끝난 실행(성공·실패·한도 초과)의 DRAFT는 새 실행이 고쳐 쓰고 version 2가 된다")
+    void 끝난_실행의_DRAFT는_새_실행이_고쳐_쓴다(RunOutcome outcome) throws Exception {
+        long complaint = readyComplaint();
+        long run = complaintRun(complaint, ME);
+        MockHttpServletResponse first = propose(draft(run, complaint));
+        assertThat(first.getStatus()).isEqualTo(201);
+        long retry = runs.startPrivate(ROOM, TriggerType.COMPLAINT_BATCH, "complaint-" + complaint + "-retry-1", ME);
+        // 처음 실행이 아직 도는 동안에는 여전히 409
+        runs.claim(run).orElseThrow();
+        assertError(propose(with(draft(retry, complaint), "text", "지각하면 미리 알리기")), 409, "INVALID_STATE");
+        runs.finish(run, outcome);
+
+        MockHttpServletResponse second = propose(with(draft(retry, complaint), "text", "지각하면 미리 알리기"));
+
+        assertThat(second.getStatus()).isEqualTo(201);
+        assertThat(JsonPath.<String>read(text(second), "$.id")).isEqualTo(JsonPath.<String>read(text(first), "$.id"));
+        assertThat(JsonPath.<Integer>read(text(second), "$.version")).isEqualTo(2);
+        assertThat(JsonPath.<String>read(text(second), "$.status")).isEqualTo("DRAFT");
+        assertThat(count("rule_proposals where agent_run_id = " + retry + " and version = 2")).isOne();
+        assertThat(savedComplaint(complaint)).containsEntry("status", "REVIEWING");
+    }
+
     // 다시 쓰기가 제안 행을 잠그지 않으면, 방금 통과한 제안을 옛 상태(DRAFT)로 알고 덮어쓴다
     @Test
     @DisplayName("DATA_PATTERN 다시 쓰기는 진행 중인 검토 결과 저장을 기다린 뒤 통과한 제안을 409로 거절한다")
@@ -817,6 +844,19 @@ class RuleProposalApiTest {
         assertThat(reply(replyBody(complaintRun(second, MATE))).getStatus()).isEqualTo(200);
         // 서울 2026-12-15 18:30
         assertThat(nextCheckAt(second)).isEqualTo(Instant.parse("2026-12-15T09:30:00Z"));
+    }
+
+    // 재시도 실행의 키에는 -retry-N이 붙는다(이슈 #73). 키를 못 읽으면 고충 상태가 갱신되지 않는다
+    @Test
+    @DisplayName("재시도 키(complaint-{id}-retry-N)의 실행에서 A105를 보내도 그 고충을 찾아 UNVERIFIED로 바꾼다")
+    void 재시도_키의_실행도_A105가_고충을_찾는다() throws Exception {
+        long complaint = complaint(ME, "ATTENDANCE");
+        long retry = runs.startPrivate(ROOM, TriggerType.COMPLAINT_BATCH, "complaint-" + complaint
+                + "-retry-" + NOW.getEpochSecond(), ME);
+
+        assertThat(reply(replyBody(retry)).getStatus()).isEqualTo(200);
+
+        assertThat(savedComplaint(complaint)).containsEntry("status", "UNVERIFIED");
     }
 
     // 분류 전에 UNVERIFIED가 되면 분류 배치(RECEIVED만 읽는다)에서 빠져 영영 분류되지 않는다

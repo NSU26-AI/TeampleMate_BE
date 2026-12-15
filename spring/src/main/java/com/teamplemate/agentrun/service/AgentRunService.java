@@ -7,7 +7,9 @@
  *
  * 누가 부르나: 트리거를 만드는 쪽(start, startPrivate), 고충 처리(requireRun, lockRun, interrupt), ToolCallAspect(reserveStep, completeStep, handlesComplaint),
  *              conversation의 메시지 응답 생성(traceableRunIds)과 판단 기록 조회. 실행 워커(claim, claimResume, finish).
- *              고충 배치(findQueued, startPrivate, closeInterrupted, isInterrupted).
+ *              고충 배치(findQueued, findUnfinished, startPrivate, closeInterrupted, isInterrupted, isEnded,
+ *              endedBefore),
+ *              초안 저장(isEnded).
  * 무엇을 부르나: agentrun의 repository, 방 시계(RoomClockPort).
  *
  * 지키는 규칙: 실행 한 번에 도구 8회·쓰기 3회(PRD, CLAUDE.md 7절).
@@ -52,8 +54,10 @@ public class AgentRunService {
     private static final int MAX_TOOL_CALLS = 8;
     private static final int MAX_WRITE_CALLS = 3;
 
-    // 고충 처리 실행의 트리거 키 형식. 괄호 안이 고충 ID다
-    private static final Pattern COMPLAINT_KEY = Pattern.compile("complaint-(\\d+)");
+    // 고충 처리 실행의 트리거 키 형식. 괄호 안이 고충 ID다. 검토에 실패해 배치가 다시 만든 실행은
+    // 뒤에 -retry-{처리 시각}이 붙는다(이슈 #73). AI 서버는 threadId가 문맥의 고충과 맞지 않으면 요청을 거절하므로
+    // 재시도 실행도 처음 실행과 같은 고충 thread를 써야 한다
+    private static final Pattern COMPLAINT_KEY = Pattern.compile("complaint-(\\d+)(?:-retry-\\d+)?");
 
     private final AgentRunRepository runs;
     private final AgentStepRepository steps;
@@ -112,6 +116,48 @@ public class AgentRunService {
         return runs.findByRoomIdAndTriggerKindAndTriggerKey(roomId, trigger, triggerKey)
                 .filter(run -> run.getStatus() == RunStatus.QUEUED)
                 .map(AgentRun::getId);
+    }
+
+    /** 아직 끝나지 않은 실행. queued가 true면 시작하지 못한(QUEUED) 것, false면 도는 중(RUNNING)이다. */
+    public record UnfinishedRun(long id, boolean queued) {
+    }
+
+    /**
+     * 같은 방·트리거에서 키가 접두사로 시작하고 아직 QUEUED나 RUNNING인 실행을 돌려준다.
+     * 고충 배치가 이전 재시도 실행이 남아 있는데 또 만드는 일을 막을 때 쓴다(이슈 #73).
+     * 멈춘(INTERRUPTED) 실행과 끝난 실행은 포함하지 않는다.
+     */
+    @Transactional(readOnly = true)
+    public Optional<UnfinishedRun> findUnfinished(long roomId, TriggerType trigger, String keyPrefix) {
+        return runs.findFirstByRoomIdAndTriggerKindAndTriggerKeyStartingWithAndStatusInOrderById(
+                        roomId, trigger, keyPrefix, List.of(RunStatus.QUEUED, RunStatus.RUNNING))
+                .map(run -> new UnfinishedRun(run.getId(), run.getStatus() == RunStatus.QUEUED));
+    }
+
+    /**
+     * 더 돌지 않는 실행(SUCCEEDED, FAILED, LIMITED)인지. QUEUED, RUNNING, INTERRUPTED(재개될 수 있다)와
+     * 없는 실행은 false다. 끝난 실행이 남긴 일은 다른 쪽이 이어받아도 겹치지 않는다(이슈 #73).
+     */
+    @Transactional(readOnly = true)
+    public boolean isEnded(long runId) {
+        return runs.findById(runId)
+                .map(run -> switch (run.getStatus()) {
+                    case SUCCEEDED, FAILED, LIMITED -> true;
+                    case QUEUED, RUNNING, INTERRUPTED -> false;
+                })
+                .orElse(false);
+    }
+
+    /**
+     * 끝난 실행(SUCCEEDED, FAILED, LIMITED)이고 종료 시각(방 시계)이 time보다 앞인지. 같거나 뒤면 false,
+     * 끝나지 않았거나 없는 실행도 false다. 고충 배치가 "지난 처리 시각 전에 끝난 실행"만 다시 시도할 때 쓴다.
+     */
+    @Transactional(readOnly = true)
+    public boolean endedBefore(long runId, Instant time) {
+        // 종료 시각은 끝난 실행에만 있다(markSucceeded, markFailed, markLimited, closeInterrupted)
+        return runs.findById(runId)
+                .map(run -> run.getEndedAt() != null && run.getEndedAt().isBefore(time))
+                .orElse(false);
     }
 
     /** 새 실행을 저장하고, ID가 확정된 뒤 RunQueued를 낸다(기존 실행을 돌려줄 때는 부르지 않는다). */
