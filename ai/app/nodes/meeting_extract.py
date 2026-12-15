@@ -11,8 +11,9 @@ LLM은 문장(요약, 결정 문구, 할 일 제목)과 "어느 발언이 근거
   2. 동의 표현이 없으면 DEFERRED: DECIDED라고 답해도 제안자와 다른 화자의 (부정이 없는) 동의
      발언이 근거에 없으면 보류로 내린다. 애매하면 보류가 안전하다(결정을 잘못 확정하는 쪽이 더 해롭다).
   3. 추정 금지: 마감은 근거 발언의 월·일과 일치할 때만(YYYY-MM-DD, Spring이 방 시간대 기준
-     그날의 끝으로 바꿔 쓴다), 예상 시간은 분·시간 표현이 있을 때만, 담당 자원자는 자원 표현을
-     쓴 화자일 때만 남기고 아니면 null로 바꾼다.
+     그날의 끝으로 바꿔 쓴다), 담당 자원자는 자원 표현을 쓴 화자일 때만 남기고 아니면 null로
+     바꾼다. 예상 시간은 LLM이 낸 숫자를 항상 버리고, 근거 발언의 시간 표현을 코드가 분으로
+     환산한 값만 쓴다(CLAUDE.md 7절 "LLM이 낸 숫자는 저장하지 않는다". 이 값이 배분 점수에 들어간다).
   4. candidateKey는 LLM이 아니라 코드가 순서대로(c1, c2, ...) 붙인다.
 
 전사 원문, 요약, 결정 문구는 로그나 예외 메시지에 넣지 않는다(ai.md 6절).
@@ -59,8 +60,28 @@ _NEGATION_MARKERS = ("못", "않", "아니", "반대", "싫", "안 좋", "별로
 # 자원 표현. 근거 발언에 있어야 그 화자를 담당 자원자로 인정한다
 # "알겠습니다", "좋겠어요"는 자원이 아니므로 "겠습니다"·"겠어요"는 넣지 않는다
 _VOLUNTEER_MARKERS = ("제가", "할게", "하겠", "맡겠", "맡을게", "할래")
-# 예상 시간 단위 표현. "분담", "분야"의 분은 제외한다
-_DURATION = re.compile(r"(\d+|[한두세네]|반)\s*(시간|분)(?!담|야)")
+# 한글 수(1~12). "열두"·"열한"을 "열"보다 먼저 두어 긴 말이 먼저 잡히게 한다
+_KOREAN_NUMBERS = {
+    "한": 1, "두": 2, "세": 3, "네": 4, "다섯": 5, "여섯": 6, "일곱": 7,
+    "여덟": 8, "아홉": 9, "열한": 11, "열두": 12, "열": 10,
+}
+# 시간 표현 한 덩어리를 찾는 정규식. 위에서부터 먼저 맞는 갈래가 이긴다.
+#   hours : "2시간", "1.5시간", "두 시간", "2시간 30분", "한 시간 반"
+#   half  : "반 시간"(=30분)
+#   mins  : "30분". "분담"·"분야"의 분, "분들"·"분께서"(사람을 높이는 분)는 제외한다
+# 한글 수는 앞이 한글이면 다른 낱말의 일부("간단한 시간")이므로 lookbehind로 거른다.
+# "세 분이 같이"처럼 한글 수 + "분"은 분 갈래가 숫자(\d)만 받으므로 읽히지 않는다.
+# (숫자 + "분이"는 "5분이면 돼요"처럼 시간으로 쓰는 일이 흔해 시간으로 읽는다)
+_DURATION = re.compile(
+    r"(?P<hours>(?:(?P<hn>\d+(?:\.\d+)?)|(?<![가-힣])(?P<hk>"
+    + "|".join(_KOREAN_NUMBERS)
+    + r"))\s*시간(?:\s*(?:(?P<hm>\d+)\s*분|(?P<hhalf>반)))?)"
+    r"|(?P<half>(?<![가-힣])반\s*시간)"
+    r"|(?P<mins>(?<![\d.])(?P<mn>\d+)\s*분(?!담|야|들|께))"
+)
+# 근거 발언에서 인정하는 예상 시간 범위(분). 1분 ~ 7일
+_MIN_MINUTES = 1
+_MAX_MINUTES = 7 * 24 * 60
 
 
 def _is_agreement(text: str) -> bool:
@@ -98,9 +119,34 @@ def _is_volunteer(speaker_key: str, cited: list[Utterance]) -> bool:
     )
 
 
-def _has_duration(texts: list[str]) -> bool:
-    """발언에 "30분", "두 시간" 같은 시간 단위 표현이 있는지 본다."""
-    return any(_DURATION.search(text) for text in texts)
+def _minutes_from_texts(texts: list[str]) -> int | None:
+    """근거 발언의 시간 표현을 코드가 분 단위로 환산한다. LLM이 낸 숫자는 쓰지 않는다.
+
+    규칙: 모든 근거 발언에서 시간 표현을 모아 값이 정확히 하나로 정해지면 그 값을 돌려준다.
+    표현이 없거나, 서로 다른 값이 여럿이거나(모호), 1분~7일(10080분) 범위를 벗어나면 None이다.
+    같은 값이 반복되는 것("30분", "30분이면")은 하나로 본다.
+    """
+    values: set[int] = set()
+    for text in texts:
+        for m in _DURATION.finditer(text):
+            if m.group("hours"):
+                hours = (
+                    float(m.group("hn")) if m.group("hn") else _KOREAN_NUMBERS[m.group("hk")]
+                )
+                total = hours * 60
+                if m.group("hm"):
+                    total += int(m.group("hm"))
+                elif m.group("hhalf"):
+                    total += 30
+            elif m.group("half"):
+                total = 30
+            else:
+                total = int(m.group("mn"))
+            values.add(round(total))
+    if len(values) != 1:
+        return None
+    (value,) = values
+    return value if _MIN_MINUTES <= value <= _MAX_MINUTES else None
 
 
 def _valid_due(due_at: str | None, texts: list[str]) -> str | None:
@@ -162,11 +208,10 @@ def _sanitize(extraction: LlmExtraction, request: ExtractRequest) -> ExtractResp
         volunteer = item.volunteer_speaker_key
         if volunteer is not None and not _is_volunteer(volunteer, cited):
             volunteer = None
-        # 마감은 근거 발언의 월·일과 일치할 때만, 예상 시간은 시간 단위 표현이 있을 때만 남긴다
+        # 마감은 근거 발언의 월·일과 일치할 때만 남긴다
         due_at = _valid_due(item.due_at, cited_texts)
-        minutes = item.estimated_minutes
-        if minutes is not None and (minutes <= 0 or not _has_duration(cited_texts)):
-            minutes = None
+        # 예상 시간은 item.estimated_minutes(LLM 숫자)를 쓰지 않고 근거 발언에서 코드가 읽는다
+        minutes = _minutes_from_texts(cited_texts)
         candidates.append(
             TaskCandidate(
                 candidateKey=f"c{len(candidates) + 1}",  # 규칙 4

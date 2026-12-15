@@ -421,3 +421,57 @@ def test_안건처럼_안이_들어간_말은_부정으로_보지_않는다(over
     )
 
     assert response.json()["decisions"][0]["status"] == "DECIDED"
+
+
+# ---- 예상 시간: LLM 숫자는 버리고 코드가 근거 발언에서 환산한다 (CLAUDE.md 7절) ----
+
+
+def _minutes(overrides: dict[Any, Any], text_list: list[str], llm_minutes: int | None) -> Any:
+    """발언들을 근거로 가리키는 후보 1개를 추출해 estimatedMinutes를 돌려준다."""
+    utterances = _utts(*[("2", t) for t in text_list])
+    response = _post(
+        overrides,
+        _llm(
+            candidates=[
+                _candidate(
+                    sourceUtteranceIndexes=list(range(len(text_list))),
+                    estimatedMinutes=llm_minutes,
+                )
+            ]
+        ),
+        utterances=utterances,
+    )
+    return response.json()["taskCandidates"][0]["estimatedMinutes"]
+
+
+@pytest.mark.parametrize(
+    ("texts", "llm_minutes", "expected"),
+    [
+        (["2시간이면 돼요"], 600, 120),  # LLM이 틀린 숫자를 내도 발언 값으로 덮는다
+        (["30분 걸려요"], 5, 30),
+        (["한 시간 반 걸려요"], None, 90),
+        (["1.5시간 정도요"], None, 90),
+        (["2시간 30분이요"], None, 150),
+        (["반 시간이면 돼요"], None, 30),
+        (["두 시간이면 돼요"], 1, 120),
+        (["다 하면 되겠네요"], 60, None),  # 시간 표현 없음 + LLM 숫자는 버린다
+        (["30분이나 2시간 걸려요"], 30, None),  # 서로 다른 값 → 모호
+        (["세 분이 같이 하면 돼요"], 180, None),  # 사람 수의 "분"
+        (["두 분은 쉬세요"], 120, None),
+        (["30분이면 돼요", "네 30분이요"], None, 30),  # 같은 값 반복은 하나
+        (["8일 걸려요 11000분"], None, None),  # 7일 초과
+    ],
+)
+def test_예상_시간은_코드가_근거_발언에서_환산한다(
+    overrides: dict[Any, Any], texts: list[str], llm_minutes: int | None, expected: int | None
+) -> None:
+    assert _minutes(overrides, texts, llm_minutes) == expected
+
+
+def test_근거_발언이_없는_후보는_예상_시간이_null이다(overrides: dict[Any, Any]) -> None:
+    # 근거가 없으면 후보 자체가 빠지므로(규칙 1) 시간이 남을 길이 없다
+    response = _post(
+        overrides,
+        _llm(candidates=[_candidate(sourceUtteranceIndexes=[], estimatedMinutes=60)]),
+    )
+    assert response.json()["taskCandidates"] == []
