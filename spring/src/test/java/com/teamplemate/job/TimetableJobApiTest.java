@@ -141,7 +141,9 @@ class TimetableJobApiTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"ASSIGNMENT_PARSE", "PLAN", "MEETING_PROCESS", "REPORT_PDF"})
+    // MEETING_PROCESS는 뺐다: API 명세 A010상 팀 회의 정리 작업은 방 멤버가 조회하므로 방장도 404가 아니다.
+    // 그 정책은 job/MeetingJobQueryTest가 고정한다.
+    @ValueSource(strings = {"ASSIGNMENT_PARSE", "PLAN", "REPORT_PDF"})
     void doesNotGrantGroupJobAccessThroughPrivateOwnerRules(String kind) throws Exception {
         long room = Long.parseLong(rooms.create(owner, UUID.randomUUID().toString(), new RoomInput("작업 권한 방",
                 OffsetDateTime.parse("2027-01-01T00:00:00Z"), "Asia/Seoul", "방장", true, true)).body().id());

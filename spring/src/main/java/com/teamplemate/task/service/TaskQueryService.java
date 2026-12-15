@@ -94,6 +94,10 @@ public class TaskQueryService {
             Long milestoneId, int estimatedMinutes) {
     }
 
+    /** 다른 도메인이 활성 미완료 업무의 제목을 확인할 때 쓰는 요약. */
+    public record OpenTaskSummary(long taskId, String title) {
+    }
+
     /**
      * 업무 상세.
      *
@@ -182,6 +186,14 @@ public class TaskQueryService {
                 .map(task -> new OpenTask(task.getId(), assigneeOf(task, assignees), task.getDueAt(),
                         progress(stepsByTask.getOrDefault(task.getId(), List.of())), task.getMilestoneId(),
                         task.getEstimatedMinutes()))
+                .toList();
+    }
+
+    /** 이 방의 활성 미완료 업무 요약. 다른 도메인은 task 저장소 대신 이 조회를 호출한다. */
+    @Transactional(readOnly = true)
+    public List<OpenTaskSummary> openTaskSummaries(long roomId) {
+        return tasks.findByRoomIdAndActiveTrueAndStatusNotInOrderById(roomId, CLOSED).stream()
+                .map(task -> new OpenTaskSummary(task.getId(), task.getTitle()))
                 .toList();
     }
 
