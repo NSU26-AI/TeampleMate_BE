@@ -2,6 +2,7 @@ package com.teamplemate.room.controller;
 
 import com.teamplemate.room.dto.RoomInput;
 import com.teamplemate.room.dto.RoomPage;
+import com.teamplemate.room.service.RoomSettingsService;
 import com.teamplemate.room.dto.RoomResponse;
 import com.teamplemate.room.service.RoomCreationService;
 import com.teamplemate.room.service.RoomListService;
@@ -18,10 +19,13 @@ public class RoomController {
     private final RoomCreationService creation;
     private final RoomListService lists;
     private final RoomHomeService homes;
-    public RoomController(RoomCreationService creation, RoomListService lists, RoomHomeService homes) {
+    private final RoomSettingsService settings;
+    public RoomController(RoomCreationService creation, RoomListService lists, RoomHomeService homes,
+            RoomSettingsService settings) {
         this.creation = creation;
         this.lists = lists;
         this.homes = homes;
+        this.settings = settings;
     }
 
     @GetMapping
@@ -33,6 +37,11 @@ public class RoomController {
     @GetMapping("/{roomId}")
     public RoomResponse home(@PathVariable String roomId) {
         return homes.get(roomId);
+    }
+
+    @PatchMapping(path = "/{roomId}", consumes = "application/json")
+    public RoomResponse patch(@PathVariable String roomId, @RequestBody String body) {
+        return settings.patch(roomId, body);
     }
 
     @PostMapping
