@@ -1,7 +1,8 @@
 /*
- * 임시 어댑터: jobs를 쓰는 진짜 MeetingJobPort가 오면 MeetingJobConfig가 이 빈을 물러나게 한다.
- * jobs 테이블이 아직 main에 없으므로(팀원 PR #78), 호출하면 503으로 알린다.
- * 작업 없이 정리를 시작하면 진행 상황을 알릴 길이 없어, 조용히 성공시키지 않고 시작 자체를 거절한다.
+ * 폴백 어댑터: MeetingJobPort 구현이 하나도 없을 때만 MeetingJobConfig가 만든다.
+ * 지금은 JobsMeetingJobAdapter(jobs 테이블 사용)가 있어 실제로는 쓰이지 않는다.
+ * 혹시 쓰이게 되면 호출 시 503으로 알린다. 작업 없이 정리를 시작하면 진행 상황을 알릴 길이 없어,
+ * 조용히 성공시키지 않고 시작 자체를 거절한다.
  */
 package com.teamplemate.meeting.port;
 
