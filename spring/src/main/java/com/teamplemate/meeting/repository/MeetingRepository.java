@@ -21,4 +21,11 @@ public interface MeetingRepository extends JpaRepository<Meeting, Long> {
 
     /** 방의 해당 상태 회의 중 시작 시각이 since 이후(포함)인 것. 지각 고충의 "최근 N일" 조건이다. */
     List<Meeting> findByRoomIdAndStatusAndStartsAtGreaterThanEqual(long roomId, MeetingStatus status, Instant since);
+
+    /** 방의 해당 상태 회의 중 시작이 after 이후인 것 가운데 가장 빠른 것. 에이전트 방 상태(A090)의 "다음 회의"다. */
+    Optional<Meeting> findFirstByRoomIdAndStatusAndStartsAtAfterOrderByStartsAtAsc(long roomId, MeetingStatus status,
+            Instant after);
+
+    /** 방의 해당 상태 회의 중 시작이 가장 늦은 것. 에이전트 방 상태(A090)의 "마지막 회의"다. */
+    Optional<Meeting> findFirstByRoomIdAndStatusOrderByStartsAtDesc(long roomId, MeetingStatus status);
 }

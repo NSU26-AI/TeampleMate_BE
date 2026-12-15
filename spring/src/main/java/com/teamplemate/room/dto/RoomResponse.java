@@ -16,4 +16,12 @@ public record RoomResponse(String id, String name, Instant deadlineAt, String ti
                 room.phase().name(), room.version(), progressPercent, null, null,
                 room.complaintBatchTime().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")), room.isDemo());
     }
+
+    /** 에이전트 방 상태(A090)용. overview에 다음 회의 ID(없으면 null)를 채운 것이다. */
+    public static RoomResponse overview(Room room, int progressPercent, Long nextMeetingId) {
+        RoomResponse base = overview(room, progressPercent);
+        return new RoomResponse(base.id(), base.name(), base.deadlineAt(), base.timezone(), base.phase(),
+                base.version(), base.progressPercent(), nextMeetingId == null ? null : nextMeetingId.toString(),
+                base.nextMilestoneId(), base.complaintBatchTime(), base.isDemo());
+    }
 }
