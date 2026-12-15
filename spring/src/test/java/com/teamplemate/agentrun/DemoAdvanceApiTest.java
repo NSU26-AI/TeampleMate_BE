@@ -71,6 +71,7 @@ class DemoAdvanceApiTest {
     @Autowired MockMvc mvc;
     @Autowired JsonMapper json;
     @Autowired JdbcTemplate jdbc;
+    @Autowired javax.sql.DataSource dataSource;
     @Autowired UserService users;
     @Autowired AccessTokens tokens;
     @Autowired RoomCreationService creation;
@@ -90,6 +91,39 @@ class DemoAdvanceApiTest {
         // 같은 방장이 만든 다른 데모 방과 일반 방: 이동의 영향을 받으면 안 된다
         otherDemoRoom = demoRoom(ownerUser);
         normalRoom = room(ownerUser);
+    }
+
+    @Test
+    void adminDesignationEnablesAndDisablesAdvanceWithoutResettingRepeatedDesignation() throws Exception {
+        var enabled = setDemo(normalRoom, true);
+        assertThat(enabled.demo()).isTrue();
+        assertThat(enabled.clockAt()).isNotNull();
+        ok(advance(normalRoom, ownerUser, "admin-advance", 1));
+        Instant moved = demoClockAt(normalRoom);
+        var repeated = setDemo(normalRoom, true);
+        assertThat(repeated.clockAt().toInstant()).isEqualTo(moved);
+        var disabled = setDemo(normalRoom, false);
+        assertThat(disabled.demo()).isFalse();
+        assertThat(disabled.clockAt()).isNull();
+        assertThat(disabled.version()).isEqualTo(repeated.version() + 1);
+        assertThat(setDemo(normalRoom, false)).isEqualTo(disabled);
+        advance(normalRoom, ownerUser, "admin-disabled", 1).andExpect(status().isNotFound());
+        assertThat(demoClockAt(demoRoom)).isEqualTo(START);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> setDemo(Long.MAX_VALUE, true)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private com.teamplemate.db.DemoRoomAdmin.State setDemo(long room, boolean enabled) throws Exception {
+        try (var connection = dataSource.getConnection()) {
+            connection.setAutoCommit(false);
+            try {
+                var state = com.teamplemate.db.DemoRoomAdmin.setDemo(connection, room, enabled);
+                connection.commit();
+                return state;
+            } catch (Exception ex) {
+                connection.rollback();
+                throw ex;
+            }
+        }
     }
 
     // ---------------------------------------------------------------------------
