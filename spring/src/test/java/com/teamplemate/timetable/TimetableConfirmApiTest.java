@@ -7,9 +7,16 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 import com.teamplemate.PostgresTestConfig;
+import com.teamplemate.room.dto.BusySlot;
+import com.teamplemate.room.dto.RoomInput;
+import com.teamplemate.room.service.BusySlotService;
+import com.teamplemate.room.service.RoomCreationService;
 import com.teamplemate.shared.security.AccessTokens;
 import com.teamplemate.timetable.repository.ScheduleEventRepository;
 import com.teamplemate.user.service.UserService;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.util.TimeZone;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -49,6 +56,8 @@ class TimetableConfirmApiTest {
     @Autowired UserService users;
     @Autowired AccessTokens tokens;
     @Autowired JsonMapper json;
+    @Autowired RoomCreationService rooms;
+    @Autowired BusySlotService busySlots;
     @MockitoSpyBean ScheduleEventRepository events;
     private long user;
     private long other;
@@ -135,6 +144,32 @@ class TimetableConfirmApiTest {
                 .andExpect(jsonPath("$.events[0].startsAt").value("2026-11-02T00:00:00.123456Z"))
                 .andReturn().getResponse().getContentAsString();
         assertThat(getOwn("/current").andReturn().getResponse().getContentAsString()).isEqualTo(response);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"UTC", "Asia/Seoul"})
+    void weeklyLocalTimesArePersistedUnchangedAcrossJvmTimezones(String timezone) throws Exception {
+        TimeZone original = TimeZone.getDefault();
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone(timezone));
+            long draft = timetable(user, 1, "DRAFT");
+
+            submit(user, draft, key(), body(1, WEEKLY)).andExpect(status().isOk());
+
+            assertThat(jdbc.queryForObject("SELECT start_time::text FROM schedule_events WHERE timetable_id = ?",
+                    String.class, draft)).isEqualTo("09:00:00");
+            assertThat(jdbc.queryForObject("SELECT end_time::text FROM schedule_events WHERE timetable_id = ?",
+                    String.class, draft)).isEqualTo("10:30:00");
+            long roomId = Long.parseLong(rooms.create(user, key(), new RoomInput("현지 시각 확인",
+                    OffsetDateTime.parse("2027-01-01T00:00:00Z"), "Asia/Seoul", "방장별명", true, true)).body().id());
+            long memberId = jdbc.queryForObject("SELECT id FROM room_members WHERE room_id = ?", Long.class, roomId);
+            assertThat(busySlots.busySlots(roomId, Instant.parse("2026-12-15T00:00:00Z"),
+                    Instant.parse("2026-12-15T02:00:00Z")))
+                    .containsExactly(new BusySlot(Long.toString(memberId),
+                            Instant.parse("2026-12-15T00:00:00Z"), Instant.parse("2026-12-15T01:30:00Z")));
+        } finally {
+            TimeZone.setDefault(original);
+        }
     }
 
     @Test
