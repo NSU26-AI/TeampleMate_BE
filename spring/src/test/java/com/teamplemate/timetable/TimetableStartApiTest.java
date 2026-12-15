@@ -259,6 +259,7 @@ class TimetableStartApiTest {
         doThrow(new IllegalStateException("private commit detail")).when(jobs).succeed(anyLong());
         long id = queue(); worker.execute(id); terminal(id, "FAILED");
         assertThat(code(id)).isEqualTo("INTERNAL_ERROR"); assertEmptyDraft();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM schedule_events WHERE user_id = ?", Integer.class, user)).isZero();
     }
 
     private long queue() { return Long.parseLong(start.start(user, UUID.randomUUID().toString(), new FileInput(file)).body().jobId()); }
