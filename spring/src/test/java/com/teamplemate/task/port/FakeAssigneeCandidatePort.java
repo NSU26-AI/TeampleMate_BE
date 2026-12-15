@@ -14,7 +14,7 @@ public final class FakeAssigneeCandidatePort implements AssigneeCandidatePort {
 
     private final Map<Long, List<AssigneeProfile>> profiles = new HashMap<>();
     private final List<Call> calls = new ArrayList<>();
-    // true면 운영의 UnavailableAssigneeCandidateAdapter처럼 항상 DEPENDENCY_UNAVAILABLE을 던진다
+    // true면 삭제된 UnavailableAssigneeCandidateAdapter(이슈 #109에서 실제 어댑터로 대체됨)처럼 항상 DEPENDENCY_UNAVAILABLE을 던진다
     private boolean unavailable;
 
     /** A 도메인 어댑터가 아직 없는 운영 구성을 흉내 낸다(항상 503). */

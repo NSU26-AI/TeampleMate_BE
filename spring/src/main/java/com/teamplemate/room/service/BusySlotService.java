@@ -38,6 +38,17 @@ public class BusySlotService {
             throw new ApiException(ErrorCode.VALIDATION_ERROR);
         }
         currentMember.require(roomId);
+        return busySlots(roomId, from, to);
+    }
+
+    /**
+     * 로그인한 팀원 확인 없이 바쁜 구간만 계산한다(이슈 #109로 get에서 계산 부분을 빼냈다. get의 동작은 그대로다).
+     * 호출하는 쪽이 방과 권한을 이미 확인했다는 전제다. 에이전트 도구 API(AGENT_SERVICE)에는 로그인한 팀원이 없어서
+     * get을 쓸 수 없기 때문에 B의 담당 후보 어댑터(task/port)가 이 메서드를 부른다.
+     * 구간 검증(from &lt; to, 최대 366일)은 호출자가 한다.
+     */
+    @Transactional(readOnly = true)
+    public List<BusySlot> busySlots(long roomId, Instant from, Instant to) {
         List<Event> events = jdbc.query("""
                 SELECT m.id, e.recurrence, e.day_of_week, e.start_time, e.end_time,
                        e.starts_at, e.ends_at, e.valid_from, e.valid_until, e.timezone

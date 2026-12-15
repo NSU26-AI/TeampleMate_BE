@@ -108,6 +108,23 @@ public class RoomLookupService {
                 .optional();
     }
 
+    /**
+     * 팀원 ID와 그 사람의 사용자 ID 짝. 담당 후보 조회(#109)가 "방 팀원 ↔ 시간표·역량(사용자 기준)"을 잇는 데 쓴다.
+     *
+     * @param memberId room_members.id
+     * @param userId   users.id
+     */
+    public record MemberUser(long memberId, long userId) { }
+
+    /** @return 이 방의 활성 팀원과 사용자 ID 짝(팀원 ID 오름차순). 나간(LEFT) 팀원은 담당 후보가 아니라서 뺀다 */
+    @Transactional(readOnly = true)
+    public List<MemberUser> activeMemberUsers(long roomId) {
+        return jdbc.sql("SELECT id, user_id FROM room_members WHERE room_id = ? AND status = 'ACTIVE' ORDER BY id")
+                .param(roomId)
+                .query((rs, rowNum) -> new MemberUser(rs.getLong("id"), rs.getLong("user_id")))
+                .list();
+    }
+
     /** @return 이 방의 활성 팀원 ID(ID 오름차순). 투표를 만들 때 유권자 스냅샷에 쓴다 */
     @Transactional(readOnly = true)
     public List<Long> activeMemberIds(long roomId) {
