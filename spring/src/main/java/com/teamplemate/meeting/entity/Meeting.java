@@ -72,6 +72,43 @@ public class Meeting extends BaseEntity {
     }
 
     /**
+     * 회의 시간 투표를 연다(A041). 후보 조율이 끝난 DRAFT에서만 VOTING이 된다.
+     * 열린 투표는 회의당 하나라서, 이미 VOTING이면 다시 열 수 없다.
+     *
+     * @throws ApiException INVALID_STATE: DRAFT가 아닐 때
+     */
+    public void startVoting() {
+        requireStatus(MeetingStatus.DRAFT);
+        this.status = MeetingStatus.VOTING;
+    }
+
+    /**
+     * 투표에서 채택된 시간을 기록한다. 상태는 VOTING 그대로이고, 방장이 확정(A042)해야 SCHEDULED가 된다.
+     *
+     * @throws ApiException INVALID_STATE: VOTING이 아닐 때(예: 투표 중에 회의가 취소됨)
+     */
+    public void adoptSlot(Instant startsAt, Instant endsAt) {
+        requireStatus(MeetingStatus.VOTING);
+        this.startsAt = startsAt;
+        this.endsAt = endsAt;
+    }
+
+    /**
+     * 채택된 시간으로 회의를 확정한다(A042). 시작·종료는 투표 결과(adoptSlot)로만 정해지므로 여기서 받지 않는다.
+     *
+     * @param location 장소(없으면 null)
+     * @throws ApiException INVALID_STATE: VOTING이 아니거나, 아직 채택된 시간이 없을 때
+     */
+    public void confirm(String location) {
+        requireStatus(MeetingStatus.VOTING);
+        if (startsAt == null || endsAt == null) {
+            throw new ApiException(ErrorCode.INVALID_STATE);
+        }
+        this.status = MeetingStatus.SCHEDULED;
+        this.location = location;
+    }
+
+    /**
      * 안건처럼 다른 테이블만 바뀐 경우에도 회의의 version이 올라가게 한다.
      * 그래야 지난 version으로 온 요청을 409로 거절할 수 있다.
      *

@@ -15,7 +15,9 @@ import com.teamplemate.conversation.port.FakeMemberDisplayNamePort;
 import com.teamplemate.conversation.port.FakeMilestonePort;
 import com.teamplemate.conversation.port.FakePushPort;
 import com.teamplemate.meeting.port.FakeAiMeetingClient;
+import com.teamplemate.meeting.port.FakeBlockedTaskPort;
 import com.teamplemate.meeting.port.FakeEmbeddingClient;
+import com.teamplemate.meeting.port.FakeMeetingCandidatePort;
 import com.teamplemate.meeting.port.FakeMeetingJobPort;
 import com.teamplemate.report.port.FakeMeetingAttendancePort;
 import com.teamplemate.shared.port.FakeActiveRoomPort;
@@ -161,5 +163,19 @@ public class BFakePortConfig {
     @Primary
     FakeEmbeddingClient fakeEmbeddingClient() {
         return new FakeEmbeddingClient();
+    }
+
+    // 후보 저장(A040, 소현 #116)이 main에 없어 운영 빈은 503 임시 어댑터다. 시간 투표 테스트는 Fake로 후보를 넣는다
+    @Bean
+    @Primary
+    FakeMeetingCandidatePort fakeMeetingCandidatePort() {
+        return new FakeMeetingCandidatePort();
+    }
+
+    // 막힌 업무 조회(#114)가 붙기 전 운영 빈은 빈 목록 임시 어댑터다. 확정 테스트는 Fake로 제목을 넣는다
+    @Bean
+    @Primary
+    FakeBlockedTaskPort fakeBlockedTaskPort() {
+        return new FakeBlockedTaskPort();
     }
 }

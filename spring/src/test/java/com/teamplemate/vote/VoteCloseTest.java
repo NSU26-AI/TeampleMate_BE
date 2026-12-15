@@ -31,6 +31,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.support.BeanDefinitionRegistryPostProcessor;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
@@ -78,6 +79,13 @@ class VoteCloseTest {
 
     @TestConfiguration(proxyBeanMethods = false)
     static class Recording {
+        // 이 테스트는 MEETING_TIME 처리기를 기록용으로 바꿔 끼워 결과 적용만 따로 본다. 실제 처리기(회의 도메인)가 함께 있으면
+        // 종류가 겹쳐 적용이 실패하므로 빈 정의를 뺀다
+        @Bean
+        static BeanDefinitionRegistryPostProcessor withoutMeetingTimeHandler() {
+            return registry -> registry.removeBeanDefinition("meetingTimeResultHandler");
+        }
+
         @Bean
         RecordingHandler recordingHandler(JdbcTemplate jdbc) {
             return new RecordingHandler(jdbc);
