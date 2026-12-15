@@ -41,9 +41,23 @@ def event(**changes):
     }
 
 
+def reading(**changes):
+    """모델(v2)이 돌려주는 눈금 위치 모양의 수업. event()와 같은 수업(09:00~10:30)이다."""
+    return {
+        "title": "가짜 수업",
+        "dayOfWeek": 1,
+        "location": None,
+        "startHour": 9,
+        "startFraction": 0.0,
+        "heightInCells": 1.5,
+        **changes,
+    }
+
+
 def answer(events=None):
+    """모델 답. events는 reading() 모양이다. 서버가 분 계산을 해 event() 모양으로 바꿔 돌려준다."""
     return text_response(
-        json.dumps({"events": [event()] if events is None else events})
+        json.dumps({"events": [reading()] if events is None else events})
     )
 
 
@@ -84,7 +98,7 @@ def test_image_is_sent_inline_with_structured_output(client_factory, format):
     assert response.json() == {
         "events": [event()],
         "modelId": "gemini-3.5-flash-lite",
-        "promptVersion": "timetable_parse.v1",
+        "promptVersion": "timetable_parse.v2",
     }
     call = fake.calls[0]
     assert call["contents"][0].inline_data.data == base64.b64decode(body["imageBase64"])
@@ -101,7 +115,16 @@ def test_normalizes_order_and_exact_duplicates_without_merging_adjacent_classes(
     first = event(title="첫 수업", endTime="10:00")
     next_class = event(title="다음 수업", startTime="10:00", endTime="11:00")
     tuesday = event(dayOfWeek=2)
-    fake = FakeGemini(answer([tuesday, next_class, first, first]))
+    fake = FakeGemini(
+        answer(
+            [
+                reading(dayOfWeek=2),
+                reading(title="다음 수업", startHour=10, heightInCells=1),
+                reading(title="첫 수업", heightInCells=1),
+                reading(title="첫 수업", heightInCells=1),
+            ]
+        )
+    )
 
     response = client_factory(fake).post(PATH, json=payload(), headers=AUTH)
 
@@ -181,19 +204,20 @@ def test_empty_content_is_not_a_success_or_a_format_retry(client_factory):
 @pytest.mark.parametrize(
     "events",
     [
-        [event(dayOfWeek=0)],
-        [event(dayOfWeek=8)],
-        [event(dayOfWeek=True)],
-        [event(startTime="9:00")],
-        [event(startTime="09:00:00")],
-        [event(endTime="24:00")],
-        [event(endTime="10:60")],
-        [event(endTime="09:00")],
-        [event(endTime="08:30")],
-        [event(title="  ")],
-        [event(location="  ")],
-        [event(), event(title="겹친 수업", startTime="10:00", endTime="11:00")],
-        [event(kind="CLASS")],
+        [reading(dayOfWeek=0)],
+        [reading(dayOfWeek=8)],
+        [reading(dayOfWeek=True)],
+        [reading(startHour=9.5)],  # 시는 정수여야 한다
+        [reading(startHour=24)],
+        [reading(startFraction=1.0)],  # 비율은 1 미만(1이면 다음 선이므로 hour를 올려 적어야 한다)
+        [reading(startFraction=-0.1)],
+        [reading(heightInCells=0)],  # 높이가 0이면 종료가 시작과 같다
+        [reading(heightInCells=-1)],  # 종료가 시작보다 앞이다
+        [reading(startHour=23, heightInCells=2)],  # 종료가 하루를 넘는다
+        [reading(title="  ")],
+        [reading(location="  ")],
+        [reading(), reading(title="겹친 수업", startHour=10, heightInCells=1)],
+        [reading(kind="CLASS")],
     ],
 )
 def test_invalid_model_output_is_retried_once_then_fails(client_factory, events):
@@ -218,8 +242,8 @@ def test_input_and_model_content_are_not_logged_or_returned_on_failure(
     body = payload()
     secret = "비공개-수업명-표식"
     fake = FakeGemini(
-        answer([event(title=secret, endTime="00:00")]),
-        answer([event(title=secret, endTime="00:00")]),
+        answer([reading(title=secret, heightInCells=-1)]),
+        answer([reading(title=secret, heightInCells=-1)]),
     )
     response = client_factory(fake).post(PATH, json=body, headers=AUTH)
     assert_error(response, 422, "EXTRACTION_FAILED")
@@ -243,8 +267,8 @@ def test_provider_failure_does_not_expose_provider_message(client_factory, caplo
 def test_success_log_contains_versions_without_class_content(client_factory, caplog):
     caplog.set_level(logging.INFO)
     secret = "비공개-수업명-성공-표식"
-    fake = FakeGemini(answer([event(title=secret)]))
+    fake = FakeGemini(answer([reading(title=secret)]))
     response = client_factory(fake).post(PATH, json=payload(), headers=AUTH)
     assert response.status_code == 200
-    assert "timetable_parse.v1" in caplog.text
+    assert "timetable_parse.v2" in caplog.text
     assert secret not in caplog.text
