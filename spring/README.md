@@ -302,3 +302,11 @@ curl -X PATCH "http://localhost:8080/api/v1/rooms/$ROOM_ID/members/me" \
 ```
 
 자동 검증은 `./gradlew test --tests com.teamplemate.room.RoomMemberNameApiTest`로 실행한다. 실제 JWT·PostgreSQL로 권한·입력·방 격리·중복·동시 요청과 변경 후 B 포트의 표시 이름을 검증한다. 게시 대기 규칙은 실제 이름 조회와 게시 서비스를 거쳐 새 닉네임이 문구·선택지에 있으면 거절하는지 확인한다. 이 테스트의 투표 생성 포트는 Mock이며 실제 투표 엔진은 후속 작업이다. `./scripts/test-auth-integration.sh`에는 Fake 카카오 로그인→방 생성→닉네임 변경→팀원 목록·전역 프로필 확인 흐름이 포함된다.
+
+## 방 설정 변경
+
+A023 `PATCH /api/v1/rooms/{roomId}`는 활성 방장만 호출한다. JSON에 현재 `version`을 필수로 보내고 `name`, `deadlineAt`, `complaintBatchTime` 중 바꿀 필드를 함께 보낸다. 마감은 offset을 포함한 미래 시각, 배치 시각은 방 시간대의 `HH:mm`이다. 성공하면 새 `version`을 포함한 `200 Room`을 반환한다.
+
+현재 버전이 다르면 `409 VERSION_CONFLICT`다. 마감이 달라지면 내부 `plan_recalc_required`를 기록한다. 이 필드는 응답에 노출하지 않으며 계획·고정 마감·마일스톤은 이 요청에서 수정하지 않는다. 실제 재계산은 계획 기능에서 처리한다.
+
+`./gradlew test --tests com.teamplemate.room.RoomSettingsHttpTest`에서 실제 HTTP·PostgreSQL로 방장 권한, 필드 검증, 버전 충돌, 동시 변경, 재계산 표시를 확인한다. 마이그레이션 `V202612151710__a_room_plan_recalculation.sql`을 적용해야 한다.
