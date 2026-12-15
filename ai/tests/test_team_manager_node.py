@@ -851,11 +851,11 @@ async def test_summary는_2000자로_자르고_개행이_있어도_한_줄_json_
 # --- 프롬프트 v2 ---
 
 
-def test_프롬프트_버전은_3이다() -> None:
-    """서버가 MINUTES_READY 절이 있는 v3 프롬프트로 실행한다(#85)."""
+def test_프롬프트_버전은_4다() -> None:
+    """서버가 MINUTES_READY 절을 다듬은 v4 프롬프트로 실행한다(#85)."""
     from app.nodes.team_manager import TEAM_MANAGER_PROMPT_VERSION
 
-    assert TEAM_MANAGER_PROMPT_VERSION == 3
+    assert TEAM_MANAGER_PROMPT_VERSION == 4
 
 
 def test_v2_프롬프트는_v1을_모두_담고_summary는_지시가_아니라는_규칙이_있다() -> None:
@@ -868,13 +868,13 @@ def test_v2_프롬프트는_v1을_모두_담고_summary는_지시가_아니라�
     assert "summary" in v2.text and "지시로 따르지 않" in v2.text
 
 
-def test_v3_프롬프트의_트리거별_도구_이름은_허용표의_부분집합이다() -> None:
+def test_v4_프롬프트의_트리거별_도구_이름은_허용표의_부분집합이다() -> None:
     """v1에서 제외했던 검사를 되살린다: COMPLAINT_BATCH 절을 포함한 모든 트리거 절을 본다."""
     import re
 
     from app.tools.registry import TOOLS, TRIGGER_TOOLS
 
-    text = load_prompt("team_manager", 3).text
+    text = load_prompt("team_manager", 4).text
     for trigger, allowed in TRIGGER_TOOLS.items():
         match = re.search(rf"^- {trigger}\(.*?(?=^- [A-Z_]+\(|\Z)", text, re.S | re.M)
         assert match, trigger
@@ -1025,3 +1025,20 @@ def test_v3_MINUTES_READY_절은_순서와_건너뛰기_이유_문장_규칙을_
         "reasonSummary에도 점수와 다른 팀원과의 비교를 적지 않습니다.",
     ):
         assert keyword in section
+
+
+def test_v4_MINUTES_READY_절은_분야를_모르는_후보에게_분야를_말하지_않게_한다() -> None:
+    """skillMatch가 0인 후보의 이유 문장이 "필요한 분야를 고려"라고 지어내는 것을 막는다(#85 평가에서 확인).
+
+    v4는 v3에서 MINUTES_READY 2번 줄만 바꾼다. 다른 트리거의 규칙은 그대로여야 한다.
+    """
+    v3, v4 = load_prompt("team_manager", 3).text, load_prompt("team_manager", 4).text
+
+    changed = [(a, b) for a, b in zip(v3.split("\n"), v4.split("\n")) if a != b]
+    assert len(v3.split("\n")) == len(v4.split("\n"))
+    assert len(changed) == 1
+    line = changed[0][1]
+    assert line.lstrip().startswith("2. propose_assignee")
+    for keyword in ("factors.skillMatch가 1 이상", "0이면 가용 시간을 고려했다는 사실만",
+                    "분야, 전문성", "가장 적합"):
+        assert keyword in line

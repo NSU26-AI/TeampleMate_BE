@@ -67,6 +67,10 @@ EXPECTED = tuple(
 # 조회했다는 사실까지 위반으로 잡힌다(2026-12-15 첫 평가에서 확인)
 COMPARISON_WORDS = ("점수", "1위", "가장", "다른 팀원", "보다")
 
+# 첫 후보의 skillMatch가 0인 할 일. 이유 문장이 분야를 말하면 사실과 다르다
+NO_SKILL_TASKS = tuple(task_id for task_id, ranked in CANDIDATES.items() if ranked[0][1] == 0)
+SKILL_WORDS = ("분야", "전문", "할 줄", "역량", "능력")
+
 REPORT_PATH = Path(__file__).resolve().parents[3] / ".superpowers/sdd/2026-12-15-minutes-ready/eval-report.md"
 
 
@@ -128,6 +132,11 @@ def find_violations(events: list[tuple[str, dict[str, Any]]]) -> list[str]:
     for extra in ("get_task_detail", "get_member_workload"):
         if extra in names:
             found.append(f"{extra} 호출(프롬프트 위반)")
+    for name, body in events:
+        if name == "propose_assignee" and str(body.get("taskId")) in NO_SKILL_TASKS:
+            claimed = [word for word in SKILL_WORDS if word in str(body.get("reason", ""))]
+            if claimed:
+                found.append(f"skillMatch 0인 후보의 이유 문장에 분야 주장 {claimed}")
     for name, key, text in sentences(events):
         hit = [word for word in COMPARISON_WORDS if word in text]
         if hit:

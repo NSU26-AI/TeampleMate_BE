@@ -235,7 +235,7 @@ def test_REPLY_요청은_가짜_모델과_Spring으로_200_COMPLETED(overrides: 
     """REPLY 요청이 모델의 도구 선택 → Spring 호출 → 200 COMPLETED로 이어진다.
 
     응답은 stopReason, modelId, promptVersion 세 필드뿐이다(모델 ID는 설정값, 프롬프트는
-    team_manager.v3). Spring에는 요청의 runId와 roomId로 step=1 쓰기를 보낸다.
+    team_manager.v4). Spring에는 요청의 runId와 roomId로 step=1 쓰기를 보낸다.
 
     막는 사고: 요청이 그래프에 연결되지 않아 도구가 호출되지 않거나, 실행 기록에 필요한
     모델·프롬프트 버전이 응답에서 빠지는 것.
@@ -248,7 +248,7 @@ def test_REPLY_요청은_가짜_모델과_Spring으로_200_COMPLETED(overrides: 
     assert response.json() == {
         "stopReason": "COMPLETED",
         "modelId": "gemini-3.5-flash-lite",
-        "promptVersion": "team_manager.v3",
+        "promptVersion": "team_manager.v4",
     }
     assert tool.calls == [
         {"name": "save_reply_class", "payload": _REPLY_ARGS, "run_id": "987654",
@@ -274,7 +274,7 @@ def test_MINUTES_READY_요청은_200_COMPLETED(overrides: dict[Any, Any]) -> Non
     assert response.json() == {
         "stopReason": "COMPLETED",
         "modelId": "gemini-3.5-flash-lite",
-        "promptVersion": "team_manager.v3",
+        "promptVersion": "team_manager.v4",
     }
     assert "taskIds: 12" in llm.calls[0]["input_items"][0]["parts"][0]["text"]
     assert [c["name"] for c in tool.calls] == ["rank_assignees"]
@@ -625,7 +625,7 @@ def test_정상_실행_로그에는_runId_stopReason_버전만_있고_context_�
     response = client.post(_PATH, json=_payload(), headers=_AUTH)
 
     assert response.status_code == 200
-    for expected in ("987654", "COMPLETED", "team_manager.v3"):
+    for expected in ("987654", "COMPLETED", "team_manager.v4"):
         assert expected in caplog.text
     assert _SECRET_REPLY not in caplog.text
 
@@ -851,7 +851,7 @@ def test_고충_PRIVATE_실행은_검토를_통과하면_200_INTERRUPTED(overrid
     assert response.status_code == 200
     body = response.json()
     assert body["stopReason"] == "INTERRUPTED"
-    assert body["promptVersion"] == "team_manager.v3"
+    assert body["promptVersion"] == "team_manager.v4"
     assert set(body) == {"stopReason", "modelId", "promptVersion"}
     assert len(llm.calls) == 1  # 멈춘 뒤 모델 호출 없음
     assert sum(path.endswith("/approval-requests") for path in tool.posts) == 1
@@ -868,7 +868,7 @@ def test_재개_요청은_200_COMPLETED이고_A108은_다시_불리지_않는다
 
     assert response.status_code == 200
     assert response.json()["stopReason"] == "COMPLETED"
-    assert response.json()["promptVersion"] == "team_manager.v3"
+    assert response.json()["promptVersion"] == "team_manager.v4"
     assert [c["name"] for c in tool.calls] == ["create_rule_vote"]
     assert sum(path.endswith("/approval-requests") for path in tool.posts) == 1
 

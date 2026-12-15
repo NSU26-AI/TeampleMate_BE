@@ -48,8 +48,8 @@ _VERSION_PATTERN = re.compile(r"[0-9]{1,9}")
 # 값 길이 상한(글자 수). 긴 답장이 프롬프트를 채우거나 지시문을 끼워 넣는 것을 줄인다
 # 상한은 이스케이프 전 원문 기준이다. json.dumps 뒤에는 개행·따옴표·제어문자 이스케이프로 늘어난다(최대 약 6배, \uXXXX 기준. 의도된 값)
 _MAX_CONTEXT_VALUE_LENGTH = 2000
-# 실행 응답과 기록에 남기는 프롬프트 버전(prompts/team_manager.v3.md)
-TEAM_MANAGER_PROMPT_VERSION = 3
+# 실행 응답과 기록에 남기는 프롬프트 버전(prompts/team_manager.v4.md)
+TEAM_MANAGER_PROMPT_VERSION = 4
 # ID 자리의 키는 Spring과 같은 ID 형식만 통과한다(긴 문장이 ID 자리에 오는 것을 막는다)
 _ID_KEYS: tuple[str, ...] = (
     "taskId", "replyMessageId", "memberId", "complaintId", "proposalId"
