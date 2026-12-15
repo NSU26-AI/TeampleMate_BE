@@ -165,7 +165,7 @@ class TaskAssignmentApiTest {
     @Test
     @DisplayName("회의에서 자원한 사람에게는 바로 제안한다(volunteered=true)")
     void volunteerGetsProposal() {
-        List<Long> created = creation.createFromMinutes(ROOM, 30L, 40L, ME,
+        List<Long> created = creation.createFromMinutes(ROOM, 30L, 1, 40L, ME,
                 List.of(candidate("c1", THIRD)), List.of());
 
         assertThat(jdbc.queryForMap("select task_id, member_id, status, reason, volunteered from task_assignments"))
@@ -180,8 +180,8 @@ class TaskAssignmentApiTest {
     @Test
     @DisplayName("같은 회의록 작업을 다시 확정해도 자원자 제안은 1개다")
     void volunteerProposalIsNotDuplicated() {
-        creation.createFromMinutes(ROOM, 30L, 40L, ME, List.of(candidate("c1", THIRD)), List.of());
-        creation.createFromMinutes(ROOM, 30L, 40L, ME, List.of(candidate("c1", THIRD)), List.of());
+        creation.createFromMinutes(ROOM, 30L, 1, 40L, ME, List.of(candidate("c1", THIRD)), List.of());
+        creation.createFromMinutes(ROOM, 30L, 1, 40L, ME, List.of(candidate("c1", THIRD)), List.of());
 
         assertThat(count("tasks")).isEqualTo(1);
         assertThat(count("task_assignments")).isEqualTo(1);
@@ -190,7 +190,7 @@ class TaskAssignmentApiTest {
     @Test
     @DisplayName("자원자가 방을 나갔으면 업무만 만든다")
     void volunteerWhoLeftIsSkipped() {
-        List<Long> created = creation.createFromMinutes(ROOM, 30L, 40L, ME,
+        List<Long> created = creation.createFromMinutes(ROOM, 30L, 1, 40L, ME,
                 List.of(candidate("c1", LEFT)), List.of());
 
         assertThat(created).hasSize(1);
@@ -638,7 +638,7 @@ class TaskAssignmentApiTest {
     @Test
     @DisplayName("같은 회의록 작업을 동시에 두 번 확정하면 하나만 성공하고 업무는 1건이다")
     void concurrentCreateFromMinutes() throws Exception {
-        Callable<Object> confirm = () -> creation.createFromMinutes(ROOM, 30L, 40L, ME,
+        Callable<Object> confirm = () -> creation.createFromMinutes(ROOM, 30L, 1, 40L, ME,
                 List.of(candidate("c1", null)), List.of());
 
         // share 잠금은 조회는 허용하고 INSERT만 막는다. 두 요청이 모두 "아직 없음"을 확인한 뒤에 겹치게 된다
