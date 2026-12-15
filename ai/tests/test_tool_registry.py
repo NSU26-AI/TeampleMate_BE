@@ -2,7 +2,7 @@
 
 막으려는 것:
 - 트리거마다 허용 도구가 달라야 한다(HOURLY에서 답장 분류 도구가 보이면 안 된다).
-- A 소유 도구는 어디에도, 고충 도구는 COMPLAINT_BATCH 밖의 트리거에 새어 들어가면 안 된다.
+- 등록 안 된 A 소유 도구는 어디에도, 등록만 된 A 소유 도구는 어떤 트리거에도, 고충 도구는 COMPLAINT_BATCH 밖의 트리거에 새어 들어가면 안 된다.
 - 인자 모델이 Spring 요청 DTO와 어긋나면 안 된다(Spring은 정의되지 않은 필드를 거절한다).
 - runId·roomId는 SpringToolClient가 채우므로 모델이 만들게 하면 안 된다.
 """
@@ -32,6 +32,9 @@ EXPECTED_WRITE = {
     # 회의 도구 2개(#91): 등록만 됐고 어떤 트리거에도 아직 허용되지 않는다(트리거 결정은 #66)
     "get_attendance_stats": False,
     "search_memory": False,
+    # 방 상태·회의 제안(#113): 등록만 됐고 어떤 트리거에도 허용되지 않는다
+    "get_room_status": False,
+    "propose_meeting": True,
 }
 
 EXPECTED_TRIGGER_TOOLS = {
@@ -53,10 +56,10 @@ EXPECTED_TRIGGER_TOOLS = {
     },
 }
 
-# 등록부에 아직 없는 A 소유 도구(search_memory, get_attendance_stats는 #91에서 등록됐다)
-A_OWNED = {
-    "get_room_status", "find_meeting_slots", "get_rubric_readiness", "propose_meeting",
-}
+# 등록부에 아직 없는 A 소유 도구(Spring 쪽 테이블이 없어 범위 밖)
+A_OWNED = {"find_meeting_slots", "get_rubric_readiness"}
+# 등록은 됐지만 어떤 트리거에도 허용하지 않은 방 상태·회의 제안 도구(#113)
+ROOM_MEETING_TOOLS = {"get_room_status", "propose_meeting"}
 # 등록은 됐지만 어떤 트리거에도 허용하지 않은 회의 도구
 MEETING_TOOLS = {"get_attendance_stats", "search_memory"}
 COMPLAINT_TOOLS = {"create_rule_vote", "send_private_message", "review_proposal"}
@@ -121,8 +124,8 @@ def test_모든_허용_도구_이름이_TOOLS에_있다():
             assert name in TOOLS, f"{trigger}: {name}"
 
 
-def test_TOOLS는_정확히_13개다():
-    """등록된 도구는 13개(고충 3개, 회의 2개 포함)이고 이름 키와 spec.name이 같다."""
+def test_TOOLS는_정확히_15개다():
+    """등록된 도구는 15개(고충 3개, 회의 2개, 방 상태·회의 제안 2개 포함)이고 이름 키와 spec.name이 같다."""
     assert set(TOOLS) == set(EXPECTED_WRITE)
     for key, spec in TOOLS.items():
         assert spec.name == key
@@ -130,17 +133,18 @@ def test_TOOLS는_정확히_13개다():
 
 @pytest.mark.parametrize("trigger", sorted(set(EXPECTED_TRIGGER_TOOLS) - {"COMPLAINT_BATCH"}))
 def test_다른_트리거에는_A_소유_도구와_고충_도구가_없다(trigger):
-    """A 소유 6개와 고충 도구는 COMPLAINT_BATCH 밖에서는 노출되지 않는다.
+    """등록 안 된 A 소유 도구와 고충 도구는 COMPLAINT_BATCH 밖에서는 노출되지 않는다.
 
     특히 고충 접수 직후의 실행에서 create_rule_vote를 부를 수 없어야 한다(CLAUDE.md 7절).
     """
     names = set(_names(trigger))
     assert not (names & A_OWNED)
+    assert not (names & ROOM_MEETING_TOOLS)
     assert not (names & COMPLAINT_TOOLS)
 
 
-def test_TOOLS와_TRIGGER_TOOLS_어디에도_A_소유_도구가_없다():
-    """등록부 자체에도 들어 있지 않다."""
+def test_TOOLS와_TRIGGER_TOOLS_어디에도_등록_안_된_A_소유_도구가_없다():
+    """find_meeting_slots, get_rubric_readiness는 등록부 자체에도 들어 있지 않다."""
     assert not (set(TOOLS) & A_OWNED)
     used = {n for names in TRIGGER_TOOLS.values() for n in names}
     assert not (used & A_OWNED)
@@ -246,6 +250,8 @@ _MINIMAL = {
     "review_proposal": {"text": "회의 자료는 전날까지 올린다", "options": ["찬성", "반대"]},
     "send_private_message": {"text": "기록으로는 확인되지 않았습니다"},
     "create_rule_vote": {},
+    "get_room_status": {},
+    "propose_meeting": {"reason": "진행이 늦어 회의가 필요합니다", "agendaItems": ["역할 점검"]},
 }
 
 
@@ -854,3 +860,46 @@ def test_SearchMemoryArgs_기본값과_범위():
 def test_SearchMemoryArgs는_잘못된_입력을_거절한다(values):
     with pytest.raises(ValidationError):
         _args("search_memory", **values)
+
+
+# ---------- 방 상태·회의 제안 도구 2개 (#113) ----------
+
+def test_방_상태_회의_제안_도구는_등록됐고_쓰기_여부가_정해져_있다():
+    """get_room_status는 조회, propose_meeting은 쓰기다(Spring @AgentTool write와 같다)."""
+    assert TOOLS["get_room_status"].is_write is False
+    assert TOOLS["propose_meeting"].is_write is True
+
+
+def test_방_상태_회의_제안_도구는_어떤_트리거에도_허용되지_않는다():
+    """허용 목록·프롬프트 불변(시연 재현성). 트리거에 넣으려면 ai-eval 재검증이 필요하다."""
+    used = {n for names in TRIGGER_TOOLS.values() for n in names}
+    assert not (used & ROOM_MEETING_TOOLS)
+    for trigger in TRIGGER_TOOLS:
+        assert not (set(_names(trigger)) & ROOM_MEETING_TOOLS)
+
+
+def test_범위_밖_A_소유_도구_2개는_등록되지_않았다():
+    assert not (set(TOOLS) & A_OWNED)
+
+
+def test_ProposeMeetingArgs_정상값과_직렬화():
+    """agendaItems는 빈 목록·10개·100자까지 통과하고 camelCase 키로 내보낸다."""
+    args = _args("propose_meeting", reason="가" * 500, agendaItems=[])
+    assert args.model_dump(by_alias=True, exclude_none=True) == {
+        "reason": "가" * 500, "agendaItems": []}
+    _args("propose_meeting", reason="r", agendaItems=["가" * 100] * 10)
+
+
+@pytest.mark.parametrize("values", [
+    {"reason": "", "agendaItems": []},                      # 빈 이유
+    {"reason": "   ", "agendaItems": []},                   # 공백 이유
+    {"reason": "가" * 501, "agendaItems": []},              # 이유 501자
+    {"reason": "r"},                                        # agendaItems 누락
+    {"reason": "r", "agendaItems": ["a"] * 11},             # 안건 11개
+    {"reason": "r", "agendaItems": ["가" * 101]},           # 안건 101자
+    {"reason": "r", "agendaItems": [" "]},                  # 공백 안건
+    {"reason": "r", "agendaItems": [], "extra": "x"},       # 여분 필드
+])
+def test_ProposeMeetingArgs는_잘못된_입력을_거절한다(values):
+    with pytest.raises(ValidationError):
+        _args("propose_meeting", **values)

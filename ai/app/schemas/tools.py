@@ -1,4 +1,4 @@
-"""팀 매니저 도구의 인자 모델 13개(고충 3개, 회의 2개 포함).
+"""팀 매니저 도구의 인자 모델 15개(고충 3개, 회의 2개, 방 상태·회의 제안 2개 포함).
 
 각 모델은 Spring 도구 요청 DTO(/internal/v1/tools/{name})와 필드 이름·제약이 같다.
 재배분 투표만 모델에게는 vote 겹 없이 보여 주고, 직렬화할 때 Spring 모양으로 감싼다.
@@ -324,3 +324,25 @@ class SearchMemoryArgs(_ToolArgs):
     query: str = Field(min_length=1, description="찾을 내용을 적은 검색 문장")
     limit: int | None = Field(
         default=None, ge=1, le=10, description="가져올 결과 수(1~10, 생략하면 5)")
+
+
+# ---------- 방 상태·회의 제안 도구 (A090·A103, #113) ----------
+# 등록부에는 올라 있지만 어떤 트리거에도 허용되지 않았다(프롬프트·허용 목록을 바꾸면
+# ai-eval 재검증이 필요해 트리거 결정은 따로 한다). roomId·runId는 SpringToolClient가 채운다.
+
+# 회의 안건 한 줄: 공백만 있는 글 거절, 최대 100자(Spring 안건 항목 제한과 같다)
+_AgendaItem = Annotated[str, Field(pattern=r"\S", max_length=100)]
+
+
+class GetRoomStatusArgs(_ToolArgs):
+    """방의 현재 상태(진행 단계, 데모 시각 등)를 조회한다. 필수 값은 없다."""
+
+
+class ProposeMeetingArgs(_ToolArgs):
+    """팀에 회의를 열자고 제안한다. 제안 이유와 안건 목록을 넣는다."""
+
+    # Spring 요청의 reason(최대 500자, 공백 불가)과 agendaItems(최대 10개, 각 최대 100자)와 같다
+    reason: _Text = Field(max_length=500, description="회의를 제안하는 이유 문장. 비워 둘 수 없다.")
+    agenda_items: list[_AgendaItem] = Field(
+        alias="agendaItems", max_length=10,
+        description="회의 안건 목록(최대 10개, 각 항목 100자 이내). 없으면 빈 목록")
