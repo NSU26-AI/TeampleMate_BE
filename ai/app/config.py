@@ -36,7 +36,7 @@ class Settings(BaseSettings):
     # 모델 이름은 이 한 곳에서만 정한다 (ai.md 7절)
     model_id: str = "gemini-3.5-flash-lite"
 
-    # 임베딩 모델 이름. A·B 합의 전이라 기본값이 없다. 비어 있으면 임베딩 API는 503이다 (ai.md 7절)
+    # 회의 기억 검색용 모델은 EMBEDDING_MODEL로 설정한다. 비어 있으면 임베딩 API는 503이다
     embedding_model: str | None = None
 
     # CLOVA Speech 장문 인식 (회의 녹음 전사). 콘솔의 Invoke URL과 Secret Key

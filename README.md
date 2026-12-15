@@ -27,7 +27,7 @@
 |---|---|
 | Java / Spring Boot | Java 21 (Temurin) / Spring Boot 4.0.10 / Gradle 9.5.1 Wrapper |
 | Python (AI 서버) | Python 3.12.16, FastAPI 0.165.2, Pydantic 2.14.4, LangGraph 1.2.25, google-genai 3.9.0 |
-| LLM | Google `gemini-3.5-flash-lite` (임베딩 모델은 A·B 합의 전) |
+| LLM | Google `gemini-3.5-flash-lite` (임베딩: `gemini-embedding-001`) |
 | DB | PostgreSQL + pgvector, Flyway |
 | 파일 저장 | Cloudflare R2 (S3 호환) |
 
@@ -194,6 +194,7 @@ class RoomPortAdapter implements RoomPort {
 - 시간표 이미지, 과제 안내문, 회의 녹음, 리포트 PDF는 R2 비공개 버킷에 둡니다. 로컬에는 처리용 임시 파일만 둡니다.
 - `storage_key`는 서버가 만들고 공개 API에 노출하지 않습니다.
 - 비밀값은 환경변수로만 받습니다: `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, Gemini(`GEMINI_API_KEY`)·CLOVA 키
+- 회의 기억 검색은 AI 서버의 `EMBEDDING_MODEL`에 `gemini-embedding-001`을 설정합니다. 비워 두면 임베딩 API는 503을 반환합니다.
 - **비밀값을 코드, 로그, 커밋, 이슈에 넣지 않습니다.**
 
 ## 9. 실행 방법
