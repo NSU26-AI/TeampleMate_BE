@@ -2,7 +2,7 @@
  * 회의 시간 후보를 읽는 포트. 후보 테이블(meeting_candidates)과 후보 계산(A040)은 A 도메인(소현, #116) 소유다.
  *
  * 누가 부르나: meeting 도메인의 MeetingTimeVoteService(A041, 투표를 열기 전 후보 재검증).
- * 무엇을 부르나: 인터페이스만 있다. 구현은 A가 #116에서 만든다. 그 전까지는 UnavailableMeetingCandidateAdapter(503)다.
+ * 무엇을 부르나: 인터페이스다. 구현은 MeetingCandidateAdapter가 meeting_candidates를 읽어 한다.
  */
 package com.teamplemate.meeting.port;
 

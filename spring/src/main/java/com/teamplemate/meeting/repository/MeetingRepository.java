@@ -26,6 +26,10 @@ public interface MeetingRepository extends JpaRepository<Meeting, Long> {
     List<Meeting> before(@Param("roomId") long roomId, @Param("createdAt") Instant createdAt,
             @Param("id") long id, Pageable page);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select m from Meeting m where m.id = :meetingId and m.roomId = :roomId")
+    Optional<Meeting> lockForCoordination(@Param("roomId") long roomId, @Param("meetingId") long meetingId);
+
     /** URL의 방 ID와 회의의 방이 같을 때만 찾는다. 다른 방의 회의는 없는 것과 같게 보인다. */
     Optional<Meeting> findByIdAndRoomId(long id, long roomId);
 
@@ -45,4 +49,11 @@ public interface MeetingRepository extends JpaRepository<Meeting, Long> {
 
     /** 방의 해당 상태 회의 중 시작 시각이 since 이후(포함)인 것. 지각 고충의 "최근 N일" 조건이다. */
     List<Meeting> findByRoomIdAndStatusAndStartsAtGreaterThanEqual(long roomId, MeetingStatus status, Instant since);
+
+    /** 방의 해당 상태 회의 중 시작이 after 이후인 것 가운데 가장 빠른 것. 에이전트 방 상태(A090)의 "다음 회의"다. */
+    Optional<Meeting> findFirstByRoomIdAndStatusAndStartsAtAfterOrderByStartsAtAsc(long roomId, MeetingStatus status,
+            Instant after);
+
+    /** 방의 해당 상태 회의 중 시작이 가장 늦은 것. 에이전트 방 상태(A090)의 "마지막 회의"다. */
+    Optional<Meeting> findFirstByRoomIdAndStatusOrderByStartsAtDesc(long roomId, MeetingStatus status);
 }

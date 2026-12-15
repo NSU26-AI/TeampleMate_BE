@@ -224,16 +224,6 @@ class MeetingTimeVoteApiTest {
     }
 
     @Test
-    @DisplayName("후보 연동 전(운영 임시 어댑터)에는 503으로 알린다")
-    void unavailableAdapterIs503() {
-        var unavailable = new com.teamplemate.meeting.port.UnavailableMeetingCandidateAdapter();
-
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> unavailable.find(roomId, meetingId, List.of(1L)))
-                .isInstanceOfSatisfying(com.teamplemate.shared.error.ApiException.class,
-                        e -> assertThat(e.code()).isEqualTo(com.teamplemate.shared.error.ErrorCode.DEPENDENCY_UNAVAILABLE));
-    }
-
-    @Test
     @DisplayName("확정은 방장만 하고, version이 다르면 409, 채택된 시간이 없으면 409이다")
     void confirmGuards() throws Exception {
         createVote(roomId, meetingId, "k-1", "[\"11\"]", CLOSES);
