@@ -1,0 +1,141 @@
+/*
+ * 전사·추출 결과를 회의록 초안으로 저장한다. 화자, 발언, 결정, 회의록(DRAFT v1)과 회의 상태 전이가 한 트랜잭션이다.
+ * 중간에 하나라도 실패하면 모두 되돌려 "회의록이 반쯤 남는" 일이 없다.
+ *
+ * 누가 부르나: RecordingPipeline(비동기 스레드). 트랜잭션은 여기서 시작하므로 호출자는 트랜잭션이 없어도 된다.
+ * 무엇을 부르나: meeting 도메인 저장소, RoomClockPort(완료 시각).
+ */
+package com.teamplemate.meeting.service;
+
+import com.teamplemate.meeting.entity.Decision;
+import com.teamplemate.meeting.entity.DecisionStatus;
+import com.teamplemate.meeting.entity.Meeting;
+import com.teamplemate.meeting.entity.MeetingMinutes;
+import com.teamplemate.meeting.entity.MeetingSpeaker;
+import com.teamplemate.meeting.entity.MeetingStatus;
+import com.teamplemate.meeting.entity.Utterance;
+import com.teamplemate.meeting.port.ExtractedMinutes;
+import com.teamplemate.meeting.port.Transcript;
+import com.teamplemate.meeting.repository.DecisionRepository;
+import com.teamplemate.meeting.repository.MeetingMinutesRepository;
+import com.teamplemate.meeting.repository.MeetingRepository;
+import com.teamplemate.meeting.repository.MeetingSpeakerRepository;
+import com.teamplemate.meeting.repository.UtteranceRepository;
+import com.teamplemate.shared.error.ApiException;
+import com.teamplemate.shared.error.ErrorCode;
+import com.teamplemate.shared.port.RoomClockPort;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+@Component
+public class MinutesDraftWriter {
+
+    private final MeetingRepository meetings;
+    private final MeetingSpeakerRepository speakers;
+    private final UtteranceRepository utterances;
+    private final DecisionRepository decisions;
+    private final MeetingMinutesRepository minutes;
+    private final RoomClockPort clock;
+
+    public MinutesDraftWriter(MeetingRepository meetings, MeetingSpeakerRepository speakers,
+            UtteranceRepository utterances, DecisionRepository decisions, MeetingMinutesRepository minutes,
+            RoomClockPort clock) {
+        this.meetings = meetings;
+        this.speakers = speakers;
+        this.utterances = utterances;
+        this.decisions = decisions;
+        this.minutes = minutes;
+        this.clock = clock;
+    }
+
+    /**
+     * 정리 결과를 저장하고 회의를 COMPLETED로 바꾼다.
+     *
+     * @throws ApiException INVALID_STATE: 이미 회의록이 있거나(재처리가 덮어쓰지 않는다) 회의가 PROCESSING이 아닐 때,
+     *                      RESOURCE_NOT_FOUND: 이 방의 회의가 아닐 때
+     */
+    @Transactional
+    public void write(long meetingId, long roomId, Transcript transcript, ExtractedMinutes extracted) {
+        Meeting meeting = meetings.findByIdAndRoomId(meetingId, roomId)
+                .orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
+        // 회의록은 회의마다 하나다(DB UNIQUE). 사람이 이미 고친 회의록을 AI 결과로 덮어쓰지 않으려고 먼저 막는다
+        if (minutes.existsByMeetingId(meetingId)) {
+            throw new ApiException(ErrorCode.INVALID_STATE);
+        }
+
+        // 화자: 전사가 알려 준 목록과, 목록에 빠졌지만 발언에 나온 키를 모두 만든다. 팀원 연결은 A053 뒤라 UNMAPPED다
+        Map<String, Long> speakerIds = new HashMap<>();
+        for (Transcript.Speaker speaker : transcript.speakers()) {
+            speakerIds.computeIfAbsent(speaker.key(),
+                    key -> speakers.save(MeetingSpeaker.unmapped(meetingId, key)).getId());
+        }
+
+        // 발언: 순번은 1부터. 요청 배열의 위치(0-기반)와 저장된 id를 짝지어 두었다가 결정의 근거 번호를 바꾼다
+        List<Long> utteranceIds = new ArrayList<>();
+        int sequence = 1;
+        for (Transcript.Utterance u : transcript.utterances()) {
+            long speakerId = speakerIds.computeIfAbsent(u.speakerKey(),
+                    key -> speakers.save(MeetingSpeaker.unmapped(meetingId, key)).getId());
+            utteranceIds.add(utterances.save(Utterance.of(meetingId, speakerId, u.startMs(), u.endMs(), u.text(),
+                    sequence++)).getId());
+        }
+
+        for (ExtractedMinutes.Decision d : extracted.decisions()) {
+            decisions.save(Decision.of(meetingId, d.text(), DecisionStatus.valueOf(d.status()), null,
+                    toIds(d.sourceUtteranceIndexes(), utteranceIds)));
+        }
+
+        minutes.save(MeetingMinutes.draft(meetingId, extracted.summary(), toCandidates(extracted.taskCandidates())));
+        meeting.completeProcessing(clock.roomNow(roomId));
+    }
+
+    /**
+     * 정리가 실패했을 때 회의를 SCHEDULED로 되돌린다. 이미 PROCESSING이 아니면(완료됐거나 다른 사정) 건드리지 않는다.
+     * 새 트랜잭션이다: 실행기 거절처럼 호출자가 방금 커밋이 끝난 트랜잭션 안에서 부르는 경우에도 안전하다.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void revert(long meetingId) {
+        meetings.findById(meetingId).filter(m -> m.getStatus() == MeetingStatus.PROCESSING)
+                .ifPresent(Meeting::failProcessing);
+    }
+
+    // 인덱스(요청 배열의 0-기반 위치)를 발언 id로 바꾼다. 범위 밖 번호는 버린다(AI가 틀린 번호를 줘도 저장은 막히지 않는다)
+    private static List<Long> toIds(List<Integer> indexes, List<Long> utteranceIds) {
+        List<Long> ids = new ArrayList<>();
+        if (indexes != null) {
+            for (Integer index : indexes) {
+                if (index != null && index >= 0 && index < utteranceIds.size()) {
+                    ids.add(utteranceIds.get(index));
+                }
+            }
+        }
+        return ids;
+    }
+
+    // 업무 후보 jsonb. null 값도 키를 남겨야 하므로 Map.of 대신 LinkedHashMap을 쓴다
+    private static List<Map<String, Object>> toCandidates(List<ExtractedMinutes.TaskCandidate> candidates) {
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (ExtractedMinutes.TaskCandidate c : candidates) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("candidateKey", c.candidateKey());
+            m.put("existingTaskId", null);
+            m.put("title", c.title());
+            m.put("description", c.description() == null ? "" : c.description());
+            // 화자와 팀원의 연결(A053) 전이라 자원자는 비워 둔다
+            m.put("volunteerMemberId", null);
+            m.put("dueAt", c.dueAt());
+            m.put("requiredSkills", c.requiredSkills() == null ? List.of() : c.requiredSkills());
+            m.put("estimatedMinutes", c.estimatedMinutes());
+            m.put("stepTexts", c.stepTexts() == null ? List.of() : c.stepTexts());
+            m.put("rubricItemIds", List.of());
+            result.add(m);
+        }
+        return result;
+    }
+}
