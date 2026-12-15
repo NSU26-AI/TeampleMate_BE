@@ -6,6 +6,8 @@ thread_id는 LangGraph가 "어느 대화의 상태인지" 구분하는 저장 �
 
     room:7                 7번 방의 팀 대화
     room:7:private:12      7번 방에서 12번 팀원과의 1:1 대화
+    room:7:private:12:complaint:5
+                           12번 팀원의 5번 고충을 처리하는 실행(고충마다 따로 둔다)
 """
 
 import re
@@ -33,8 +35,18 @@ def private_thread_id(room_id: str, member_id: str) -> str:
     return f"{room_thread_id(room_id)}:private:{member}"
 
 
+def complaint_thread_id(room_id: str, member_id: str, complaint_id: str) -> str:
+    """고충 처리 실행의 thread_id: room:{id}:private:{memberId}:complaint:{complaintId}
+
+    고충 실행은 제보자 승인을 기다리며 멈춰 있을 수 있다. 같은 제보자의 다른 고충이 그
+    체크포인트를 덮어쓰지 않도록 고충마다 thread를 나눈다. ID 형식이 아니면 ValueError다.
+    """
+    complaint = _require_id(complaint_id, "complaint_id")
+    return f"{private_thread_id(room_id, member_id)}:complaint:{complaint}"
+
+
 def belongs_to_room(thread_id: str, room_id: str) -> bool:
-    """thread_id가 그 방의 thread(방 또는 1:1)인지 본다. room_id가 잘못되면 ValueError다.
+    """thread_id가 그 방의 thread(방, 1:1, 고충)인지 본다. room_id가 잘못되면 ValueError다.
 
     start_run이 실행을 시작하기 전에 확인한다.
     """
@@ -43,7 +55,13 @@ def belongs_to_room(thread_id: str, room_id: str) -> bool:
         return True
     # 앞부분만 비교하면 "room:1"이 "room:12"도 통과시키므로 ":private:"까지 붙여 비교한다
     prefix = f"{room_thread}:private:"
-    return thread_id.startswith(prefix) and bool(
-        # thread_id[len(prefix):]는 앞부분을 잘라낸 나머지 (= memberId 자리)
-        _ID_PATTERN.fullmatch(thread_id[len(prefix) :])
-    )
+    if not thread_id.startswith(prefix):
+        return False
+    # thread_id[len(prefix):]는 앞부분을 잘라낸 나머지. "12" 또는 "12:complaint:5" 모양이다.
+    # split(":")이 1조각이면 1:1, 3조각이고 가운데가 complaint면 고충 thread다
+    parts = thread_id[len(prefix) :].split(":")
+    if len(parts) == 3 and parts[1] == "complaint":
+        parts = [parts[0], parts[2]]
+    elif len(parts) != 1:
+        return False
+    return all(_ID_PATTERN.fullmatch(part) for part in parts)

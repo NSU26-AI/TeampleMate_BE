@@ -4,6 +4,7 @@
  * 바꾸면 version과 해시가 달라져 다시 검토를 받아야 한다(ERD 4절).
  *
  * 상태: DRAFT -> REVIEW_PASSED / REVIEW_FAILED(-> rewrite로 DRAFT) / HELD
+ *       DRAFT는 그 초안을 쓴 실행만 rewrite로 다시 쓸 수 있다(검토가 실패해 결과 없이 남은 경우)
  *       REVIEW_PASSED -> AWAITING_APPROVAL -> APPROVED / REJECTED / EXPIRED, APPROVED -> PUBLISHED
  */
 package com.teamplemate.complaint.entity;
@@ -106,9 +107,25 @@ public class RuleProposal extends BaseEntity {
         return proposal;
     }
 
-    /** 검토에 실패한 초안을 다시 쓴다. version이 1 늘고 DRAFT로 돌아간다. REVIEW_FAILED에서만 된다. */
+    /**
+     * 이 실행이 초안을 다시 쓸 수 있는지. 검토에 실패한 초안은 어느 실행이든 되고,
+     * 검토 전(DRAFT) 초안은 그 초안을 쓴 실행만 된다. 검토(A107)가 일시 장애로 실패하면 DRAFT로 남는데,
+     * 같은 실행이 다시 쓰지 못하면 고충이 REVIEWING에 멈춘다. 검토를 통과한 뒤에는 누구도 못 쓴다(ERD 4절).
+     */
+    public boolean canRewrite(long runId) {
+        return status == ProposalStatus.REVIEW_FAILED
+                || (status == ProposalStatus.DRAFT && agentRunId == runId);
+    }
+
+    /**
+     * 초안을 다시 쓴다. version이 1 늘고 DRAFT가 되어, 예전 version의 검토 결과는 더 이상 저장되지 않는다.
+     *
+     * @throws ApiException INVALID_STATE(canRewrite가 false)
+     */
     public void rewrite(long agentRunId, String text, List<String> options, String evidenceJson) {
-        require(ProposalStatus.REVIEW_FAILED);
+        if (!canRewrite(agentRunId)) {
+            throw new ApiException(ErrorCode.INVALID_STATE);
+        }
         this.version++;
         write(agentRunId, text, options, evidenceJson);
     }

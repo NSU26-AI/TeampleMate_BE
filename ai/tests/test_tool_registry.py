@@ -2,7 +2,7 @@
 
 막으려는 것:
 - 트리거마다 허용 도구가 달라야 한다(HOURLY에서 답장 분류 도구가 보이면 안 된다).
-- A 소유 도구와 고충 도구가 팀 매니저 허용 목록에 새어 들어가면 안 된다.
+- A 소유 도구는 어디에도, 고충 도구는 COMPLAINT_BATCH 밖의 트리거에 새어 들어가면 안 된다.
 - 인자 모델이 Spring 요청 DTO와 어긋나면 안 된다(Spring은 정의되지 않은 필드를 거절한다).
 - runId·roomId는 SpringToolClient가 채우므로 모델이 만들게 하면 안 된다.
 """
@@ -26,6 +26,9 @@ EXPECTED_WRITE = {
     "save_reply_class": True,
     "propose_assignee": True,
     "create_reassign_vote": True,
+    "review_proposal": False,
+    "send_private_message": True,
+    "create_rule_vote": True,
 }
 
 EXPECTED_TRIGGER_TOOLS = {
@@ -36,6 +39,10 @@ EXPECTED_TRIGGER_TOOLS = {
     },
     "ASSIGNMENT_REJECTED": {
         "get_task_detail", "rank_assignees", "get_member_workload", "propose_assignee",
+    },
+    "COMPLAINT_BATCH": {
+        "list_risky_tasks", "get_member_workload", "review_proposal",
+        "send_private_message", "create_rule_vote",
     },
 }
 
@@ -89,31 +96,48 @@ def test_모든_허용_도구_이름이_TOOLS에_있다():
             assert name in TOOLS, f"{trigger}: {name}"
 
 
-def test_TOOLS는_정확히_8개다():
-    """등록된 도구는 8개이고 이름 키와 spec.name이 같다."""
+def test_TOOLS는_정확히_11개다():
+    """등록된 도구는 11개(고충 도구 3개 포함)이고 이름 키와 spec.name이 같다."""
     assert set(TOOLS) == set(EXPECTED_WRITE)
     for key, spec in TOOLS.items():
         assert spec.name == key
 
 
-@pytest.mark.parametrize("trigger", sorted(EXPECTED_TRIGGER_TOOLS))
-def test_허용_목록에_A_소유_도구와_고충_도구가_없다(trigger):
-    """A 소유 6개와 고충 도구는 어느 트리거에도 노출되지 않는다."""
+@pytest.mark.parametrize("trigger", sorted(set(EXPECTED_TRIGGER_TOOLS) - {"COMPLAINT_BATCH"}))
+def test_다른_트리거에는_A_소유_도구와_고충_도구가_없다(trigger):
+    """A 소유 6개와 고충 도구는 COMPLAINT_BATCH 밖에서는 노출되지 않는다.
+
+    특히 고충 접수 직후의 실행에서 create_rule_vote를 부를 수 없어야 한다(CLAUDE.md 7절).
+    """
     names = set(_names(trigger))
     assert not (names & A_OWNED)
     assert not (names & COMPLAINT_TOOLS)
 
 
-def test_TOOLS와_TRIGGER_TOOLS_어디에도_A_소유_도구와_고충_도구가_없다():
+def test_TOOLS와_TRIGGER_TOOLS_어디에도_A_소유_도구가_없다():
     """등록부 자체에도 들어 있지 않다."""
-    assert not (set(TOOLS) & (A_OWNED | COMPLAINT_TOOLS))
+    assert not (set(TOOLS) & A_OWNED)
     used = {n for names in TRIGGER_TOOLS.values() for n in names}
-    assert not (used & (A_OWNED | COMPLAINT_TOOLS))
+    assert not (used & A_OWNED)
+
+
+def test_COMPLAINT_BATCH는_정한_순서의_5개다():
+    """허용표의 순서(모델에 노출하는 순서)까지 고정한다. 팀 메시지·재배분 도구는 없다."""
+    assert TRIGGER_TOOLS["COMPLAINT_BATCH"] == (
+        "list_risky_tasks", "get_member_workload", "review_proposal",
+        "send_private_message", "create_rule_vote",
+    )
+
+
+def test_COMPLAINT_BATCH의_쓰기_도구는_2개뿐이다():
+    """쓰기는 1:1 답장과 규칙 투표뿐이다. 검토 요청은 쓰기 3회에 들지 않는다."""
+    writes = {t.name for t in tools_for("COMPLAINT_BATCH") if t.is_write}
+    assert writes == {"send_private_message", "create_rule_vote"}
 
 
 @pytest.mark.parametrize(
     "trigger",
-    ["VOTE_CLOSED", "MINUTES_READY", "PRE_SUBMISSION", "COMPLAINT_BATCH", "NOPE", "", "hourly"],
+    ["VOTE_CLOSED", "MINUTES_READY", "PRE_SUBMISSION", "NOPE", "", "hourly"],
 )
 def test_모르는_트리거는_UnknownTriggerError(trigger):
     """아직 지원하지 않거나 존재하지 않는 트리거는 조용히 빈 목록을 주지 않고 예외를 낸다."""
@@ -194,6 +218,9 @@ _MINIMAL = {
              "remainingStepIds": ["1"], "newStepTexts": ["정리"]},
         ],
     },
+    "review_proposal": {"text": "회의 자료는 전날까지 올린다", "options": ["찬성", "반대"]},
+    "send_private_message": {"text": "기록으로는 확인되지 않았습니다"},
+    "create_rule_vote": {},
 }
 
 
@@ -664,3 +691,62 @@ def test_connectedMemberId_설명은_도움을_요청할_팀원이라고_안내�
     for text in (schema["description"], field):
         assert "도움을 요청할 팀원" in text
         assert "원인" not in text and "막은 팀원" not in text
+
+
+# ---------- 고충 도구 인자 (#51) ----------
+
+@pytest.mark.parametrize("options", [["가", "나"], ["가", "나", "다"]], ids=["2개", "3개"])
+def test_review_proposal_선택지는_2개나_3개다(options):
+    """정상 경로: Spring ProposalDraftRequest의 @Size(min=2, max=3)과 같다."""
+    _args("review_proposal", text="규칙", options=options)
+
+
+@pytest.mark.parametrize("values", [
+    {"text": "규칙", "options": []},
+    {"text": "규칙", "options": ["가"]},
+    {"text": "규칙", "options": ["가", "나", "다", "라"]},
+    {"text": "규칙", "options": ["가", ""]},
+    {"text": "", "options": ["가", "나"]},
+    {"options": ["가", "나"]},
+    {"text": "규칙"},
+], ids=["0개", "1개", "4개", "빈_선택지", "빈_문구", "문구_누락", "선택지_누락"])
+def test_review_proposal_잘못된_인자는_거절한다(values):
+    """Spring이 400으로 거절할 초안은 AI에서 먼저 막는다."""
+    _args("review_proposal", text="규칙", options=["가", "나"])  # 대조군
+    with pytest.raises(ValidationError):
+        _args("review_proposal", **values)
+
+
+@pytest.mark.parametrize("values", [{}, {"text": ""}], ids=["누락", "빈_문장"])
+def test_send_private_message_text는_필수다(values):
+    """빈 답장은 보내지 않는다."""
+    _args("send_private_message", text="답")  # 대조군
+    with pytest.raises(ValidationError):
+        _args("send_private_message", **values)
+
+
+@pytest.mark.parametrize("name,field", [
+    ("review_proposal", "complaintId"),
+    ("review_proposal", "source"),
+    ("review_proposal", "evidenceIds"),
+    ("review_proposal", "passed"),
+    ("send_private_message", "memberId"),
+    ("send_private_message", "complaintId"),
+    ("create_rule_vote", "proposalId"),
+    ("create_rule_vote", "version"),
+    ("create_rule_vote", "contentHash"),
+    ("create_rule_vote", "text"),
+])
+def test_고충_도구는_대상과_판정을_모델에게_맡기지_않는다(name, field):
+    """수신자, 고충, 근거, 판정, 게시할 제안은 실행 문맥과 서버가 정한다. 모델이 넣으면 거절한다."""
+    _args(name, **_MINIMAL[name])  # 대조군
+    with pytest.raises(ValidationError):
+        _args(name, **_MINIMAL[name], **{field: "1"})
+    assert field not in TOOLS[name].args_model.model_json_schema(by_alias=True)["properties"]
+
+
+def test_review_proposal_설명은_정한_문장이다():
+    """모델이 재작성 흐름을 알 수 있어야 한다(브리프가 문장을 정했다)."""
+    assert TOOLS["review_proposal"].description == (
+        "규칙 문구와 선택지 2~3개를 저장하고 독립 검토를 받는다. 실패하면 이유를 반영해 다시 부른다."
+    )

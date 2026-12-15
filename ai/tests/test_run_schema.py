@@ -196,3 +196,62 @@ def test_context의_nowAt은_문자열_그대로_받는다() -> None:
     request = RunRequest.model_validate(_body(context={"nowAt": "2026-12-14T11:00:00Z"}))
 
     assert request.context == {"nowAt": "2026-12-14T11:00:00Z"}
+
+
+# ---------- 고충 처리 실행 COMPLAINT_BATCH (#51) ----------
+
+def _complaint_body(**overrides: Any) -> dict[str, Any]:
+    """고충 처리 실행의 정상 요청 본문."""
+    body = _body(
+        trigger="COMPLAINT_BATCH",
+        triggerKey="complaint-5",
+        visibility="PRIVATE",
+        privateMemberId="3",
+        threadId="room:7:private:3:complaint:5",
+        context={"complaintId": "5", "category": "DELAY", "summary": "마감 지연"},
+    )
+    body.update(overrides)
+    return body
+
+
+def test_고충_처리_요청은_고충별_thread로_통과한다() -> None:
+    """COMPLAINT_BATCH는 PRIVATE이고 threadId가 complaint_thread_id와 같으면 받는다."""
+    request = RunRequest.model_validate(_complaint_body())
+
+    assert request.thread_id == "room:7:private:3:complaint:5"
+    assert request.context["complaintId"] == "5"
+
+
+@pytest.mark.parametrize("overrides", [
+    {"context": {"complaintId": "6"}},  # thread와 다른 고충
+    {"context": {"category": "DELAY"}},  # complaintId 없음
+    {"context": {}},
+    {"context": {"complaintId": "05"}},  # ID 형식 아님
+    {"context": {"complaintId": ""}},
+    {"threadId": "room:7:private:3"},  # 고충 접미사 없는 1:1 thread
+    {"threadId": "room:7:private:4:complaint:5"},  # 다른 팀원
+    {"threadId": "room:8:private:3:complaint:5"},  # 다른 방
+    {"visibility": "TEAM", "privateMemberId": None, "threadId": "room:7"},  # 팀 실행으로 처리
+    {"visibility": "TEAM", "privateMemberId": None},  # TEAM인데 고충 thread
+    {"privateMemberId": None},
+], ids=["other-complaint", "no-complaintId", "empty-context", "bad-id", "empty-id",
+        "plain-private-thread", "other-member", "other-room", "team", "team-complaint-thread",
+        "no-member"])
+def test_고충_처리_요청이_어긋나면_거절한다(overrides: dict[str, Any]) -> None:
+    """다른 고충·다른 사람의 thread를 잇거나 고충을 팀 실행으로 돌리는 것을 막는다."""
+    # 대조군: 고치지 않은 본문은 통과해야 거절 이유가 overrides뿐이다
+    RunRequest.model_validate(_complaint_body())
+
+    with pytest.raises(ValidationError):
+        RunRequest.model_validate(_complaint_body(**overrides))
+
+
+@pytest.mark.parametrize("overrides", [
+    {"threadId": "room:7:private:3:complaint:5", "context": {"complaintId": "5"}},
+    {"visibility": "PRIVATE", "privateMemberId": "3",
+     "threadId": "room:7:private:3:complaint:5", "context": {"complaintId": "5"}},
+], ids=["team", "private"])
+def test_다른_트리거는_고충_thread를_쓸_수_없다(overrides: dict[str, Any]) -> None:
+    """다른 트리거의 thread 규칙은 그대로다. 대기 중인 고충 체크포인트에 끼어들 수 없다."""
+    with pytest.raises(ValidationError):
+        RunRequest.model_validate(_body(**overrides))

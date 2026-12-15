@@ -17,6 +17,18 @@ public final class FakeCurrentMemberPort implements CurrentMemberPort {
     private final Map<Long, CurrentMember> members = new HashMap<>();
     private final List<Long> calls = new ArrayList<>();
     private boolean signedOut;
+    // 동시성 테스트용: 스레드마다 다른 요청자를 흉내 낸다. 값이 있으면 전역 값보다 먼저 쓴다
+    private final ThreadLocal<Map<Long, CurrentMember>> perThread = ThreadLocal.withInitial(HashMap::new);
+
+    /** 이 방의 요청자를 "지금 스레드에서만" 정한다. 두 사람의 요청을 동시에 보내는 테스트가 쓴다. */
+    public void signInOnThisThread(long roomId, long memberId, boolean owner) {
+        perThread.get().put(roomId, new CurrentMember(memberId, owner));
+    }
+
+    /** 이 스레드에서 정한 요청자를 지운다(스레드 풀 재사용 대비). */
+    public void clearThread() {
+        perThread.remove();
+    }
 
     /** 이 방의 요청자를 정한다. 다시 부르면 덮어쓰고, signOut 상태도 풀린다. */
     public void signIn(long roomId, long memberId, boolean owner) {
@@ -35,6 +47,10 @@ public final class FakeCurrentMemberPort implements CurrentMemberPort {
         calls.add(roomId);
         if (signedOut) {
             throw new ApiException(ErrorCode.UNAUTHENTICATED);
+        }
+        CurrentMember local = perThread.get().get(roomId);
+        if (local != null) {
+            return local;
         }
         CurrentMember member = members.get(roomId);
         // 값을 넣지 않은 방은 요청자가 구성원이 아닌 방으로 본다(CurrentMemberPort 계약: FORBIDDEN).

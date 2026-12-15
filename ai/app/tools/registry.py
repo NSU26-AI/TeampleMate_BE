@@ -1,23 +1,29 @@
-"""팀 매니저가 쓸 수 있는 도구 8개와 트리거별 허용 목록.
+"""팀 매니저가 쓸 수 있는 도구 11개와 트리거별 허용 목록.
 
 흐름: 그래프가 실행을 시작할 때 tools_for(trigger)로 그 트리거에 허용된 ToolSpec만 골라
 LLM에 노출한다(ai.md 3절: 16개를 모두 주지 않는다). 허용되지 않은 도구는 모델이 이름을
 지어 불러도 그래프가 거절한다.
 
-범위 밖: A 소유 도구 6개(get_room_status 등)와 고충 도구(create_rule_vote 등)는
-이 등록부에 넣지 않는다. 쓰기 여부(is_write)는 Spring @AgentTool(write=...)와 같아야 하며
+고충 도구 3개(review_proposal, send_private_message, create_rule_vote)는 COMPLAINT_BATCH에만
+둔다. 고충 접수 직후의 다른 실행에서 규칙 투표를 열 수 없어야 한다(CLAUDE.md 7절). 이 3개 중
+review_proposal은 Spring 도구 API가 아니라 app/tools/complaint.py가 A106·A107로 나눠 부른다.
+
+범위 밖: A 소유 도구 6개(get_room_status 등)는 이 등록부에 넣지 않는다. 쓰기 여부(is_write)는 Spring @AgentTool(write=...)와 같아야 하며
 도구 8회·쓰기 3회 한도를 세는 기준이다.
 """
 
 from app.schemas.tools import (
     CreateReassignVoteArgs,
+    CreateRuleVoteArgs,
     GetMemberWorkloadArgs,
     GetTaskDetailArgs,
     ListRiskyTasksArgs,
     ProposeAssigneeArgs,
     RankAssigneesArgs,
+    ReviewProposalArgs,
     SaveReplyClassArgs,
     SendMessageArgs,
+    SendPrivateMessageArgs,
 )
 from app.tools.spec import ToolSpec
 
@@ -63,6 +69,16 @@ TOOLS: dict[str, ToolSpec] = dict([
           "선택지는 POSTPONE, HANDOVER, REDUCE_SCOPE를 각 1개씩 정확히 3개 넣는다. "
           "먼저 상세와 업무량을 조회한 뒤에 쓴다.",
           CreateReassignVoteArgs, True),
+    # 검토는 쓰기 3회에 들지 않는다(API 명세 6절). Spring @AgentTool도 write=false다
+    _spec("review_proposal",
+          "규칙 문구와 선택지 2~3개를 저장하고 독립 검토를 받는다. 실패하면 이유를 반영해 다시 부른다.",
+          ReviewProposalArgs, False),
+    _spec("send_private_message",
+          "고충을 말한 본인에게만 1:1로 답장한다. 팀에 올리지 않고 본인에게 알려야 할 때 쓴다.",
+          SendPrivateMessageArgs, True),
+    _spec("create_rule_vote",
+          "제보자가 승인한 규칙 제안으로 팀 투표를 연다. 승인되었다는 안내를 받은 뒤에 쓴다.",
+          CreateRuleVoteArgs, True),
 ])
 
 # 트리거 -> 허용 도구 이름. 순서는 모델에 노출하는 순서다
@@ -77,6 +93,11 @@ TRIGGER_TOOLS: dict[str, tuple[str, ...]] = {
     # 담당 제안 거절: 다른 후보를 찾아 다시 제안한다. 메시지·투표는 보이지 않는다
     "ASSIGNMENT_REJECTED": (
         "get_task_detail", "rank_assignees", "get_member_workload", "propose_assignee",
+    ),
+    # 고충 처리: 데이터 확인 → 규칙 초안 검토 → 본인 답장 또는 (승인 뒤) 투표. 팀 메시지는 없다
+    "COMPLAINT_BATCH": (
+        "list_risky_tasks", "get_member_workload", "review_proposal",
+        "send_private_message", "create_rule_vote",
     ),
 }
 

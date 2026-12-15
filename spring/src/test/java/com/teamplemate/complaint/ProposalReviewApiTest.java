@@ -399,6 +399,28 @@ class ProposalReviewApiTest {
         assertNothingReviewed();
     }
 
+    // 위 두 테스트는 SQL로 바꾼 것이고, 여기서는 실제 A106 다시 쓰기가 검토 중에 끼어든다
+    @Test
+    @DisplayName("검토하는 동안 쓴 실행이 초안을 다시 쓰면 옛 검토 결과는 409이고 새 초안에 저장되지 않는다")
+    void draftRewrittenDuringReview() throws Exception {
+        long complaint = complaint(ME);
+        long run = complaintRun(complaint, ME);
+        Draft first = propose(run, complaint);
+        gateway.duringCall(() -> {
+            try {
+                // 문구가 같아 해시가 같아도 version이 달라 옛 결과는 버려진다
+                assertThat(propose(run, complaint).version()).isEqualTo(2);
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+
+        assertError(review(first), 409, "APPROVAL_VERSION_MISMATCH");
+
+        assertNothingReviewed();
+        assertThat(count("rule_proposals where version = 2")).isOne();
+    }
+
     // ---------------------------------------------------------------------------
     // 외부 의존성 실패
     // ---------------------------------------------------------------------------

@@ -1130,3 +1130,312 @@ async def test_평평한_투표_인자는_Spring에_vote로_감싼_본문으로_
                  "options": [_POSTPONE, _HANDOVER, _REDUCE]},
         "reasonSummary": "마감이 가깝습니다",
     }
+
+
+# ───────────────────────── 승인 대기 interrupt와 재개 (#51 Task 4) ─────────────────────────
+#
+# interrupt는 "여기서 멈추고 사람의 답을 기다린다"는 LangGraph의 기능이다. 멈춘 상태는 체크포인트에
+# 저장되므로, 서버가 다시 떠서 그래프 객체가 새로 만들어져도 같은 checkpointer로 이어 갈 수 있다.
+# 흐름: review_proposal이 passed → [request_approval(A108)] → [wait_approval(interrupt)] → 재개 → decide
+# 노드를 둘로 나눈 이유: 재개하면 interrupt를 낸 노드를 처음부터 다시 실행하므로, A108을 같은 노드에
+# 두면 승인 대기 요청이 다시 나간다. 그래서 request_approval은 별도 노드다.
+
+_COMPLAINT_THREAD = "room:7:private:3:complaint:5"
+_OTHER_COMPLAINT_THREAD = "room:7:private:3:complaint:6"
+_PROPOSAL = {"proposalId": "41", "version": 2, "contentHash": "a" * 64}
+_REVIEW_ARGS = {"text": "마감 이틀 전에 진행 상황을 공유한다", "options": ["찬성", "반대"]}
+_REVIEW = ("review_proposal", _REVIEW_ARGS)
+_VOTE = ("create_rule_vote", {})
+_APPROVED_TEXT = "제보자가 승인했고 게시 시각이 되었습니다."
+
+
+def _review_result(*, passed: bool = True) -> dict[str, Any]:
+    """ComplaintExecute가 review_proposal로 돌려주는 모양."""
+    return {
+        "passed": passed,
+        "failureReasons": [] if passed else ["특정인을 떠올리게 하는 표현이 있습니다"],
+        "proposal": dict(_PROPOSAL),
+    }
+
+
+class FakeApproval:
+    """ComplaintExecute.request_approval(A108)의 대역. 호출을 기록한다.
+
+    result가 예외 객체면 던진다. 기본 응답은 승인 대기에 들어간 Approval(PENDING)이다.
+    """
+
+    def __init__(self, result: Any = None) -> None:
+        self._result = result if result is not None else {
+            "id": "9", "proposalVersion": 2, "status": "PENDING"
+        }
+        self.calls: list[dict[str, Any]] = []
+
+    async def __call__(self, proposal: dict[str, Any], *, run_id: str, room_id: str) -> Any:
+        self.calls.append({"proposal": copy.deepcopy(proposal), "run_id": run_id, "room_id": room_id})
+        if isinstance(self._result, Exception):
+            raise self._result
+        return self._result
+
+
+def _build_complaint(
+    decide: Any, execute: Any, checkpointer: Any, approval: Any
+) -> Any:
+    """COMPLAINT_BATCH 허용 도구와 승인 요청 함수를 꽂은 그래프. 같은 saver로 새로 만들면 '재시작'이다."""
+    from app.graphs.team_manager import build_team_manager_graph
+    from app.tools.registry import tools_for
+
+    return build_team_manager_graph(
+        decide=decide,
+        tools=tools_for("COMPLAINT_BATCH"),
+        execute=execute,
+        checkpointer=checkpointer,
+        request_approval=approval,
+    )
+
+
+async def _start_complaint(
+    graph: Any, *, run_id: str = _RUN_ID, thread_id: str = _COMPLAINT_THREAD
+) -> Any:
+    return await _start(graph, run_id=run_id, thread_id=thread_id)
+
+
+async def _resume_approval(
+    graph: Any, *, run_id: str = _RUN_ID, thread_id: str = _COMPLAINT_THREAD
+) -> Any:
+    from app.graphs.team_manager import resume_approval
+
+    return await resume_approval(graph, run_id=run_id, thread_id=thread_id)
+
+
+async def test_검토를_통과하면_A108을_부르고_INTERRUPTED로_멈춘다() -> None:
+    """수용 기준: 검토 통과 뒤 제보자 승인을 기다린다. 멈춘 뒤에는 모델을 더 부르지 않는다."""
+    saver, approval = InMemorySaver(), FakeApproval()
+    # 두 번째 선택(create_rule_vote)이 준비돼 있어도 멈춘 뒤에는 쓰이면 안 된다
+    decide = FakeDecide(_REVIEW, _VOTE)
+    execute = FakeExecute(_review_result())
+    graph = _build_complaint(decide, execute, saver, approval)
+
+    state = await _start_complaint(graph)
+
+    assert state["stop_reason"] == "INTERRUPTED"
+    assert state["proposal"] == _PROPOSAL
+    assert execute.names == ["review_proposal"]
+    assert len(decide.states) == 1  # 멈춘 뒤 모델 호출 없음
+    # A108은 검토를 통과한 제안 그대로, 이 실행의 run_id·room_id로 한 번만 부른다
+    assert approval.calls == [{"proposal": _PROPOSAL, "run_id": _RUN_ID, "room_id": _ROOM_ID}]
+    snapshot = await graph.aget_state({"configurable": {"thread_id": _COMPLAINT_THREAD}})
+    assert snapshot.next == ("wait_approval",)  # 재개하면 이 노드부터 이어진다
+
+
+async def test_재개하면_새_그래프에서도_create_rule_vote를_부르고_COMPLETED() -> None:
+    """수용 기준: 재시작 뒤 같은 checkpointer로 재개된다. A108은 총 1번이다."""
+    saver, approval = InMemorySaver(), FakeApproval()
+    first = _build_complaint(FakeDecide(_REVIEW), FakeExecute(_review_result()), saver, approval)
+    await _start_complaint(first)
+
+    # 프로세스가 다시 뜬 상황: 그래프도 모델 대역도 도구 실행기도 새 객체, 저장소만 같다
+    decide, execute = FakeDecide(_VOTE, None), FakeExecute()
+    second = _build_complaint(decide, execute, saver, approval)
+    state = await _resume_approval(second)
+
+    assert state["stop_reason"] == "COMPLETED"
+    assert execute.names == ["create_rule_vote"]
+    assert len(approval.calls) == 1  # 재개가 A108을 다시 부르지 않는다
+    # 재개한 판단은 승인 사실을 입력으로 받는다(사용자 항목 하나)
+    last = decide.states[0]["input_items"][-1]
+    assert last["role"] == "user"
+    assert last["parts"] == [{"text": _APPROVED_TEXT}]
+    # 카운터와 step은 이어진다: review_proposal이 1, create_rule_vote가 2
+    assert execute.steps == [2]
+
+
+@pytest.mark.parametrize("review_result", [
+    _review_result(passed=False),
+    ToolError(409, "INVALID_STATE", "근거가 부족합니다"),
+], ids=["검토_불통과", "검토_오류"])
+async def test_검토_실패면_A108도_interrupt도_없다(review_result: Any) -> None:
+    """검토를 통과하지 못한 제안은 승인 대기에 올리지 않는다. 모델이 다음 판단을 한다."""
+    approval = FakeApproval()
+    decide = FakeDecide(_REVIEW, None)
+    graph = _build_complaint(decide, FakeExecute(review_result), InMemorySaver(), approval)
+
+    state = await _start_complaint(graph)
+
+    assert state["stop_reason"] == "COMPLETED"
+    assert approval.calls == []
+    assert len(decide.states) == 2  # 결과를 보고 한 번 더 판단했다
+    snapshot = await graph.aget_state({"configurable": {"thread_id": _COMPLAINT_THREAD}})
+    assert snapshot.next == ()
+
+
+@pytest.mark.parametrize("approval_result", [
+    ToolError(409, "INVALID_STATE", "검토를 통과한 제안이 아닙니다"),
+    {"id": "9", "proposalVersion": 2, "status": "APPROVED"},
+    {"id": "9", "proposalVersion": 2, "status": "EXPIRED"},
+], ids=["A108_거절", "이미_승인", "만료"])
+async def test_A108이_거절되거나_PENDING이_아니면_모델_호출_없이_COMPLETED로_끝난다(
+    approval_result: Any,
+) -> None:
+    """승인 대기에 들어가지 못했다. 모델이 passed:true를 승인으로 오해해 게시를 시도하지 못하게
+    모델을 다시 부르지 않고 끝낸다(멈추면 재개할 사람도 없다)."""
+    approval = FakeApproval(approval_result)
+    decide = FakeDecide(_REVIEW, _VOTE)
+    execute = FakeExecute(_review_result())
+    graph = _build_complaint(decide, execute, InMemorySaver(), approval)
+
+    state = await _start_complaint(graph)
+
+    assert state["stop_reason"] == "COMPLETED"
+    assert len(approval.calls) == 1
+    assert len(decide.states) == 1  # 모델 재호출 없음
+    assert execute.names == ["review_proposal"]  # create_rule_vote 시도 없음
+    snapshot = await graph.aget_state({"configurable": {"thread_id": _COMPLAINT_THREAD}})
+    assert snapshot.next == ()
+
+
+class _FailOnce:
+    """처음 부르면 예외를 내고, 그 뒤에는 안쪽 decide에 맡기는 판단 대역(재개 중 LLM 실패 재현)."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+        self.failed = False
+
+    async def __call__(self, state: Any) -> Any:
+        if not self.failed:
+            self.failed = True
+            raise RuntimeError("LLM 실패")
+        return await self._inner(state)
+
+
+async def test_재개_중_LLM이_실패해도_같은_run_id로_다시_재개하면_create_rule_vote까지_간다() -> None:
+    saver, approval = InMemorySaver(), FakeApproval()
+    first = _build_complaint(FakeDecide(_REVIEW), FakeExecute(_review_result()), saver, approval)
+    await _start_complaint(first)
+
+    inner, execute = FakeDecide(_VOTE, None), FakeExecute()
+    graph = _build_complaint(_FailOnce(inner), execute, saver, approval)
+    with pytest.raises(RuntimeError):
+        await _resume_approval(graph)
+    snapshot = await graph.aget_state({"configurable": {"thread_id": _COMPLAINT_THREAD}})
+    assert snapshot.next == ("decide",)  # 승인 안내가 저장된 채 판단 직전에 멈췄다
+
+    state = await _resume_approval(graph)  # 같은 run_id로 다시
+
+    assert state["stop_reason"] == "COMPLETED"
+    assert execute.names == ["create_rule_vote"]
+    assert len(approval.calls) == 1
+    assert inner.states[0]["input_items"][-1]["parts"] == [{"text": _APPROVED_TEXT}]
+
+
+async def test_승인_안내가_없는_decide_대기_thread의_재개는_RunConflictError() -> None:
+    """검토 불통과 뒤 모델 실패로 decide에서 멈춘 thread는 승인된 적이 없으므로 재개할 수 없다."""
+    from app.graphs.team_manager import RunConflictError
+
+    saver, approval = InMemorySaver(), FakeApproval()
+    graph = _build_complaint(
+        _FailOnceAfter(FakeDecide(_REVIEW, None), after=1),
+        FakeExecute(_review_result(passed=False)), saver, approval,
+    )
+    with pytest.raises(RuntimeError):
+        await _start_complaint(graph)
+    snapshot = await graph.aget_state({"configurable": {"thread_id": _COMPLAINT_THREAD}})
+    assert snapshot.next == ("decide",)
+
+    with pytest.raises(RunConflictError):
+        await _resume_approval(graph)
+    assert approval.calls == []
+
+
+class _FailOnceAfter:
+    """앞의 after번은 안쪽 decide에 맡기고, 그다음 한 번만 예외를 낸다."""
+
+    def __init__(self, inner: Any, *, after: int) -> None:
+        self._inner, self._after, self._n = inner, after, 0
+
+    async def __call__(self, state: Any) -> Any:
+        self._n += 1
+        if self._n == self._after + 1:
+            raise RuntimeError("LLM 실패")
+        return await self._inner(state)
+
+
+async def test_재개는_기대한_제안이_체크포인트와_다르면_RunConflictError() -> None:
+    from app.graphs.team_manager import RunConflictError, resume_approval
+
+    saver, approval = InMemorySaver(), FakeApproval()
+    graph = _build_complaint(FakeDecide(_REVIEW, _VOTE, None), FakeExecute(_review_result()), saver, approval)
+    await _start_complaint(graph)
+
+    with pytest.raises(RunConflictError):
+        await resume_approval(
+            graph, run_id=_RUN_ID, thread_id=_COMPLAINT_THREAD,
+            expected_proposal={"proposalId": "41", "version": 3, "contentHash": "a" * 64},
+        )
+    ok = await resume_approval(
+        graph, run_id=_RUN_ID, thread_id=_COMPLAINT_THREAD,
+        expected_proposal={"proposalId": "41", "version": 2, "contentHash": "a" * 64},
+    )
+    assert ok["stop_reason"] == "COMPLETED"
+
+
+async def test_다른_고충_thread의_실행은_대기_상태를_건드리지_않는다() -> None:
+    """같은 제보자의 다른 고충은 thread가 달라 서로의 승인 대기를 덮어쓰거나 재개하지 않는다."""
+    saver, approval = InMemorySaver(), FakeApproval()
+    graph_a = _build_complaint(FakeDecide(_REVIEW), FakeExecute(_review_result()), saver, approval)
+    graph_b = _build_complaint(
+        FakeDecide(_REVIEW, _VOTE, None), FakeExecute(_review_result()), saver, approval
+    )
+    await _start_complaint(graph_a, run_id="101")
+    state_b = await _start_complaint(graph_b, run_id="102", thread_id=_OTHER_COMPLAINT_THREAD)
+    assert state_b["stop_reason"] == "INTERRUPTED"
+
+    # B를 재개해 끝내도 A는 그대로 대기 중이다
+    assert (await _resume_approval(
+        graph_b, run_id="102", thread_id=_OTHER_COMPLAINT_THREAD
+    ))["stop_reason"] == "COMPLETED"
+    snapshot_a = await graph_a.aget_state({"configurable": {"thread_id": _COMPLAINT_THREAD}})
+    assert snapshot_a.next == ("wait_approval",)
+    assert snapshot_a.values["run_id"] == "101"
+    # B의 run_id로는 A를 재개할 수 없다
+    from app.graphs.team_manager import RunConflictError
+
+    with pytest.raises(RunConflictError):
+        await _resume_approval(graph_a, run_id="102")
+    # A는 자기 run_id로 여전히 재개된다
+    assert (await _resume_approval(graph_a, run_id="101"))["stop_reason"] == "COMPLETED"
+
+
+async def test_대기_중이_아닌_thread의_재개는_RunConflictError() -> None:
+    """저장된 실행이 없거나, 이미 끝났거나, run_id가 다르면 재개하지 않고 409 대상으로 알린다."""
+    from app.graphs.team_manager import RunConflictError
+
+    saver, approval = InMemorySaver(), FakeApproval()
+    # 1) 저장된 실행이 없는 thread
+    empty = _build_complaint(FakeDecide(), FakeExecute(), saver, approval)
+    with pytest.raises(RunConflictError):
+        await _resume_approval(empty)
+
+    # 2) 승인 대기에 들어간 적 없이 끝난 실행(검토 불통과)
+    finished = _build_complaint(
+        FakeDecide(_REVIEW, None), FakeExecute(_review_result(passed=False)), saver, approval
+    )
+    await _start_complaint(finished, run_id="101")
+    with pytest.raises(RunConflictError):
+        await _resume_approval(finished, run_id="101")
+
+    # 3) 승인 대기 중이지만 run_id가 다름. 그 뒤에도 맞는 run_id로는 재개된다
+    waiting_thread = _OTHER_COMPLAINT_THREAD
+    waiting = _build_complaint(
+        FakeDecide(_REVIEW, _VOTE, None), FakeExecute(_review_result()), saver, approval
+    )
+    await _start_complaint(waiting, run_id="201", thread_id=waiting_thread)
+    with pytest.raises(RunConflictError):
+        await _resume_approval(waiting, run_id="999", thread_id=waiting_thread)
+    assert (await _resume_approval(
+        waiting, run_id="201", thread_id=waiting_thread
+    ))["stop_reason"] == "COMPLETED"
+
+    # 4) 이미 재개해서 끝난 실행을 한 번 더 재개
+    with pytest.raises(RunConflictError):
+        await _resume_approval(waiting, run_id="201", thread_id=waiting_thread)
+    assert len(approval.calls) == 1

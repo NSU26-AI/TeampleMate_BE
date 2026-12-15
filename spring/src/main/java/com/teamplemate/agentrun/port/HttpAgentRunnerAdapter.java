@@ -1,10 +1,10 @@
 /*
- * AI 서버의 POST /internal/v1/runs 를 부르는 실행 포트 구현.
+ * AI 서버의 POST /internal/v1/runs 와 /internal/v1/runs/{runId}/resume 을 부르는 실행 포트 구현.
  *
- * 누가 부르나: 실행 워커(포트를 통해). 무엇을 부르나: AiServerConfig가 만든 RestClient(읽기 제한 90초).
+ * 누가 부르나: 실행 워커(포트를 통해). 무엇을 부르나: AiServerConfig가 만든 aiRunRestClient(읽기 제한 300초).
  *
- * 응답 stopReason 중 COMPLETED, TOOL_BUDGET_EXCEEDED, TOOL_RESULT_UNKNOWN만 같은 이름의 RunOutcome으로
- * 옮긴다. ERROR를 포함한 그 밖의 값, 빈 본문, 필드 누락은 모두 실패로 본다(알 수 없는 결과를 성공으로
+ * 응답 stopReason 중 COMPLETED, TOOL_BUDGET_EXCEEDED, TOOL_RESULT_UNKNOWN, INTERRUPTED만 같은 이름의
+ * RunOutcome으로 옮긴다. ERROR를 포함한 그 밖의 값, 빈 본문, 필드 누락은 모두 실패로 본다(알 수 없는 결과를 성공으로
  * 처리하지 않기 위해).
  *
  * 실패하면 원인 예외를 연결하지 않고 새 예외를 던진다. HTTP·JSON 예외 메시지에 context(답장 글 등)가
@@ -20,6 +20,7 @@ import com.teamplemate.shared.error.ErrorCode;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
@@ -30,15 +31,27 @@ public class HttpAgentRunnerAdapter implements AgentRunnerPort {
 
     private static final Logger log = LoggerFactory.getLogger(HttpAgentRunnerAdapter.class);
     private static final String PATH = "/internal/v1/runs";
+    private static final String RESUME_PATH = PATH + "/{runId}/resume";
 
     private final RestClient ai;
 
-    public HttpAgentRunnerAdapter(RestClient aiRestClient) {
-        this.ai = aiRestClient;
+    // @Qualifier: RestClient 빈이 둘이라 실행용(읽기 제한이 긴 것)을 이름으로 고른다
+    public HttpAgentRunnerAdapter(@Qualifier("aiRunRestClient") RestClient aiRunRestClient) {
+        this.ai = aiRunRestClient;
     }
 
     @Override
     public RunResult run(RunLaunch launch) {
+        return call(launch, PATH);
+    }
+
+    @Override
+    public RunResult resume(RunLaunch launch) {
+        return call(launch, RESUME_PATH, launch.runId());
+    }
+
+    // 시작과 재개는 경로만 다르다. 본문, 성공 판정, 실패 처리, 로그 규칙을 여기서 함께 지킨다
+    private RunResult call(RunLaunch launch, String path, Object... pathVariables) {
         // 로그에 남길 실패 설명. 상태 코드 숫자나 예외 클래스 이름만 담는다(본문·메시지는 값이 섞일 수 있어 제외)
         String failure;
         try {
@@ -46,7 +59,7 @@ public class HttpAgentRunnerAdapter implements AgentRunnerPort {
             String[] statusFailure = new String[1];
             // exchange: 상태 코드를 직접 본다. 200만 성공이고 202 같은 다른 2xx도 실패다.
             Reply reply = ai.post()
-                    .uri(PATH)
+                    .uri(path, pathVariables)
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(Request.from(launch))
                     .exchange((request, response) -> {
@@ -70,7 +83,7 @@ public class HttpAgentRunnerAdapter implements AgentRunnerPort {
         throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE);
     }
 
-    // 허용한 3종만 옮기고 나머지(null, ERROR, 모르는 값)는 null을 돌려 실패로 처리한다
+    // 허용한 4종만 옮기고 나머지(null, ERROR, 모르는 값)는 null을 돌려 실패로 처리한다
     private static RunOutcome toOutcome(String stopReason) {
         if (stopReason == null) {
             return null;
@@ -79,6 +92,7 @@ public class HttpAgentRunnerAdapter implements AgentRunnerPort {
             case "COMPLETED" -> RunOutcome.COMPLETED;
             case "TOOL_BUDGET_EXCEEDED" -> RunOutcome.TOOL_BUDGET_EXCEEDED;
             case "TOOL_RESULT_UNKNOWN" -> RunOutcome.TOOL_RESULT_UNKNOWN;
+            case "INTERRUPTED" -> RunOutcome.INTERRUPTED;
             default -> null;
         };
     }

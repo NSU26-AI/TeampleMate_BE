@@ -14,11 +14,14 @@ import com.teamplemate.complaint.port.FakeRoomSettingsPort;
 import com.teamplemate.conversation.port.FakeMemberDisplayNamePort;
 import com.teamplemate.conversation.port.FakeMilestonePort;
 import com.teamplemate.conversation.port.FakePushPort;
+import com.teamplemate.report.port.FakeMeetingAttendancePort;
 import com.teamplemate.shared.port.FakeActiveRoomPort;
 import com.teamplemate.shared.port.FakeCurrentMemberPort;
+import com.teamplemate.shared.port.FakeReportRoomPort;
 import com.teamplemate.shared.port.FakeRoomClockPort;
 import com.teamplemate.task.port.FakeAssigneeCandidatePort;
 import com.teamplemate.task.port.FakeReassignVotePort;
+import com.teamplemate.task.port.FakeStepSuggestionPort;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
@@ -113,5 +116,26 @@ public class BFakePortConfig {
     @Primary
     FakeActiveRoomPort fakeActiveRoomPort() {
         return new FakeActiveRoomPort();
+    }
+
+    // 방·팀원 조회(A 소유 포트). 실제 어댑터는 rooms, room_members를 읽으므로 리포트 서비스 테스트는 Fake로 값을 정한다
+    @Bean
+    @Primary
+    FakeReportRoomPort fakeReportRoomPort() {
+        return new FakeReportRoomPort();
+    }
+
+    // 회의 참석(A 소유 포트). 실제 임시 어댑터는 503이므로 리포트 서비스 테스트는 Fake로 참석 사실을 정한다
+    @Bean
+    @Primary
+    FakeMeetingAttendancePort fakeMeetingAttendancePort() {
+        return new FakeMeetingAttendancePort();
+    }
+
+    // AI 서버를 부르지 않는다. 실제 HTTP 어댑터는 HttpStepSuggestionAdapterTest가 따로 확인한다
+    @Bean
+    @Primary
+    FakeStepSuggestionPort fakeStepSuggestionPort() {
+        return new FakeStepSuggestionPort();
     }
 }

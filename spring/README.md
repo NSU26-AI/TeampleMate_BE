@@ -103,7 +103,7 @@ DB 트랜잭션과 멱등 잠금을 유지한 상태에서 메타데이터를 �
 
 AWS SDK for Java 2.60.4를 사용한다. [Cloudflare 공식 예제](https://developers.cloudflare.com/r2/examples/aws/aws-sdk-java/)에 맞춰 region=auto·path style·chunked encoding 비활성화를 적용했고, [SDK 체크섬 설정](https://docs.aws.amazon.com/sdk-for-java/latest/developer-guide/s3-checksums.html)은 WHEN_REQUIRED로 제한한다. 연결·요청 시간 제한을 두고 SDK 로그는 자격증명·내부 경로 노출을 피하려고 꺼 둔다. 실제 저장 키는 서버 UUID로 만들며 원본 파일 이름을 사용하지 않는다.
 
-`V202612150055__a_create_files.sql`을 적용해야 한다. `./gradlew test --tests 'com.teamplemate.file.*'`로 실제 JWT·PostgreSQL의 권한·multipart·파일 검증·멱등·동시 요청·실패 보상과 실제 Tomcat의 413 응답을 확인한다. 저장소는 테스트 구현을 쓰며 R2 어댑터는 로컬 HTTP 서버에 실제 SDK의 서명된 PUT·DELETE를 보내 검증한다. `./scripts/test-auth-integration.sh`에는 Fake 카카오 로그인→시간표 업로드→멱등 재요청 흐름이 포함된다. 실제 R2 버킷 업로드는 자동 테스트에 포함되지 않는다.
+`V202612150055__a_create_files.sql`을 적용해야 한다. 공유 DB에 더 늦은 버전(예: B report 마이그레이션)이 먼저 적용됐다면 [기존 DB 중간 마이그레이션 적용 절차](../LOCAL_DATABASE.md)에 따라 `(cd spring && ./gradlew migrateDb -PallowOutOfOrder=true)`로 누락된 파일을 적용한 뒤 실행한다. 기존 이력을 수정하거나 DB를 초기화하지 않는다. `./gradlew test --tests 'com.teamplemate.file.*'`로 실제 JWT·PostgreSQL의 권한·multipart·파일 검증·멱등·동시 요청·실패 보상과 실제 Tomcat의 413 응답을 확인한다. 저장소는 테스트 구현을 쓰며 R2 어댑터는 로컬 HTTP 서버에 실제 SDK의 서명된 PUT·DELETE를 보내 검증한다. `./scripts/test-auth-integration.sh`에는 Fake 카카오 로그인→시간표 업로드→멱등 재요청 흐름이 포함된다. 실제 R2 버킷 업로드는 자동 테스트에 포함되지 않는다.
 
 ## 초대 링크 발급
 

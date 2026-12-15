@@ -1,7 +1,7 @@
 """FastAPI 앱 진입점.
 
 `uvicorn app.main:app`으로 띄우면 uvicorn(톰캣 역할)이 아래 app 객체를 실행한다.
-Spring의 main 클래스와 컨트롤러를 합친 파일이다. 주소는 세 개다.
+Spring의 main 클래스와 컨트롤러를 합친 파일이다. 주소는 아래와 같다.
 
     GET  /health                상태 확인
     POST /internal/v1/reviews   Spring이 부르는 규칙 초안 검토
@@ -11,15 +11,21 @@ Spring의 main 클래스와 컨트롤러를 합친 파일이다. 주소는 세 �
                                 Spring이 부르는 고충 분류
                                 토큰 확인 → 본문 검증(schemas/classification.py)
                                 → run_classification(nodes/classifier.py)
+    POST /internal/v1/step-suggestions
+                                Spring이 부르는 할 일 세부 단계 제안 (A060)
+                                토큰 확인 → 본문 검증(schemas/step_suggestion.py)
+                                → run_step_suggestion(nodes/step_suggester.py)
     POST /internal/v1/runs      Spring이 부르는 팀 매니저 실행(트리거 발생 시)
                                 토큰 확인 → 본문 검증(schemas/run.py)
                                 → run_team_manager(nodes/team_manager.py)
+    POST /internal/v1/runs/{runId}/resume
+                                제보자 승인 뒤 멈춘 고충 실행을 이어 감 → resume_team_manager
 
-검토·분류 결과의 저장과 게시 판단은 Spring의 일이다. 오류 응답 형식은 errors.py가 맡는다.
+검토·분류·단계 제안 결과의 저장과 게시 판단은 Spring의 일이다. 오류 응답 형식은 errors.py가 맡는다.
 """
 
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Annotated, Any
 
@@ -40,7 +46,7 @@ from app.deps import (
 )
 from app.errors import ApiError, get_request_id, register_error_handlers
 from app.graphs.locks import ThreadLocks
-from app.graphs.team_manager import RunConflictError
+from app.graphs.team_manager import RunConflictError, StopReason
 from app.llm.client import ExtractionFailedError, LLMClient
 from app.nodes.classifier import (
     CLASSIFY_PROMPT_VERSION,
@@ -52,15 +58,22 @@ from app.nodes.reviewer import (
     REVIEW_SCHEMA_VERSION,
     run_review,
 )
+from app.nodes.step_suggester import (
+    STEP_SUGGEST_PROMPT_VERSION,
+    STEP_SUGGEST_SCHEMA_VERSION,
+    run_step_suggestion,
+)
 from app.nodes.team_manager import (
     TEAM_MANAGER_PROMPT_VERSION,
     UnsupportedRunError,
+    resume_team_manager,
     run_team_manager,
 )
 from app.prompts import load_prompt
 from app.schemas.classification import ClassificationRequest, ClassificationResponse
 from app.schemas.review import ReviewRequest, ReviewResponse
 from app.schemas.run import RunRequest, RunResponse
+from app.schemas.step_suggestion import StepSuggestionRequest, StepSuggestionResponse
 from app.tools.client import SpringToolClient
 from app.tools.registry import UnknownTriggerError
 
@@ -261,26 +274,72 @@ async def create_complaint_classification(
     )
 
 
-@app.post("/internal/v1/runs", dependencies=[Depends(require_service_token)])
-async def create_run(
-    request: RunRequest,
+@app.post("/internal/v1/step-suggestions", dependencies=[Depends(require_service_token)])
+async def create_step_suggestion(
+    request: StepSuggestionRequest,
     llm: Annotated[LLMClient, Depends(get_llm_client)],
-    tool_client: Annotated[SpringToolClient, Depends(get_tool_client)],
-    checkpointer: Annotated[Any, Depends(get_checkpointer)],
-    locks: Annotated[ThreadLocks, Depends(get_thread_locks)],
     settings: Annotated[Settings, Depends(get_settings)],
     http_request: Request,
-) -> RunResponse:
-    """팀 매니저를 한 번 실행한다. 한도를 넘겨 끝난 것도 오류가 아니라 200이다.
+) -> StepSuggestionResponse:
+    """할 일의 제목·설명으로 세부 단계를 제안한다 (A060). 아무것도 저장하지 않는다.
 
     Raises:
-        ApiError: 422 UNSUPPORTED_TRIGGER(모르거나 미지원 트리거, PRIVATE 실행),
-            422 EXTRACTION_FAILED(모델 답이 2번 모두 형식에 맞지 않음),
-            409 INVALID_STATE(이미 쓴 run_id 등), 503 Spring·모델·DB 불가, 500 예상 못 한 오류. 응답에는 프롬프트와 스택, context 값을 넣지 않는다
+        ApiError: 422 모델 답이 2번 모두 형식에 맞지 않음, 503 모델 호출 실패.
+            어느 쪽도 빈 제안으로 바꿔 답하지 않는다
     """
+    prompt = load_prompt("step_suggest", STEP_SUGGEST_PROMPT_VERSION)
+    try:
+        result = await run_step_suggestion(llm, request, prompt=prompt)
+    except ExtractionFailedError as error:
+        logger.warning(
+            "step_suggestion_failed requestId=%s roomId=%s error=%s",
+            get_request_id(http_request),
+            request.room_id,
+            type(error).__name__,
+        )
+        raise ApiError(422, error.code, "제안 결과를 읽지 못했습니다.") from None
+    except Exception as error:
+        logger.error(
+            "step_suggestion_failed requestId=%s roomId=%s error=%s",
+            get_request_id(http_request),
+            request.room_id,
+            _error_detail(error),
+        )
+        raise ApiError(
+            503, "DEPENDENCY_UNAVAILABLE", "AI 모델을 사용할 수 없습니다."
+        ) from None
+
+    # 버전만 남긴다. 제목, 설명, 단계 문장은 남기지 않는다 (ai.md 6, 7절)
+    logger.info(
+        "step_suggestion_done requestId=%s roomId=%s model=%s prompt=%s schema=%s",
+        get_request_id(http_request),
+        request.room_id,
+        settings.model_id,
+        prompt.prompt_version,
+        STEP_SUGGEST_SCHEMA_VERSION,
+    )
+    return StepSuggestionResponse(
+        stepTexts=result.step_texts,
+        modelId=settings.model_id,
+        promptVersion=prompt.prompt_version,
+    )
+
+
+async def _execute_run(
+    runner: Callable[..., Awaitable[StopReason]],
+    *,
+    request: RunRequest,
+    llm: LLMClient,
+    tool_client: SpringToolClient,
+    checkpointer: Any,
+    locks: ThreadLocks,
+    settings: Settings,
+    http_request: Request,
+) -> RunResponse:
+    """실행 시작(run_team_manager)과 재개(resume_team_manager)가 함께 쓰는 처리와 오류 매핑."""
     prompt = load_prompt("team_manager", TEAM_MANAGER_PROMPT_VERSION)
     try:
-        stop_reason = await run_team_manager(
+        stop_reason = await runner(
             llm=llm,
             tool_client=tool_client,
             checkpointer=checkpointer,
@@ -351,4 +410,57 @@ async def create_run(
         stopReason=stop_reason,
         modelId=settings.model_id,
         promptVersion=prompt.prompt_version,
+    )
+
+
+@app.post("/internal/v1/runs", dependencies=[Depends(require_service_token)])
+async def create_run(
+    request: RunRequest,
+    llm: Annotated[LLMClient, Depends(get_llm_client)],
+    tool_client: Annotated[SpringToolClient, Depends(get_tool_client)],
+    checkpointer: Annotated[Any, Depends(get_checkpointer)],
+    locks: Annotated[ThreadLocks, Depends(get_thread_locks)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    http_request: Request,
+) -> RunResponse:
+    """팀 매니저를 한 번 실행한다. 한도를 넘겨 끝난 것도 오류가 아니라 200이다.
+
+    고충 실행이 검토를 통과해 제보자 승인을 기다리면 stopReason은 INTERRUPTED다.
+
+    Raises:
+        ApiError: 422 UNSUPPORTED_TRIGGER(모르거나 미지원 트리거, COMPLAINT_BATCH 외 PRIVATE 실행),
+            422 EXTRACTION_FAILED(모델 답이 2번 모두 형식에 맞지 않음),
+            409 INVALID_STATE(이미 쓴 run_id 등), 503 Spring·모델·DB 불가, 500 예상 못 한 오류. 응답에는 프롬프트와 스택, context 값을 넣지 않는다
+    """
+    return await _execute_run(
+        run_team_manager, request=request, llm=llm, tool_client=tool_client,
+        checkpointer=checkpointer, locks=locks, settings=settings, http_request=http_request,
+    )
+
+
+@app.post("/internal/v1/runs/{run_id}/resume", dependencies=[Depends(require_service_token)])
+async def resume_run(
+    run_id: str,
+    request: RunRequest,
+    llm: Annotated[LLMClient, Depends(get_llm_client)],
+    tool_client: Annotated[SpringToolClient, Depends(get_tool_client)],
+    checkpointer: Annotated[Any, Depends(get_checkpointer)],
+    locks: Annotated[ThreadLocks, Depends(get_thread_locks)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    http_request: Request,
+) -> RunResponse:
+    """제보자 승인 뒤 멈춘 고충 실행을 이어 간다. 본문은 시작 요청에 승인된 제안을 더한 RunRequest다.
+
+    승인 사실은 Spring이 DB 기록으로 확인한 뒤 이 API를 부른다(ai.md 4절).
+
+    Raises:
+        ApiError: 409 INVALID_STATE(경로와 본문의 runId가 다름, 승인 대기 중인 그 실행이 없음),
+            그 밖은 POST /runs와 같다
+    """
+    if run_id != request.run_id:
+        # 다른 실행을 재개하는 요청을 막는다. 아무것도 부르기 전에 거절한다
+        raise ApiError(409, "INVALID_STATE", "경로와 본문의 runId가 다릅니다.")
+    return await _execute_run(
+        resume_team_manager, request=request, llm=llm, tool_client=tool_client,
+        checkpointer=checkpointer, locks=locks, settings=settings, http_request=http_request,
     )

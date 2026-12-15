@@ -1,7 +1,9 @@
-"""팀 매니저 도구의 인자 모델 8개.
+"""팀 매니저 도구의 인자 모델 11개.
 
 각 모델은 Spring 도구 요청 DTO(/internal/v1/tools/{name})와 필드 이름·제약이 같다.
 재배분 투표만 모델에게는 vote 겹 없이 보여 주고, 직렬화할 때 Spring 모양으로 감싼다.
+고충 처리 도구 3개는 모델이 채우는 문장만 받는다. 대상 ID와 판정은 app/tools/complaint.py와
+Spring이 정한다.
 클래스 docstring은 모델에게 전달되므로 "언제 쓰는지, 무엇을 넣는지"만 쓴다.
 """
 
@@ -271,3 +273,31 @@ class CreateReassignVoteArgs(_ToolArgs):
         # 값이 없으면 handler 결과에 키가 없으므로(exclude_none) 그대로 빠진다
         reason = {key: vote.pop(key) for key in ("reasonSummary",) if key in vote}
         return {"vote": vote, **reason}
+
+
+# ---------- 고충 처리 도구 (COMPLAINT_BATCH, #51) ----------
+# 세 모델 모두 runId, complaintId, 수신자, 근거, 판정, 게시할 제안 필드가 일부러 없다.
+# 모델이 고르면 남의 고충에 답하거나 검토·승인받지 않은 문구를 게시할 수 있기 때문이다.
+# 고충과 제안은 ComplaintExecute가 실행 문맥에서 채우고, 수신자와 근거는 Spring이 정한다.
+
+
+class ReviewProposalArgs(_ToolArgs):
+    """팀 규칙 문구와 투표 선택지를 내고 독립 검토를 받는다.
+
+    문구와 선택지에는 팀원 이름, 말한 사람, 감정 표현, 특정인을 떠올리게 하는 말을 넣지 않는다.
+    """
+
+    text: _Text = Field(description="팀 전체에 적용할 규칙 문구 하나")
+    # Spring ProposalDraftRequest의 @Size(min=2, max=3), List<@NotBlank String>과 같다
+    options: list[_Text] = Field(
+        min_length=2, max_length=3, description="투표 선택지 2~3개")
+
+
+class SendPrivateMessageArgs(_ToolArgs):
+    """고충을 말한 본인에게만 1:1 답장을 보낸다. 받는 사람은 정해져 있어 넣지 않는다."""
+
+    text: _Text = Field(description="본인에게 보낼 문장. 비워 둘 수 없다.")
+
+
+class CreateRuleVoteArgs(_ToolArgs):
+    """승인된 팀 규칙 제안으로 투표를 연다. 어느 제안인지는 정해져 있어 넣지 않는다."""

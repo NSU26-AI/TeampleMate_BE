@@ -3,9 +3,11 @@
  *
  * 실행의 시작 점유(claim)와 종료 처리(finish)도 여기서 한다. claim은 QUEUED를 한 번만 RUNNING으로 바꾸고,
  * finish는 RUNNING만 결과에 맞게 닫아 LIMITED·INTERRUPTED·종료된 실행을 덮어쓰지 않는다.
+ * 승인 대기로 멈춘(INTERRUPTED) 실행은 claimResume으로 한 번만 재개하거나, 재개 없이 closeInterrupted로 닫는다.
  *
  * 누가 부르나: 트리거를 만드는 쪽(start, startPrivate), 고충 처리(requireRun, lockRun, interrupt), ToolCallAspect(reserveStep, completeStep, handlesComplaint),
- *              conversation의 메시지 응답 생성(traceableRunIds)과 판단 기록 조회.
+ *              conversation의 메시지 응답 생성(traceableRunIds)과 판단 기록 조회. 실행 워커(claim, claimResume, finish).
+ *              고충 배치(findQueued, startPrivate, closeInterrupted, isInterrupted).
  * 무엇을 부르나: agentrun의 repository, 방 시계(RoomClockPort).
  *
  * 지키는 규칙: 실행 한 번에 도구 8회·쓰기 3회(PRD, CLAUDE.md 7절).
@@ -32,6 +34,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -47,6 +51,9 @@ public class AgentRunService {
 
     private static final int MAX_TOOL_CALLS = 8;
     private static final int MAX_WRITE_CALLS = 3;
+
+    // 고충 처리 실행의 트리거 키 형식. 괄호 안이 고충 ID다
+    private static final Pattern COMPLAINT_KEY = Pattern.compile("complaint-(\\d+)");
 
     private final AgentRunRepository runs;
     private final AgentStepRepository steps;
@@ -96,6 +103,17 @@ public class AgentRunService {
                         AgentRun.queue(roomId, trigger, triggerKey, RunVisibility.PRIVATE, memberId)));
     }
 
+    /**
+     * 같은 방·트리거·키의 실행이 아직 시작되지 않은(QUEUED) 채 있으면 그 ID를 돌려준다.
+     * 실행기 포화로 시작하지 못한 실행을 만든 쪽이 다시 제출할 때 쓴다. 중복 시작은 claim이 막는다.
+     */
+    @Transactional(readOnly = true)
+    public Optional<Long> findQueued(long roomId, TriggerType trigger, String triggerKey) {
+        return runs.findByRoomIdAndTriggerKindAndTriggerKey(roomId, trigger, triggerKey)
+                .filter(run -> run.getStatus() == RunStatus.QUEUED)
+                .map(AgentRun::getId);
+    }
+
     /** 새 실행을 저장하고, ID가 확정된 뒤 RunQueued를 낸다(기존 실행을 돌려줄 때는 부르지 않는다). */
     private long queue(AgentRun run) {
         long id = runs.save(run).getId();
@@ -111,23 +129,57 @@ public class AgentRunService {
      */
     @Transactional
     public Optional<RunLaunch> claim(long runId) {
+        Optional<AgentRun> found = lockById(runId).filter(run -> run.getStatus() == RunStatus.QUEUED);
+        found.ifPresent(AgentRun::markRunning);
+        return found.map(this::launchOf);
+    }
+
+    /**
+     * 승인 응답을 받아 멈춘 실행을 재개하려고 점유한다(INTERRUPTED → RUNNING). 같은 승인으로 두 번 재개해
+     * 규칙 투표가 두 번 만들어지지 않도록, claim처럼 행을 잠그고 상태를 다시 확인한다.
+     * threadId와 문맥은 claim과 같은 방식으로 만들어 같은 체크포인트에서 이어진다(nowAt은 재개 시점의 방 시각).
+     *
+     * @return 점유에 성공하면 AI에 넘길 값. 없거나 INTERRUPTED가 아니면 빈 값
+     */
+    @Transactional
+    public Optional<RunLaunch> claimResume(long runId) {
+        Optional<AgentRun> found = lockById(runId).filter(run -> run.getStatus() == RunStatus.INTERRUPTED);
+        found.ifPresent(AgentRun::markResumed);
+        return found.map(this::launchOf);
+    }
+
+    /**
+     * 실행을 행 잠금으로 읽는다. 방 ID 없이 ID만 알기 때문에 먼저 읽고, 잠그면서 DB 값을 다시 읽는다(refresh).
+     * 1차 캐시의 옛 상태 대신 최신 상태가 보여, 경합한 두 번째 호출은 앞 호출이 바꾼 상태를 본다.
+     * 잠금은 호출한 쪽의 트랜잭션이 끝날 때 풀린다. 없는 실행이면 빈 값이다.
+     */
+    private Optional<AgentRun> lockById(long runId) {
         Optional<AgentRun> found = runs.findById(runId);
-        if (found.isEmpty()) {
-            return Optional.empty();
+        found.ifPresent(run -> entityManager.refresh(run, LockModeType.PESSIMISTIC_WRITE));
+        return found;
+    }
+
+    /** 점유한 실행을 AI 서버에 넘길 값으로 바꾼다(claim과 claimResume 공용). */
+    private RunLaunch launchOf(AgentRun run) {
+        return new RunLaunch(run.getId(), run.getRoomId(), run.getTriggerKind(), run.getTriggerKey(),
+                run.getVisibility(), run.getPrivateMemberId(), threadIdOf(run), contextOf(run));
+    }
+
+    /**
+     * AI 체크포인트 규칙의 thread_id. 엔티티의 checkpointThreadId(room-…)와 형식이 달라 따로 만든다.
+     * TEAM은 room:{방}, PRIVATE은 room:{방}:private:{소유자}다. 고충 처리 실행은 뒤에 :complaint:{고충}을 붙인다:
+     * 같은 제보자의 고충 두 건이 한 체크포인트를 쓰면 승인 대기 중인 상태가 섞이기 때문이다(ERD "에이전트·리포트").
+     */
+    private String threadIdOf(AgentRun run) {
+        if (run.getVisibility() != RunVisibility.PRIVATE) {
+            return "room:" + run.getRoomId();
         }
-        AgentRun run = found.get();
-        // 1차 캐시의 옛 상태 대신, 잠그면서 DB의 최신 상태를 읽는다. 경합한 두 번째 호출은 여기서 RUNNING을 본다
-        entityManager.refresh(run, LockModeType.PESSIMISTIC_WRITE);
-        if (run.getStatus() != RunStatus.QUEUED) {
-            return Optional.empty();
+        String threadId = "room:" + run.getRoomId() + ":private:" + run.getPrivateMemberId();
+        if (run.getTriggerKind() != TriggerType.COMPLAINT_BATCH) {
+            return threadId;
         }
-        run.markRunning();
-        // AI 체크포인트 규칙의 thread_id. 엔티티의 checkpointThreadId(room-…)와 형식이 달라 따로 만든다
-        String threadId = run.getVisibility() == RunVisibility.PRIVATE
-                ? "room:" + run.getRoomId() + ":private:" + run.getPrivateMemberId()
-                : "room:" + run.getRoomId();
-        return Optional.of(new RunLaunch(run.getId(), run.getRoomId(), run.getTriggerKind(), run.getTriggerKey(),
-                run.getVisibility(), run.getPrivateMemberId(), threadId, contextOf(run)));
+        Matcher key = COMPLAINT_KEY.matcher(run.getTriggerKey());
+        return key.matches() ? threadId + ":complaint:" + key.group(1) : threadId;
     }
 
     /**
@@ -168,6 +220,8 @@ public class AgentRunService {
     /**
      * 실행을 결과에 맞게 닫는다. RUNNING만 바꾸고, 이미 LIMITED·INTERRUPTED·종료된 실행은 그대로 둔다
      * (도구 한도 초과나 승인 대기 상태를 정상 종료 보고가 덮어쓰면 안 된다).
+     * INTERRUPTED 결과도 같다: 멈춘 실행은 그대로 두고, 아직 RUNNING이면 중단 호출(A108) 없이 보고한 것이라
+     * FAILED로 닫는다(RUNNING에 영구히 남지 않게).
      * 예외로 ERROR는 QUEUED도 FAILED로 닫는다: 스레드풀이 가득 차 시작도 못 한 실행을 남기지 않으려는 것이다.
      * 종료 시각은 방 시계로 적는다.
      *
@@ -195,7 +249,8 @@ public class AgentRunService {
         Runnable close = switch (outcome) {
             case COMPLETED -> () -> run.markSucceeded(now);
             case TOOL_BUDGET_EXCEEDED -> () -> run.markLimited(now);
-            case TOOL_RESULT_UNKNOWN, ERROR -> () -> run.markFailed(now);
+            // INTERRUPTED가 여기까지 왔다면 실행이 RUNNING이다(정상 중단은 위에서 이미 돌아갔다)
+            case TOOL_RESULT_UNKNOWN, ERROR, INTERRUPTED -> () -> run.markFailed(now);
         };
         close.run();
     }
@@ -249,6 +304,26 @@ public class AgentRunService {
     }
 
     /**
+     * 멈춘 실행을 재개하지 않고 끝낸다(INTERRUPTED → SUCCEEDED). 승인 거절·만료처럼 더 돌릴 일이 없을 때 쓴다.
+     * 그 밖의 상태나 없는 실행은 아무것도 바꾸지 않는다(이미 재개됐거나 끝난 실행을 덮어쓰지 않는다).
+     * 종료 시각은 방 시계로 적는다.
+     */
+    @Transactional
+    public void closeInterrupted(long runId) {
+        lockById(runId)
+                .filter(run -> run.getStatus() == RunStatus.INTERRUPTED)
+                .ifPresent(run -> run.closeInterrupted(clock.roomNow(run.getRoomId())));
+    }
+
+    /** 승인 등을 기다리며 멈춘(INTERRUPTED) 실행인지. 없는 실행이면 false. */
+    @Transactional(readOnly = true)
+    public boolean isInterrupted(long runId) {
+        return runs.findById(runId)
+                .map(run -> run.getStatus() == RunStatus.INTERRUPTED)
+                .orElse(false);
+    }
+
+    /**
      * 고충 내용을 다룰 수 있는 실행(비공개 실행 또는 고충 처리 트리거)인지. 이 실행에서는 AI가 쓴 문장을
      * 판단 기록에 남기지 않는다. 없는 실행이면 false.
      */
@@ -260,7 +335,10 @@ public class AgentRunService {
                 .orElse(false);
     }
 
-    /** 고충 처리(COMPLAINT_BATCH) 실행인지. 팀 메시지의 판단 기록을 막을 때 쓴다. 없는 실행이면 false. */
+    /**
+     * 고충 처리(COMPLAINT_BATCH) 실행인지. 팀 메시지의 판단 기록을 막을 때와, 시작이 거절된 실행을
+     * 닫을지 정할 때(RunQueuedListener) 쓴다. 없는 실행이면 false.
+     */
     @Transactional(readOnly = true)
     public boolean isComplaintBatch(long runId) {
         return runs.findById(runId)
