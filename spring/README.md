@@ -2,7 +2,7 @@
 
 Java 21과 PostgreSQL이 필요하다. API 계약은 공유 문서의 A001~A006을 따른다.
 
-방 생성 A021도 구현되어 있다. 요청·응답과 재요청 검증은 [방 생성 안내](../ROOM_CREATION.md)를 참고한다. 방 목록·홈 조회와 초대 링크 발급은 아래 안내를 참고한다. 초대 미리보기는 아래 안내를 참고하며 입장은 후속 작업이다.
+방 생성 A021도 구현되어 있다. 요청·응답과 재요청 검증은 [방 생성 안내](../ROOM_CREATION.md)를 참고한다. 방 목록·홈 조회와 초대 링크 발급은 아래 안내를 참고한다. 초대 미리보기와 입장은 아래 안내를 참고한다.
 
 B 외부 API의 방 멤버 권한은 실제 JWT와 활성 멤버로 확인한다. 반환값·오류·검증 방법은 [방 멤버 권한 안내](../ROOM_ACCESS.md)를 참고한다.
 
@@ -85,7 +85,7 @@ A008 `POST /api/v1/files`의 TIMETABLE 분기를 구현했다. 활성 사용자 
 
 사용자 선택에 따라 PNG·JPEG만 허용하고 파일당 최대 10 MiB다. 확장자·MIME·매직 바이트·이미지 헤더를 함께 확인한다. 전체 이미지 디코딩이나 시간표 인식은 수행하지 않는다. 경로·제어 문자가 포함되거나 255자를 넘는 표시 이름은 거절한다. 잘못된 입력은 400 VALIDATION_ERROR, roomId 조합은 400 INVALID_FIELD_COMBINATION, 크기 초과는 413 FILE_TOO_LARGE, 지원하지 않는 형식은 415 UNSUPPORTED_FILE_TYPE이다. 미인증·탈퇴 사용자는 401이다.
 
-성공하면 201과 `{id, kind, name, mimeType, sizeBytes, state}` 여섯 필드를 반환한다. id는 문자열, state는 UPLOADED이며 크기·MIME는 서버가 확인한 값이다. 원본은 비공개 R2 버킷에 저장하고 저장 키·버킷·업로더 ID·접근 URL은 응답에 넣지 않는다. 시간표 원본 다운로드(A009), 인식 시작(A012), 확정(A015)은 아래 안내를 참고한다. 입장(A029)은 후속 단계다.
+성공하면 201과 `{id, kind, name, mimeType, sizeBytes, state}` 여섯 필드를 반환한다. id는 문자열, state는 UPLOADED이며 크기·MIME는 서버가 확인한 값이다. 원본은 비공개 R2 버킷에 저장하고 저장 키·버킷·업로더 ID·접근 URL은 응답에 넣지 않는다. 시간표 원본 다운로드(A009), 인식 시작(A012), 확정(A015)은 아래 안내를 참고한다. 초대 입장(A029)은 아래 안내를 참고한다.
 
 spring/.env에 R2_ACCOUNT_ID·R2_ACCESS_KEY_ID·R2_SECRET_ACCESS_KEY·R2_BUCKET을 설정하고 버킷 공개 접근을 끈다. R2 계정 ID는 32자리 16진수이며 나머지는 해당 버킷에 객체 쓰기·삭제 권한을 가진 값으로 설정한다. 설정이 없으면 신규 업로드만 503 DEPENDENCY_UNAVAILABLE로 거절한다. 실제 R2 연결은 이 설정 후 확인해야 한다.
 
@@ -150,7 +150,7 @@ curl "http://localhost:8080/api/v1/users/me/timetables/$TIMETABLE_ID" \
 
 타인·없는 시간표는 같은 404 RESOURCE_NOT_FOUND로 숨긴다. 방장·팀원 권한이나 요청의 userId·헤더로 우회할 수 없다. 잘못된 ID는 400 VALIDATION_ERROR, 미인증·없는 사용자·탈퇴는 401 UNAUTHENTICATED다. 오류는 공통 4필드와 X-Request-Id를 따른다.
 
-DRAFT 일정은 확인용 초안이며 가용 시간·담당 추천·입장 조건의 확정 시간표로 사용하지 않는다. 현재 확정 시간표 조회와 수정·확정은 아래 A013·A015 안내를 참고한다. 수업 외 일정 CRUD와 입장(A029)은 후속 단계다.
+DRAFT 일정은 확인용 초안이며 가용 시간·담당 추천·입장 조건의 확정 시간표로 사용하지 않는다. 현재 확정 시간표 조회와 수정·확정은 아래 A013·A015 안내를 참고한다. 수업 외 일정 CRUD는 후속 단계다. 초대 입장(A029)은 아래 안내를 참고한다.
 
 `./gradlew test --tests 'com.teamplemate.timetable.*'`로 인식→조회·일정 ID 안정성·상태·소유권·스푸핑·버전 격리·큰 ID·조회 무변경과 저장 실패 롤백을 검증한다. TimetableEventsMigrationTest는 기존 초안이 있는 PostgreSQL에 새 마이그레이션을 적용해 이관·재실행을 확인한다. TimetableParseHttpTest는 실제 Spring HTTP→로컬 AI HTTP→DRAFT 저장→A014 조회 흐름을 포함한다.
 
@@ -205,7 +205,7 @@ resourceId가 없으면 resourceType도 null이다. 실패한 시간표 작업�
 
 타인·없는 작업과 아직 권한 연결 전인 팀 작업은 같은 404 RESOURCE_NOT_FOUND다. 현재는 요청자 본인이라도 ASSIGNMENT_PARSE·PLAN·MEETING_PROCESS·REPORT_PDF를 조회할 수 없다. 팀 회의 작업은 후속 구현에서 방 멤버 권한을 연결한다. 잘못된 ID는 400 VALIDATION_ERROR, 미인증·없는 사용자·탈퇴는 401 UNAUTHENTICATED다. 오류는 공통 4필드와 X-Request-Id를 사용한다.
 
-A012 인식 시작 응답의 jobId를 사용한다. **업로드 응답의 file id를 jobId로 사용하면 안 된다. 업로드만으로는 작업을 만들지 않는다.** 현재 확정 시간표 조회와 수정·확정은 A013·A015를 참고한다. 실패 작업 수동 재시도(A011), 입장(A029)은 후속 단계다.
+A012 인식 시작 응답의 jobId를 사용한다. **업로드 응답의 file id를 jobId로 사용하면 안 된다. 업로드만으로는 작업을 만들지 않는다.** 현재 확정 시간표 조회와 수정·확정은 A013·A015를 참고한다. 실패 작업 수동 재시도(A011)는 후속 단계다. 초대 입장(A029)은 아래 안내를 참고한다.
 
 새 마이그레이션 V202612151100__a_create_jobs.sql은 현재 main의 기존 마이그레이션 뒤에 적용한다. 기존 SQL은 수정하지 않는다. DB 준비는 기존 LOCAL_DATABASE.md 절차를 따른다. 테스트는 전용 PostgreSQL에만 작업을 만들며 개발 DB에 임의 작업을 넣지 않는다.
 
@@ -231,7 +231,7 @@ HEAD는 같은 본인 권한을 검사하고 본문 없이 헤더만 반환하�
 
 A026 `POST /api/v1/rooms/{roomId}/invites`는 활성 방장만 호출한다. access JWT와 `Idempotency-Key`가 필수이며 요청 본문은 보내지 않는다. 성공하면 `201`과 `{id, url, expiresAt}`를 반환한다. ID는 문자열이고 만료 시각은 UTC offset이 포함된 ISO 8601이다.
 
-`INVITE_TOKEN_SECRET`에 인증 키들과 별도로 생성한 최소 32바이트의 난수를 설정한다(`openssl rand -hex 32`). 설정이 없거나 짧거나 인증 키와 같으면 초대 발급만 `503 DEPENDENCY_UNAVAILABLE`로 거절한다. 발급된 URL은 `FRONTEND_ORIGIN/invites/{token}`이며 프론트의 초대 화면에서 처리할 경로다. 프론트 초대 화면·A029 입장은 후속 작업이다. A028 API는 아래 안내를 참고한다. QR 이미지는 프론트가 이 URL로 만든다.
+`INVITE_TOKEN_SECRET`에 인증 키들과 별도로 생성한 최소 32바이트의 난수를 설정한다(`openssl rand -hex 32`). 설정이 없거나 짧거나 인증 키와 같으면 초대 발급만 `503 DEPENDENCY_UNAVAILABLE`로 거절한다. 발급된 URL은 `FRONTEND_ORIGIN/invites/{token}`이며 프론트의 초대 화면에서 처리할 경로다. 프론트 초대 화면은 후속 작업이다. A028 API는 아래 안내를 참고한다. QR 이미지는 프론트가 이 URL로 만든다.
 
 링크는 서버 UTC 시각 기준 7일간 유효하고 데모 방 시각에는 영향을 받지 않는다. 새 키로 발급해도 기존 링크는 유지한다. 폐기는 아래 A027 API로 처리한다. 같은 방장·방·키의 재요청은 24시간 동안 같은 `201` 응답을 반환하며, 재요청에도 현재 방장 권한을 확인한다. 동시 요청은 `409 REQUEST_IN_PROGRESS`가 될 수 있으며 첫 요청 완료 후 같은 키로 다시 요청한다.
 
@@ -258,7 +258,7 @@ curl -X DELETE "http://localhost:8080/api/v1/rooms/$ROOM_ID/invites/$INVITE_ID" 
   -H "Authorization: Bearer $ACCESS_TOKEN"
 ```
 
-A026 발급 응답의 id를 INVITE_ID로 사용한다. 같은 발급 키로 재요청하면 기존 URL을 반환하며 폐기 상태를 되돌리지 않는다. 새 초대가 필요하면 새 발급 키를 사용한다. A028 미리보기는 폐기된 링크에 410을 반환한다. A029 입장에서 폐기된 링크를 거절하는 처리는 해당 기능 단계에서 구현한다.
+A026 발급 응답의 id를 INVITE_ID로 사용한다. 같은 발급 키로 재요청하면 기존 URL을 반환하며 폐기 상태를 되돌리지 않는다. 새 초대가 필요하면 새 발급 키를 사용한다. A028 미리보기는 폐기된 링크에 410을 반환한다. A029 입장도 폐기된 링크에 410을 반환한다.
 
 `./gradlew test --tests com.teamplemate.room.RoomInviteRevocationApiTest`로 권한·방 격리·반복 및 동시 폐기·기록 보존·만료·CORS를 검증한다. `./scripts/test-auth-integration.sh`에는 Fake 카카오 로그인→방 생성→초대 발급→폐기·재요청 흐름이 포함된다. A027 자체의 새 마이그레이션은 없으며 A026의 room_invites 테이블을 사용한다.
 
@@ -276,7 +276,7 @@ curl "http://localhost:8080/api/v1/invites/$INVITE_TOKEN"
 
 앱 필터가 Spring Security·MVC보다 먼저 초대 경로를 redacted로 바꿔 로그에 전달하고, 원문은 직렬화하지 않는 요청 내부 객체로 조회 서비스에 전달한다. DEBUG/TRACE 로그도 같은 방식으로 검증한다. Tomcat access log는 비활성화되어 있으며 앞단 Nginx·프록시에서도 `/api/v1/invites/*`의 원문 경로를 마스킹하거나 해당 접근 로그를 끈다. 토큰·URL을 이슈나 공유 로그에 붙이지 않는다.
 
-`./gradlew test --tests com.teamplemate.room.InvitePreviewApiTest --tests com.teamplemate.room.InvitePreviewHttpTest`로 공개 조회·만료 경계·폐기·필드 제한·기록 불변·CORS·로그를 검증한다. 실제 HTTP 테스트는 context path가 있는 내장 Tomcat에서 익명 200과 폐기 후 410·원문 로그 미노출을 확인한다. `./scripts/test-auth-integration.sh`에는 Fake 카카오 로그인→방 생성→발급→익명 미리보기→폐기→410 흐름이 포함된다. 새 마이그레이션은 없다. 프론트 화면·QR 표시·A029 입장은 후속 작업이다.
+`./gradlew test --tests com.teamplemate.room.InvitePreviewApiTest --tests com.teamplemate.room.InvitePreviewHttpTest`로 공개 조회·만료 경계·폐기·필드 제한·기록 불변·CORS·로그를 검증한다. 실제 HTTP 테스트는 context path가 있는 내장 Tomcat에서 익명 200과 폐기 후 410·원문 로그 미노출을 확인한다. `./scripts/test-auth-integration.sh`에는 Fake 카카오 로그인→방 생성→발급→익명 미리보기→폐기→410 흐름이 포함된다. 새 마이그레이션은 없다. 프론트 화면·QR 표시는 후속 작업이다.
 
 ## 내 방 목록
 
@@ -310,3 +310,22 @@ A030 `GET /api/v1/rooms/{roomId}/busy-slots?from=...&to=...`는 활성 방 멤�
 응답은 배열이며 각 항목에는 `{memberId, startsAt, endsAt}`만 있다. `memberId`는 방 멤버 ID 문자열이고 시각은 UTC다. 과목명·일정 종류·강의실·시간표 및 원본 파일 ID는 포함하지 않는다. 확정 수업과 등록된 개인 일정만 계산하고 DRAFT·ARCHIVED 수업, LEFT·탈퇴 멤버는 제외한다. 매주 반복하는 수업은 일정의 시간대와 유효 기간을 적용한다.
 
 실제 HTTP·PostgreSQL 검증은 `./gradlew test --tests com.teamplemate.room.BusySlotHttpTest`로 실행한다.
+
+## 초대 입장
+
+A029 `POST /api/v1/room-memberships`에 access JWT, `Idempotency-Key`, JSON 본문을 보낸다. 토큰은 A026 URL의 마지막 경로이며 A028로 방 정보를 확인할 수 있다. 방 닉네임은 Unicode 코드 포인트 기준 2~10자다. 일정 공유와 기여 안내 동의는 모두 `true`여야 한다.
+
+```bash
+JOIN_KEY=$(uuidgen)
+curl -X POST "http://localhost:8080/api/v1/room-memberships" \\
+  -H "Authorization: Bearer $ACCESS_TOKEN" \\
+  -H "Idempotency-Key: $JOIN_KEY" \\
+  -H 'Content-Type: application/json' \\
+  --data "{\\"token\\":\\"$INVITE_TOKEN\\",\\"nickname\\":\\"팀원별명\\",\\"shareSchedule\\":true,\\"acceptContributionNotice\\":true}"
+```
+
+새 입장은 본인의 CONFIRMED 시간표가 있어야 하며 성공하면 `201 Room`을 반환한다. 시간표가 없으면 `409 TIMETABLE_REQUIRED`, 닉네임 중복은 `409 NICKNAME_TAKEN`, 알 수 없는 토큰은 `404 RESOURCE_NOT_FOUND`, 만료·폐기는 `410 INVITE_EXPIRED`다. 미인증·탈퇴 사용자는 401, 잘못된 요청은 400이다.
+
+이미 ACTIVE인 멤버는 새 키로 요청하면 기존 방을 200으로 반환하고 닉네임·동의를 변경하지 않는다. 같은 키와 같은 본문을 24시간 안에 재요청하면 최초 응답을 반환한다. 재요청 시에도 초대와 현재 멤버 권한을 확인한다. 같은 키의 본문이 달라지면 409다. LEFT 멤버는 유효한 초대와 확정 시간표로 재입장할 수 있다. 기존 멤버 ID와 최초 입장 시각을 유지하고 닉네임·동의 시각을 갱신한다. LEFT 멤버의 닉네임도 해당 방에서 예약된다.
+
+`./gradlew test --tests com.teamplemate.room.RoomJoinApiTest --tests com.teamplemate.room.RoomJoinHttpTest`로 권한·입력·동시 입장·폐기·재요청·롤백과 실제 HTTP 흐름을 검증한다. HTTP 테스트는 카카오 교환을 대체하고 DRAFT를 준비한 뒤 로그인·방 생성·초대 발급·미리보기·시간표 확정·입장·폐기를 실제 서버에 요청한다. 토큰이 웹 로그에 남지 않는지도 확인한다. A029용 새 마이그레이션은 없다.

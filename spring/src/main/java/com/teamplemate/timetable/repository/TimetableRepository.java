@@ -16,6 +16,7 @@ public interface TimetableRepository extends JpaRepository<Timetable, Long> {
     Optional<Timetable> lockByIdAndUserId(@Param("id") long id, @Param("userId") long userId);
     List<Timetable> findByUserIdAndState(long userId, Timetable.State state);
     Optional<Timetable> findFirstByUserIdAndStateOrderByVersionDesc(long userId, Timetable.State state);
+    boolean existsByUserIdAndState(long userId, Timetable.State state);
     @Query("select coalesce(max(t.version), 0) from Timetable t where t.userId = :userId")
     int maxVersion(@Param("userId") long userId);
 }

@@ -30,24 +30,43 @@ public class RoomMember extends BaseEntity {
     public Status status() { return status; }
 
     public void rename(String nickname) {
+        validateNickname(nickname);
+        this.nickname = nickname;
+    }
+
+    public static void validateNickname(String nickname) {
         if (nickname == null || nickname.isBlank() || nickname.codePointCount(0, nickname.length()) < 2
                 || nickname.codePointCount(0, nickname.length()) > 10
                 || nickname.codePoints().anyMatch(Character::isISOControl)) {
             throw new ApiException(ErrorCode.VALIDATION_ERROR);
         }
-        this.nickname = nickname;
     }
 
     public static RoomMember owner(long roomId, long userId, String nickname, Instant consentedAt) {
+        var member = member(roomId, userId, nickname, consentedAt);
+        member.role = Role.OWNER;
+        return member;
+    }
+
+    public static RoomMember member(long roomId, long userId, String nickname, Instant consentedAt) {
         RoomMember member = new RoomMember();
         member.roomId = roomId;
         member.userId = userId;
-        member.nickname = nickname;
-        member.role = Role.OWNER;
+        member.rename(nickname);
+        member.role = Role.MEMBER;
         member.status = Status.ACTIVE;
         member.scheduleConsentAt = consentedAt;
         member.contributionNoticeAt = consentedAt;
         member.joinedAt = consentedAt;
         return member;
+    }
+
+    public void rejoin(String nickname, Instant consentedAt) {
+        if (status != Status.LEFT) throw new IllegalStateException("퇴장 멤버만 다시 입장할 수 있습니다.");
+        rename(nickname);
+        role = Role.MEMBER;
+        status = Status.ACTIVE;
+        scheduleConsentAt = consentedAt;
+        contributionNoticeAt = consentedAt;
     }
 }
