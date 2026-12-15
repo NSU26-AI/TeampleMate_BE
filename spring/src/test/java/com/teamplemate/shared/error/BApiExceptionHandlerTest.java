@@ -355,7 +355,7 @@ class BApiExceptionHandlerTest {
 
     // 대상 패키지가 늘면 A 컨트롤러의 동작이 바뀌고, 빠지면 B 컨트롤러가 공통 오류 형식을 잃는다
     @Test
-    @DisplayName("오류 처리 대상은 B의 다섯 패키지뿐이다")
+    @DisplayName("오류 처리 대상은 B가 만든 여섯 패키지뿐이다")
     void basePackages() {
         RestControllerAdvice advice = BApiExceptionHandler.class.getAnnotation(RestControllerAdvice.class);
 
@@ -365,7 +365,8 @@ class BApiExceptionHandlerTest {
                 "com.teamplemate.complaint",
                 "com.teamplemate.vote",
                 "com.teamplemate.report",
-                "com.teamplemate.agentrun");
+                "com.teamplemate.agentrun",
+                "com.teamplemate.meeting");
     }
 
     // ------------------------------------------------------------------ 도우미
