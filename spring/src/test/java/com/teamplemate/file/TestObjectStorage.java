@@ -22,6 +22,9 @@ public class TestObjectStorage implements ObjectStoragePort {
         puts.incrementAndGet(); beforePut.run(); objects.put(key, content.clone()); afterPut.run();
     }
     @Override public void delete(String key) { deletes.incrementAndGet(); beforeDelete.run(); objects.remove(key); }
+    @Override public String presignGet(String key, java.time.Duration ttl) {
+        return "https://test-storage.invalid/" + key + "?X-Amz-Expires=" + ttl.toSeconds();
+    }
     void reset() {
         objects.clear(); puts.set(0); deletes.set(0);
         beforeConfigure = () -> { }; beforePut = () -> { }; afterPut = () -> { }; beforeDelete = () -> { };

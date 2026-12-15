@@ -281,7 +281,8 @@ class TimetableUploadApiTest {
         for (String key : List.of("", " ", "x".repeat(101), "bad\tkey")) {
             error(mvc.perform(builder(user, key, part("시간표.png", "image/png", png))), 400, "VALIDATION_ERROR");
         }
-        for (String kind : List.of("ASSIGNMENT", "RUBRIC", "RECORDING", "unknown")) {
+        // RECORDING은 이제 지원하므로(RecordingUploadApiTest) 아직 미지원인 종류만 확인한다
+        for (String kind : List.of("ASSIGNMENT", "RUBRIC", "unknown")) {
             error(mvc.perform(multipart("/api/v1/files").file(part("시간표.png", "image/png", png)).param("kind", kind)
                     .header("Authorization", bearer(user)).header("Idempotency-Key", "kind")),
                     kind.equals("unknown") ? 400 : 503, kind.equals("unknown") ? "VALIDATION_ERROR" : "DEPENDENCY_UNAVAILABLE");
