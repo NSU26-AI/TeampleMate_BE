@@ -57,6 +57,7 @@ from app.deps import (
     require_service_token,
     try_open_checkpointer,
 )
+from app.devil_cards_api import router as devil_cards_router
 from app.errors import ApiError, get_request_id, register_error_handlers
 from app.graphs.locks import ThreadLocks
 from app.graphs.team_manager import RunConflictError, StopReason
@@ -365,6 +366,9 @@ async def create_step_suggestion(
         modelId=settings.model_id,
         promptVersion=prompt.prompt_version,
     )
+
+
+app.include_router(devil_cards_router)
 
 
 @app.post(
