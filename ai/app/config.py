@@ -35,3 +35,17 @@ class Settings(BaseSettings):
     spring_service_token: SecretStr | None = None
     # 모델 이름은 이 한 곳에서만 정한다 (ai.md 7절)
     model_id: str = "gemini-3.5-flash-lite"
+
+    # 임베딩 모델 이름. A·B 합의 전이라 기본값이 없다. 비어 있으면 임베딩 API는 503이다 (ai.md 7절)
+    embedding_model: str | None = None
+
+    # CLOVA Speech 장문 인식 (회의 녹음 전사). 콘솔의 Invoke URL과 Secret Key
+    clova_speech_invoke_url: str | None = None
+    clova_speech_secret: SecretStr | None = None
+
+    # 녹음 처리 한도. 변환 후 길이가 넘으면 413 FILE_TOO_LARGE로 거절한다
+    max_audio_seconds: int = 3600
+    # 내려받는 원본 파일의 최대 크기(바이트). 기본 300MB
+    max_download_bytes: int = 300 * 1024 * 1024
+    # FFmpeg 실행 파일 경로. PATH에 있으면 기본값 그대로 쓴다
+    ffmpeg_path: str = "ffmpeg"
