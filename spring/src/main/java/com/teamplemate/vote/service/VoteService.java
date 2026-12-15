@@ -49,8 +49,8 @@ public class VoteService {
         if (memberIds.isEmpty()) {
             throw new ApiException(ErrorCode.INVALID_STATE, "투표할 팀원이 없습니다.");
         }
-        Vote vote = votes.save(Vote.open(request.roomId(), request.kind(), request.taskId(),
-                request.ruleProposalId(), request.title(), request.closesAt()));
+        Vote vote = votes.save(Vote.open(request.roomId(), request.kind(), request.meetingId(),
+                request.taskId(), request.ruleProposalId(), request.title(), request.closesAt()));
         List<OpenedVote.OpenedOption> opened = new ArrayList<>();
         for (int position = 0; position < request.options().size(); position++) {
             NewVote.NewOption option = request.options().get(position);

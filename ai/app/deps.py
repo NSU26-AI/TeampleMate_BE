@@ -16,6 +16,7 @@ from typing import Annotated
 
 from typing import Any
 
+import httpx
 from fastapi import Depends, FastAPI, Header, Request
 from google import genai
 from google.genai import types
@@ -25,6 +26,9 @@ from app.errors import ApiError
 from app.graphs.checkpoint import open_checkpointer
 from app.graphs.locks import ThreadLocks
 from app.llm.client import LLMClient
+from app.llm.embedding import EmbeddingClient
+from app.llm.stt import ClovaSpeechClient
+from app.nodes.meeting_transcribe import TranscribeLimits
 from app.tools.client import SpringToolClient
 
 logger = logging.getLogger(__name__)
@@ -123,6 +127,84 @@ def get_tool_client(
         http=http,
         base_url=settings.spring_internal_base_url,
         service_token=token.get_secret_value(),
+    )
+
+
+def get_http_client(request: Request) -> httpx.AsyncClient:
+    """lifespan이 만든 공용 HTTP 연결을 돌려준다(녹음 내려받기, CLOVA 호출).
+
+    Raises:
+        ApiError: 503. 연결이 없음(lifespan 밖에서 불린 경우)
+    """
+    http = getattr(request.app.state, "http_client", None)
+    if http is None:
+        raise ApiError(503, "DEPENDENCY_UNAVAILABLE", "외부 서비스를 사용할 수 없습니다.")
+    return http
+
+
+def get_stt_client(
+    http: Annotated[httpx.AsyncClient, Depends(get_http_client)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> ClovaSpeechClient:
+    """CLOVA Speech 클라이언트를 조립한다.
+
+    Raises:
+        ApiError: 503. CLOVA 주소나 키가 설정되지 않음
+    """
+    secret = settings.clova_speech_secret
+    if (
+        not settings.clova_speech_invoke_url
+        or secret is None
+        or not secret.get_secret_value()
+    ):
+        raise ApiError(503, "DEPENDENCY_UNAVAILABLE", "음성 인식을 사용할 수 없습니다.")
+    return ClovaSpeechClient(
+        http=http,
+        invoke_url=settings.clova_speech_invoke_url,
+        secret=secret.get_secret_value(),
+    )
+
+
+async def get_transcribe_gate(
+    request: Request,
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> asyncio.Semaphore:
+    """프로세스 공용 전사 동시 처리 세마포어. 처음 부를 때 만든다(async라 이벤트 루프 한 곳)."""
+    gate = getattr(request.app.state, "transcribe_gate", None)
+    if gate is None:
+        gate = asyncio.Semaphore(settings.max_concurrent_transcribe)
+        request.app.state.transcribe_gate = gate
+    return gate
+
+
+def get_transcribe_limits(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> TranscribeLimits:
+    """설정의 녹음 처리 한도를 돌려준다."""
+    return TranscribeLimits(
+        max_download_bytes=settings.max_download_bytes,
+        max_audio_seconds=settings.max_audio_seconds,
+        ffmpeg_path=settings.ffmpeg_path,
+    )
+
+
+async def get_embedding_client(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> EmbeddingClient:
+    """설정의 키와 임베딩 모델로 EmbeddingClient를 조립한다.
+
+    Raises:
+        ApiError: 503. GEMINI_API_KEY나 EMBEDDING_MODEL이 없음
+    """
+    if (
+        settings.gemini_api_key is None
+        or not settings.gemini_api_key.get_secret_value()
+        or not settings.embedding_model
+    ):
+        raise ApiError(503, "DEPENDENCY_UNAVAILABLE", "임베딩을 사용할 수 없습니다.")
+    return EmbeddingClient(
+        client=_genai_client(settings.gemini_api_key.get_secret_value()),
+        model=settings.embedding_model,
     )
 
 

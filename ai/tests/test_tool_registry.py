@@ -29,6 +29,9 @@ EXPECTED_WRITE = {
     "review_proposal": False,
     "send_private_message": True,
     "create_rule_vote": True,
+    # 회의 도구 2개(#91): 등록만 됐고 어떤 트리거에도 아직 허용되지 않는다(트리거 결정은 #66)
+    "get_attendance_stats": False,
+    "search_memory": False,
 }
 
 EXPECTED_TRIGGER_TOOLS = {
@@ -50,10 +53,12 @@ EXPECTED_TRIGGER_TOOLS = {
     },
 }
 
+# 등록부에 아직 없는 A 소유 도구(search_memory, get_attendance_stats는 #91에서 등록됐다)
 A_OWNED = {
-    "get_room_status", "find_meeting_slots", "search_memory",
-    "get_attendance_stats", "get_rubric_readiness", "propose_meeting",
+    "get_room_status", "find_meeting_slots", "get_rubric_readiness", "propose_meeting",
 }
+# 등록은 됐지만 어떤 트리거에도 허용하지 않은 회의 도구
+MEETING_TOOLS = {"get_attendance_stats", "search_memory"}
 COMPLAINT_TOOLS = {"create_rule_vote", "send_private_message", "review_proposal"}
 
 
@@ -116,8 +121,8 @@ def test_모든_허용_도구_이름이_TOOLS에_있다():
             assert name in TOOLS, f"{trigger}: {name}"
 
 
-def test_TOOLS는_정확히_11개다():
-    """등록된 도구는 11개(고충 도구 3개 포함)이고 이름 키와 spec.name이 같다."""
+def test_TOOLS는_정확히_13개다():
+    """등록된 도구는 13개(고충 3개, 회의 2개 포함)이고 이름 키와 spec.name이 같다."""
     assert set(TOOLS) == set(EXPECTED_WRITE)
     for key, spec in TOOLS.items():
         assert spec.name == key
@@ -770,3 +775,82 @@ def test_review_proposal_설명은_정한_문장이다():
     assert TOOLS["review_proposal"].description == (
         "규칙 문구와 선택지 2~3개를 저장하고 독립 검토를 받는다. 실패하면 이유를 반영해 다시 부른다."
     )
+
+
+# ---------- 회의 도구 2개 (#91) ----------
+
+def test_회의_도구_2개는_등록됐고_조회_전용이다():
+    """get_attendance_stats, search_memory는 TOOLS에 있고 쓰기가 아니다(쓰기 한도를 쓰지 않는다)."""
+    for name in MEETING_TOOLS:
+        assert name in TOOLS
+        assert TOOLS[name].is_write is False
+
+
+def test_회의_도구는_어떤_트리거에도_허용되지_않는다():
+    """허용 목록·프롬프트를 바꾸면 ai-eval 재검증이 필요하다. 트리거 결정 전까지 노출하지 않는다."""
+    used = {n for names in TRIGGER_TOOLS.values() for n in names}
+    assert not (used & MEETING_TOOLS)
+    for trigger in TRIGGER_TOOLS:
+        assert not (set(_names(trigger)) & MEETING_TOOLS)
+
+
+def test_기존_트리거의_허용_목록과_순서는_그대로다():
+    """회의 도구를 등록해도 기존 5개 트리거의 목록과 순서가 바뀌지 않는다(재현성)."""
+    assert TRIGGER_TOOLS == {
+        "HOURLY": ("list_risky_tasks", "get_task_detail", "send_message"),
+        "REPLY": (
+            "get_task_detail", "get_member_workload", "rank_assignees",
+            "save_reply_class", "send_message", "create_reassign_vote",
+        ),
+        "ASSIGNMENT_REJECTED": (
+            "get_task_detail", "rank_assignees", "get_member_workload", "propose_assignee",
+        ),
+        "MINUTES_READY": (
+            "get_task_detail", "rank_assignees", "get_member_workload", "propose_assignee",
+        ),
+        "COMPLAINT_BATCH": (
+            "list_risky_tasks", "get_member_workload", "review_proposal",
+            "send_private_message", "create_rule_vote",
+        ),
+    }
+
+
+def test_GetAttendanceStatsArgs_from_to는_alias로_받고_내보낸다():
+    """Python 예약어 from은 from_ 필드와 alias "from"으로 처리하고, 직렬화 키는 from/to다."""
+    args = _args("get_attendance_stats",
+                 **{"from": "2026-12-01T00:00:00+09:00", "to": "2026-12-15T00:00:00+09:00"})
+    dumped = args.model_dump(by_alias=True, exclude_none=True, mode="json")
+    assert set(dumped) == {"from", "to"}
+
+
+@pytest.mark.parametrize("values", [
+    {"from": "2026-12-01T00:00:00+09:00"},                                # to 누락
+    {"to": "2026-12-15T00:00:00+09:00"},                                  # from 누락
+    {"from": "2026-12-01", "to": "2026-12-15"},                           # offset 없는 날짜
+    {"from": "2026-12-01T00:00:00", "to": "2026-12-15T00:00:00+09:00"},   # offset 없음
+    {"from": 1764547200, "to": "2026-12-15T00:00:00+09:00"},              # 정수 시각
+    {"from": "2026-12-01T00:00:00+09:00", "to": "2026-12-15T00:00:00+09:00", "roomId": "1"},
+])
+def test_GetAttendanceStatsArgs는_잘못된_입력을_거절한다(values):
+    with pytest.raises(ValidationError):
+        _args("get_attendance_stats", **values)
+
+
+def test_SearchMemoryArgs_기본값과_범위():
+    """query는 1자 이상, limit은 1~10(선택). 값이 없으면 키를 내보내지 않는다."""
+    args = _args("search_memory", query="마감 결정")
+    assert args.model_dump(by_alias=True, exclude_none=True) == {"query": "마감 결정"}
+    assert _args("search_memory", query="a", limit=10).limit == 10
+    assert _args("search_memory", query="a", limit=1).limit == 1
+
+
+@pytest.mark.parametrize("values", [
+    {},                                   # query 필수
+    {"query": ""},                        # 최소 1자
+    {"query": "a", "limit": 0},
+    {"query": "a", "limit": 11},
+    {"query": "a", "runId": "1"},         # extra 금지
+])
+def test_SearchMemoryArgs는_잘못된_입력을_거절한다(values):
+    with pytest.raises(ValidationError):
+        _args("search_memory", **values)

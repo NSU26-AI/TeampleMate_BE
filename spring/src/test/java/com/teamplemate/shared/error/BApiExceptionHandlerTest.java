@@ -85,6 +85,8 @@ class BApiExceptionHandlerTest {
             "INVITE_EXPIRED, 410",
             "FILE_TOO_LARGE, 413",
             "UNSUPPORTED_FILE_TYPE, 415",
+            "NO_VALID_CONTENT, 422",
+            "EXTRACTION_FAILED, 422",
             "VERSION_CONFLICT, 409",
             "INVALID_STATE, 409",
             "NICKNAME_TAKEN, 409",
@@ -108,10 +110,10 @@ class BApiExceptionHandlerTest {
     }
 
     @Test
-    @DisplayName("등록된 공통 오류 코드 21개를 검증한다")
+    @DisplayName("등록된 공통 오류 코드 23개를 검증한다")
     void registeredErrorCodes() {
         // 위 표의 행 수와 같아야 한다. 코드를 추가하면 표에도 함께 넣게 만든다
-        assertThat(Arrays.stream(ErrorCode.values()).map(Enum::name)).hasSize(21);
+        assertThat(Arrays.stream(ErrorCode.values()).map(Enum::name)).hasSize(23);
     }
 
     // ------------------------------------------------------------------ 오류 응답
@@ -355,7 +357,7 @@ class BApiExceptionHandlerTest {
 
     // 대상 패키지가 늘면 A 컨트롤러의 동작이 바뀌고, 빠지면 B 컨트롤러가 공통 오류 형식을 잃는다
     @Test
-    @DisplayName("오류 처리 대상은 B의 다섯 패키지뿐이다")
+    @DisplayName("오류 처리 대상은 B가 만든 여섯 패키지뿐이다")
     void basePackages() {
         RestControllerAdvice advice = BApiExceptionHandler.class.getAnnotation(RestControllerAdvice.class);
 
@@ -365,7 +367,8 @@ class BApiExceptionHandlerTest {
                 "com.teamplemate.complaint",
                 "com.teamplemate.vote",
                 "com.teamplemate.report",
-                "com.teamplemate.agentrun");
+                "com.teamplemate.agentrun",
+                "com.teamplemate.meeting");
     }
 
     // ------------------------------------------------------------------ 도우미

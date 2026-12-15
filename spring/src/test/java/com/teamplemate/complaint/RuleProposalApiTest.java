@@ -941,19 +941,17 @@ class RuleProposalApiTest {
     }
 
     // ---------------------------------------------------------------------------
-    // 임시 어댑터(A 구현 전)
+    // 실제 어댑터 연결(출석은 meeting 도메인이 구현한다)
     // ---------------------------------------------------------------------------
 
     @Test
-    @DisplayName("임시 AttendancePort는 503이다")
-    void temporaryAdapters() {
+    @DisplayName("Fake가 아닌 실제 AttendancePort는 meeting의 AttendanceAdapter 하나다(임시 503 어댑터는 빈이 아니다)")
+    void realAttendanceAdapterIsMeetings() {
         List<AttendancePort> realAttendance = context.getBeansOfType(AttendancePort.class).values().stream()
                 .filter(bean -> !(bean instanceof FakeAttendancePort)).toList();
 
         assertThat(realAttendance).hasSize(1);
-        assertThatThrownBy(() -> realAttendance.getFirst().countLate(ROOM, NOW))
-                .isInstanceOfSatisfying(ApiException.class,
-                        e -> assertThat(e.code()).isEqualTo(ErrorCode.DEPENDENCY_UNAVAILABLE));
+        assertThat(realAttendance.getFirst()).isInstanceOf(com.teamplemate.meeting.port.AttendanceAdapter.class);
     }
 
     // ---------------------------------------------------------------------------

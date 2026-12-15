@@ -103,6 +103,7 @@ class VoteCloseTest {
 
     private MockMvc mvc;
     private long roomId;
+    private long meetingId;
     private long owner;
     private long mate;
 
@@ -117,6 +118,9 @@ class VoteCloseTest {
         roomId = VoteRows.room(jdbc);
         owner = VoteRows.owner(jdbc, roomId);
         mate = VoteRows.member(jdbc, roomId, "나영", "ACTIVE");
+        // 회의 시간 투표는 회의가 있어야 한다(DB CHECK)
+        meetingId = jdbc.queryForObject("insert into meetings (room_id, status, version, created_at, updated_at) "
+                + "values (?, 'VOTING', 0, now(), now()) returning id", Long.class, roomId);
         clock.setRoomNow(roomId, NOW);
         currentMember.signIn(roomId, owner, true);
     }
@@ -212,7 +216,7 @@ class VoteCloseTest {
     }
 
     private OpenedVote open() {
-        return votes.open(new NewVote(roomId, VoteKind.MEETING_TIME, null, null, "언제 만날까", CLOSES,
+        return votes.open(new NewVote(roomId, VoteKind.MEETING_TIME, meetingId, null, null, "언제 만날까", CLOSES,
                 List.of(option("A"), option("B"), option("C"))));
     }
 
