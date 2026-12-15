@@ -6,6 +6,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -23,6 +25,10 @@ public interface MeetingRepository extends JpaRepository<Meeting, Long> {
             """)
     List<Meeting> before(@Param("roomId") long roomId, @Param("createdAt") Instant createdAt,
             @Param("id") long id, Pageable page);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select m from Meeting m where m.id = :meetingId and m.roomId = :roomId")
+    Optional<Meeting> lockForCoordination(@Param("roomId") long roomId, @Param("meetingId") long meetingId);
 
     /** URL의 방 ID와 회의의 방이 같을 때만 찾는다. 다른 방의 회의는 없는 것과 같게 보인다. */
     Optional<Meeting> findByIdAndRoomId(long id, long roomId);
