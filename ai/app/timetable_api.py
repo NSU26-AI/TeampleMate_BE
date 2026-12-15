@@ -37,7 +37,16 @@ async def parse_timetable(
             422, "EXTRACTION_FAILED", "시간표 인식 결과를 읽지 못했습니다."
         ) from None
     except Exception as error:  # noqa: BLE001
-        logger.warning("timetable_parse_failed error=%s", type(error).__name__)
+        # 원인을 가리려면 클래스 이름만으로는 부족하다. Gemini 오류(APIError)는 HTTP 코드와 상태 이름을 남긴다.
+        # 메시지 본문과 이미지 내용은 개인정보가 섞일 수 있어 남기지 않고, 이미지 크기만 남긴다.
+        logger.warning(
+            "timetable_parse_failed error=%s code=%s status=%s mime=%s image_chars=%s",
+            type(error).__name__,
+            getattr(error, "code", None),
+            getattr(error, "status", None),
+            request.mime_type,
+            len(request.image_base64),
+        )
         raise ApiError(
             503, "DEPENDENCY_UNAVAILABLE", "AI 모델을 사용할 수 없습니다."
         ) from None
