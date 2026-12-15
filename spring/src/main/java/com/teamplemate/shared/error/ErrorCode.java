@@ -30,6 +30,7 @@ public enum ErrorCode {
     VERSION_CONFLICT(HttpStatus.CONFLICT, "다른 곳에서 먼저 변경했습니다. 새로 불러온 뒤 다시 시도해 주세요."),
     INVALID_STATE(HttpStatus.CONFLICT, "지금 상태에서는 할 수 없는 작업입니다."),
     NICKNAME_TAKEN(HttpStatus.CONFLICT, "이미 사용 중인 방 닉네임입니다."),
+    TIMETABLE_REQUIRED(HttpStatus.CONFLICT, "확정 시간표를 먼저 등록해 주세요."),
     IDEMPOTENCY_KEY_REUSED(HttpStatus.CONFLICT, "같은 멱등 키를 다른 요청에 사용할 수 없습니다."),
     REQUEST_IN_PROGRESS(HttpStatus.CONFLICT, "같은 요청을 처리 중입니다. 잠시 후 다시 시도해 주세요."),
     APPROVAL_VERSION_MISMATCH(HttpStatus.CONFLICT, "승인하려는 초안이 최신 버전이 아닙니다."),

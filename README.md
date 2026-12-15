@@ -163,6 +163,7 @@ class RoomPortAdapter implements RoomPort {
 
 ## 6. 공통 API 계약 (요약)
 - 외부 API는 `/api/v1`, AI 도구 API는 `/internal/v1`
+- 초대 입장 A029의 동의·시간표 조건과 요청·검증 방법은 [Spring 초대 입장 안내](spring/README.md#초대-입장)를 따른다.
 - 시간표 수정·확정 A015의 요청·오류·검증은 [Spring 실행 안내](spring/README.md#시간표-수정확정)를 따른다.
 - 현재 확정 시간표 조회 A013의 계약·호출·검증은 [Spring 실행 안내](spring/README.md#현재-확정-시간표-조회)를 따른다.
 - 인식 초안·시간표 버전 조회 A014의 응답·권한·검증은 [Spring 실행 안내](spring/README.md#인식-초안시간표-버전-조회)를 따른다.

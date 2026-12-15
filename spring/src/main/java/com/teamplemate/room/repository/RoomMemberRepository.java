@@ -8,6 +8,9 @@ import org.springframework.data.jpa.repository.Lock;
 import jakarta.persistence.LockModeType;
 
 public interface RoomMemberRepository extends JpaRepository<RoomMember, Long> {
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<RoomMember> findByRoomIdAndUserId(long roomId, long userId);
+    boolean existsByRoomIdAndNicknameAndUserIdNot(long roomId, String nickname, long userId);
     Optional<RoomMember> findByRoomIdAndUserIdAndStatus(long roomId, long userId, RoomMember.Status status);
     List<RoomMember> findByRoomIdAndStatusOrderByCreatedAtDescIdDesc(long roomId, RoomMember.Status status);
 

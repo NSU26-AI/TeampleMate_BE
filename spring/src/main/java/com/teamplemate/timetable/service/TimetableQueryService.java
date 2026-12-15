@@ -34,6 +34,11 @@ public class TimetableQueryService {
                 .orElseThrow(() -> new ApiException(ErrorCode.TIMETABLE_NOT_FOUND));
         return response(timetable, userId);
     }
+    @Transactional(readOnly = true)
+    public boolean hasConfirmed(long userId) {
+        users.requireActive(userId);
+        return timetables.existsByUserIdAndState(userId, Timetable.State.CONFIRMED);
+    }
     TimetableResponse response(Timetable timetable, long userId) {
         var classes = events.findByTimetableIdAndUserIdOrderByDayOfWeekAscStartTimeAscIdAsc(timetable.getId(), userId)
                 .stream().map(ScheduleEventResponse::from).toList();
