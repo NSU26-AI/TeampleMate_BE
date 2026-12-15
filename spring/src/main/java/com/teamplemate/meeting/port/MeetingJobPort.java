@@ -6,6 +6,13 @@
  *             그 전까지 기본 빈은 UnavailableMeetingJobAdapter(503)이고, 테스트는 FakeMeetingJobPort를 쓴다.
  *
  * stage 값은 ERD jobs.stage와 같다: CONVERT, STT, EXTRACT, ASSIGN.
+ *
+ * 트랜잭션 계약(구현체가 지켜야 한다):
+ *  - create: 호출자의 트랜잭션에 참여한다(REQUIRED). A048의 회의 PROCESSING 전환, 멱등 기록과 한 묶음으로 커밋되어야
+ *    "작업만 남고 회의는 그대로"인 상태가 생기지 않는다.
+ *  - advance, succeed, fail: 항상 자체 새 트랜잭션에서 커밋한다(REQUIRES_NEW). 비동기 스레드처럼 트랜잭션이 없는 곳,
+ *    이미 끝난 트랜잭션의 afterCommit 콜백처럼 "붙을 트랜잭션이 없거나 커밋이 끝난" 곳에서 불러도 기록이 남아야 한다.
+ *    REQUIRED로 구현하면 afterCommit에서 불린 fail이 이미 커밋된 트랜잭션에 합류해 DB에 기록되지 않을 수 있다.
  */
 package com.teamplemate.meeting.port;
 

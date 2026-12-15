@@ -24,6 +24,8 @@ import com.teamplemate.meeting.repository.UtteranceRepository;
 import com.teamplemate.shared.error.ApiException;
 import com.teamplemate.shared.error.ErrorCode;
 import com.teamplemate.shared.port.RoomClockPort;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -87,7 +89,7 @@ public class MinutesDraftWriter {
         }
 
         for (ExtractedMinutes.Decision d : extracted.decisions()) {
-            decisions.save(Decision.of(meetingId, d.text(), DecisionStatus.valueOf(d.status()), null,
+            decisions.save(Decision.of(meetingId, d.text(), toStatus(d.status()), null,
                     toIds(d.sourceUtteranceIndexes(), utteranceIds)));
         }
 
@@ -103,6 +105,27 @@ public class MinutesDraftWriter {
     public void revert(long meetingId) {
         meetings.findById(meetingId).filter(m -> m.getStatus() == MeetingStatus.PROCESSING)
                 .ifPresent(Meeting::failProcessing);
+    }
+
+    // AI가 모르는 결정 상태를 주면 그 결정만 미결(DEFERRED)로 둔다. 작업 전체를 실패시키지 않는다
+    private static DecisionStatus toStatus(String status) {
+        try {
+            return DecisionStatus.valueOf(status);
+        } catch (IllegalArgumentException | NullPointerException e) {
+            return DecisionStatus.DEFERRED;
+        }
+    }
+
+    // YYYY-MM-DD가 아니면 마감일을 모른다(null)로 둔다. 잘못된 날짜가 jsonb로 들어가 이후 확정에서 터지지 않게 한다
+    private static String toDueAt(String dueAt) {
+        if (dueAt == null) {
+            return null;
+        }
+        try {
+            return LocalDate.parse(dueAt).toString();
+        } catch (DateTimeParseException e) {
+            return null;
+        }
     }
 
     // 인덱스(요청 배열의 0-기반 위치)를 발언 id로 바꾼다. 범위 밖 번호는 버린다(AI가 틀린 번호를 줘도 저장은 막히지 않는다)
@@ -129,9 +152,10 @@ public class MinutesDraftWriter {
             m.put("description", c.description() == null ? "" : c.description());
             // 화자와 팀원의 연결(A053) 전이라 자원자는 비워 둔다
             m.put("volunteerMemberId", null);
-            m.put("dueAt", c.dueAt());
+            m.put("dueAt", toDueAt(c.dueAt()));
             m.put("requiredSkills", c.requiredSkills() == null ? List.of() : c.requiredSkills());
-            m.put("estimatedMinutes", c.estimatedMinutes());
+            // 0 이하는 의미 없는 추정이라 모른다(null)로 둔다
+            m.put("estimatedMinutes", c.estimatedMinutes() != null && c.estimatedMinutes() > 0 ? c.estimatedMinutes() : null);
             m.put("stepTexts", c.stepTexts() == null ? List.of() : c.stepTexts());
             m.put("rubricItemIds", List.of());
             result.add(m);

@@ -36,7 +36,11 @@ public class RecordingController {
         this.processes = processes;
     }
 
-    /** A048. 방 구성원 확인이 본문 검증보다 먼저다(비구성원은 본문이 틀려도 403). */
+    /**
+     * A048. 실행 순서: (1) 스프링이 Idempotency-Key 헤더 누락과 @Valid 본문 검증을 메서드 본문보다 먼저 해서 틀리면 400,
+     * (2) 본문이 들어와 방 구성원이 아니면 403, (3) 서비스가 회의(404), 상태(409), 파일(404), 동의(409)를 검증한다.
+     * 따라서 비구성원이 본문을 틀리게 보내면 403이 아니라 400이다.
+     */
     @PostMapping
     public ResponseEntity<Accepted> start(@PathVariable long roomId, @PathVariable long meetingId,
             @RequestHeader("Idempotency-Key") String key, @RequestBody @Valid FileInput request) {

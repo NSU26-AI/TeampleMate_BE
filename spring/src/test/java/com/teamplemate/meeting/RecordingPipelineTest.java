@@ -224,6 +224,52 @@ class RecordingPipelineTest {
         assertThat(jobs.job(jobId).errorCode).doesNotContain(FakeAiMeetingClient.SECRET_TEXT);
     }
 
+    @Test
+    @DisplayName("발언이 0개인 전사는 성공이 아니라 MEETING_TRANSCRIPT_EMPTY 실패이고, 회의는 SCHEDULED로 돌아가며 회의록이 없다")
+    void emptyTranscriptFails() {
+        ai.setTranscript(new com.teamplemate.meeting.port.Transcript("fake", List.of(), List.of()));
+
+        pipeline.execute(jobId, meetingId, roomId, fileId);
+
+        assertThat(jobs.job(jobId).status).isEqualTo("FAILED");
+        assertThat(jobs.job(jobId).errorCode).isEqualTo("MEETING_TRANSCRIPT_EMPTY");
+        // 빈 전사로는 추출을 부르지 않는다
+        assertThat(ai.extractNicknames).isEmpty();
+        assertThat(jdbc.queryForObject("select count(*) from meeting_minutes where meeting_id = ?", Integer.class,
+                meetingId)).isZero();
+        assertThat(jdbc.queryForObject("select status from meetings where id = ?", String.class, meetingId))
+                .isEqualTo("SCHEDULED");
+    }
+
+    @Test
+    @DisplayName("AI가 잘못된 값을 줘도 작업이 실패하지 않는다: 모르는 결정 상태는 DEFERRED, 날짜가 아닌 dueAt과 0 이하 추정은 null")
+    void normalizesBadAiValues() {
+        ai.setExtracted(new com.teamplemate.meeting.port.ExtractedMinutes("요약",
+                List.of(new com.teamplemate.meeting.port.ExtractedMinutes.Decision("정상", "DECIDED", List.of(0)),
+                        new com.teamplemate.meeting.port.ExtractedMinutes.Decision("이상한 상태", "MAYBE", List.of(1)),
+                        new com.teamplemate.meeting.port.ExtractedMinutes.Decision("상태 없음", null, List.of())),
+                List.of(new com.teamplemate.meeting.port.ExtractedMinutes.TaskCandidate("c1", "나쁜 날짜", null, null,
+                                "다음 주 금요일", List.of(), 0, List.of(), List.of()),
+                        new com.teamplemate.meeting.port.ExtractedMinutes.TaskCandidate("c2", "음수 추정", null, null,
+                                "2026-02-30", List.of(), -5, List.of(), List.of()),
+                        new com.teamplemate.meeting.port.ExtractedMinutes.TaskCandidate("c3", "정상", null, null,
+                                "2026-12-20", List.of(), 45, List.of(), List.of()))));
+
+        pipeline.execute(jobId, meetingId, roomId, fileId);
+
+        assertThat(jobs.job(jobId).status).isEqualTo("SUCCEEDED");
+        assertThat(jdbc.queryForList("select status from decisions where meeting_id = ? order by id", String.class,
+                meetingId)).containsExactly("DECIDED", "DEFERRED", "DEFERRED");
+        List<Map<String, Object>> candidates = new JsonMapper().readValue(jdbc.queryForObject(
+                "select task_candidates::text from meeting_minutes where meeting_id = ?", String.class, meetingId),
+                List.class);
+        assertThat(candidates.get(0).get("dueAt")).isNull();
+        assertThat(candidates.get(0).get("estimatedMinutes")).isNull();
+        assertThat(candidates.get(1).get("dueAt")).isNull();
+        assertThat(candidates.get(1).get("estimatedMinutes")).isNull();
+        assertThat(candidates.get(2)).containsEntry("dueAt", "2026-12-20").containsEntry("estimatedMinutes", 45);
+    }
+
     private void assertFailedAndReverted() {
         FakeMeetingJobPort.Job job = jobs.job(jobId);
         assertThat(job.status).isEqualTo("FAILED");

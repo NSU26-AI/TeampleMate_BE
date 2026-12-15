@@ -28,6 +28,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -47,6 +48,8 @@ public class RecordingProcessService {
     private final RecordingPipeline pipeline;
     private final IdempotencyService idempotency;
     private final TransactionTemplate transaction;
+    // 제출 실패 처리용. 호출 시점(afterCommit)의 트랜잭션과 분리된 새 트랜잭션을 연다
+    private final TransactionTemplate requiresNew;
 
     public RecordingProcessService(MeetingRepository meetings, MeetingParticipantRepository participants,
             RecordingFilePort files, MeetingJobPort jobs, RecordingPipeline pipeline, IdempotencyService idempotency,
@@ -58,6 +61,8 @@ public class RecordingProcessService {
         this.pipeline = pipeline;
         this.idempotency = idempotency;
         this.transaction = new TransactionTemplate(manager);
+        this.requiresNew = new TransactionTemplate(manager);
+        this.requiresNew.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
     /**
@@ -112,7 +117,9 @@ public class RecordingProcessService {
             pipeline.run(jobId, meetingId, roomId, fileId);
         } catch (RuntimeException e) {
             log.warn("회의 정리 제출 실패 jobId={} meetingId={} error={}", jobId, meetingId, e.getClass().getSimpleName());
-            pipeline.abort(jobId, meetingId, SERVER_BUSY);
+            // afterCommit 콜백은 이미 커밋이 끝난 트랜잭션 안에서 돈다. 여기서 바로 abort하면 jobs.fail이 그 트랜잭션에
+            // 합류해 기록되지 않을 수 있으므로, 새 트랜잭션(REQUIRES_NEW)을 열어 그 안에서 실패 처리를 한다
+            requiresNew.executeWithoutResult(status -> pipeline.abort(jobId, meetingId, SERVER_BUSY));
         }
     }
 }

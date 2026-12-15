@@ -36,6 +36,9 @@ public class RecordingPipeline {
     /** 예상하지 못한 실패에 쓰는 공개 가능한 오류 코드. */
     static final String PROCESS_FAILED = "MEETING_PROCESS_FAILED";
 
+    /** 발언이 하나도 없는 전사. 무음이거나 인식 실패라 회의록을 만들 수 없다. */
+    static final String TRANSCRIPT_EMPTY = "MEETING_TRANSCRIPT_EMPTY";
+
     private final MeetingJobPort jobs;
     private final RecordingFilePort files;
     private final AiMeetingClient ai;
@@ -67,6 +70,11 @@ public class RecordingPipeline {
 
             jobs.advance(jobId, MeetingJobPort.STT);
             Transcript transcript = ai.transcribe(url);
+            // 발언이 0개인 전사를 "성공"으로 처리하면 빈 회의록이 생기고 회의가 COMPLETED가 되어 다시 정리할 수 없다
+            if (transcript.utterances().isEmpty()) {
+                abort(jobId, meetingId, TRANSCRIPT_EMPTY);
+                return;
+            }
 
             jobs.advance(jobId, MeetingJobPort.EXTRACT);
             ExtractedMinutes extracted = ai.extract(transcript.utterances(), names.findAllNames(roomId));
