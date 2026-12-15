@@ -1,5 +1,8 @@
 package com.teamplemate.file.port;
 
+import java.io.InputStream;
+import java.io.IOException;
+
 public interface ObjectStoragePort {
     void requireConfigured();
     void put(String key, String mimeType, byte[] content);
@@ -12,4 +15,11 @@ public interface ObjectStoragePort {
      * @param ttl 유효 시간(0 초과 1시간 이하). 벗어나면 IllegalArgumentException
      */
     String presignGet(String key, java.time.Duration ttl);
+
+    StoredObject open(String key);
+
+    record StoredObject(InputStream stream, long sizeBytes) implements AutoCloseable {
+        @Override public void close() throws IOException { stream.close(); }
+        @Override public String toString() { return "StoredObject[redacted]"; }
+    }
 }

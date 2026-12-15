@@ -41,6 +41,12 @@ public class StoredFile extends BaseEntity {
         return file;
     }
 
+    public Kind kind() { return kind; }
     /** 내부 전용: R2 객체 키. 공개 API 응답에 절대 넣지 않는다(presigned URL 발급 등 서버 내부에서만 쓴다). */
     public String storageKey() { return storageKey; }
+    public String originalName() { return originalName; }
+    public long sizeBytes() { return sizeBytes; }
+    public boolean availableAt(Instant now) {
+        return state != State.REJECTED && (retentionUntil == null || retentionUntil.isAfter(now));
+    }
 }

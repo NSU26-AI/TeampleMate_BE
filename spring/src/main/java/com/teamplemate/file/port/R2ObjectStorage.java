@@ -104,6 +104,21 @@ public class R2ObjectStorage implements ObjectStoragePort {
         }
     }
 
+    @Override
+    public StoredObject open(String key) {
+        try {
+            var response = client().getObject(b -> b.bucket(properties.bucket()).key(key));
+            Long size = response.response().contentLength();
+            if (size == null || size < 0) {
+                response.abort();
+                throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+            }
+            return new StoredObject(new ObjectReadStream(response, size), size);
+        } catch (SdkException | IllegalArgumentException ex) {
+            throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
+    }
+
     @PreDestroy
     public synchronized void close() {
         if (client != null) client.close();
