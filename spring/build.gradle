@@ -32,6 +32,9 @@ dependencies {
 	implementation 'org.flywaydb:flyway-database-postgresql'
 	// JDBC 드라이버는 실행할 때만 필요하다
 	runtimeOnly 'org.postgresql:postgresql'
+	implementation platform('software.amazon.awssdk:bom:2.60.4')
+	implementation 'software.amazon.awssdk:s3'
+	implementation 'software.amazon.awssdk:url-connection-client'
 
 	testImplementation 'org.springframework.boot:spring-boot-starter-test'
 	testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'

@@ -39,6 +39,9 @@ public enum ErrorCode {
     FOLLOWUP_LIMIT(HttpStatus.TOO_MANY_REQUESTS, "같은 사람에게는 하루에 한 번만 질문할 수 있습니다."),
     TOOL_BUDGET_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, "한 번의 실행에서 쓸 수 있는 도구 호출 횟수를 넘었습니다."),
 
+    FILE_TOO_LARGE(HttpStatus.CONTENT_TOO_LARGE, "파일 크기 제한을 초과했습니다."),
+    UNSUPPORTED_FILE_TYPE(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "지원하지 않는 파일 형식입니다."),
+
     // 5xx: 서버나 외부 의존성의 문제
     INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "서버에서 오류가 발생했습니다."),
     DEPENDENCY_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "외부 서비스에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.");

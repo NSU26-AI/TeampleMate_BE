@@ -42,6 +42,7 @@ class AuthFlowIntegrationTest {
     @Autowired AuthSessionService sessions;
     @Autowired UserService users;
     @MockitoBean KakaoPort kakao;
+    @MockitoBean com.teamplemate.file.port.ObjectStoragePort objectStorage;
     @MockitoSpyBean AccessTokens accessTokens;
 
     @org.springframework.test.context.DynamicPropertySource
@@ -245,6 +246,25 @@ class AuthFlowIntegrationTest {
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.id").value(roomId));
         mvc.perform(get("/api/v1/rooms/" + roomId + "/tasks").header("Authorization", "Bearer " + access))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items").isArray());
+    }
+
+    @Test void kakaoLoginThenUploadsTimetableImageAndReplaysWithoutDuplicateObject() throws Exception {
+        Cookie cookie = login();
+        String access = json.readTree(refresh(cookie, csrf(cookie)).getResponse().getContentAsString())
+                .get("accessToken").asString();
+        String key = java.util.UUID.randomUUID().toString();
+        byte[] png = com.teamplemate.file.TestImages.image("png");
+        var file = new org.springframework.mock.web.MockMultipartFile("file", "시간표.png", "image/png", png);
+        var first = mvc.perform(multipart("/api/v1/files").file(file).param("kind", "TIMETABLE")
+                        .header("Authorization", "Bearer " + access).header("Idempotency-Key", key))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.kind").value("TIMETABLE"))
+                .andExpect(jsonPath("$.state").value("UPLOADED")).andReturn().getResponse();
+        var second = mvc.perform(multipart("/api/v1/files").file(file).param("kind", "TIMETABLE")
+                        .header("Authorization", "Bearer " + access).header("Idempotency-Key", key))
+                .andExpect(status().isCreated()).andReturn().getResponse();
+        assertThat(json.readTree(second.getContentAsString())).isEqualTo(json.readTree(first.getContentAsString()));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM files", Integer.class)).isEqualTo(1);
+        verify(objectStorage, times(1)).put(anyString(), eq("image/png"), any(byte[].class));
     }
 
     @Test void kakaoLoginThenIssuesAndRevokesRoomInvite() throws Exception {

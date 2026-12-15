@@ -79,6 +79,32 @@ TEST_DATABASE_PASSWORD=local-test-only \
 
 참고: [카카오 로그인 REST API 공식 문서](https://developers.kakao.com/docs/ko/kakaologin/rest-api)
 
+## 시간표 이미지 업로드
+
+A008 `POST /api/v1/files`의 TIMETABLE 분기를 구현했다. 활성 사용자 JWT와 Idempotency-Key가 필요하며 multipart/form-data의 kind=TIMETABLE과 file 한 개를 보낸다. roomId는 빈 값도 금지하며 추가 필드·중복 필드·중복 파일은 400이다. ASSIGNMENT·RUBRIC·RECORDING은 후속 단계이므로 현재 503으로 거절한다.
+
+사용자 선택에 따라 PNG·JPEG만 허용하고 파일당 최대 10 MiB다. 확장자·MIME·매직 바이트·이미지 헤더를 함께 확인한다. 전체 이미지 디코딩이나 시간표 인식은 수행하지 않는다. 경로·제어 문자가 포함되거나 255자를 넘는 표시 이름은 거절한다. 잘못된 입력은 400 VALIDATION_ERROR, roomId 조합은 400 INVALID_FIELD_COMBINATION, 크기 초과는 413 FILE_TOO_LARGE, 지원하지 않는 형식은 415 UNSUPPORTED_FILE_TYPE이다. 미인증·탈퇴 사용자는 401이다.
+
+성공하면 201과 `{id, kind, name, mimeType, sizeBytes, state}` 여섯 필드를 반환한다. id는 문자열, state는 UPLOADED이며 크기·MIME는 서버가 확인한 값이다. 원본은 비공개 R2 버킷에 저장하고 저장 키·버킷·업로더 ID·접근 URL은 응답에 넣지 않는다. 이 단계에는 다운로드(A009), 인식(A012), 시간표 확정(A015), 입장(A029)이 포함되지 않는다.
+
+spring/.env에 R2_ACCOUNT_ID·R2_ACCESS_KEY_ID·R2_SECRET_ACCESS_KEY·R2_BUCKET을 설정하고 버킷 공개 접근을 끈다. R2 계정 ID는 32자리 16진수이며 나머지는 해당 버킷에 객체 쓰기·삭제 권한을 가진 값으로 설정한다. 설정이 없으면 신규 업로드만 503 DEPENDENCY_UNAVAILABLE로 거절한다. 실제 R2 연결은 이 설정 후 확인해야 한다.
+
+```bash
+curl -X POST "http://localhost:8080/api/v1/files" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Idempotency-Key: $UPLOAD_REQUEST_KEY" \
+  -F 'kind=TIMETABLE' \
+  -F 'file=@/path/to/timetable.png;type=image/png'
+```
+
+같은 사용자·키·내용은 24시간 같은 201 응답을 반환하며 객체를 다시 업로드하지 않는다. 파일 이름·MIME·종류·실제 바이트 수·SHA-256이 요청 식별에 포함되므로 같은 키에 다른 정상 파일을 보내면 409 IDEMPOTENCY_KEY_REUSED다. 동시 요청의 409 REQUEST_IN_PROGRESS는 첫 요청 완료 후 같은 키로 다시 요청한다. 재요청에도 현재 사용자 상태를 확인한다.
+
+DB 트랜잭션과 멱등 잠금을 유지한 상태에서 메타데이터를 준비하고, 공통 멱등 서비스 콜백 밖에서 R2 업로드를 수행한다. 업로드 성공 뒤 DB와 저장 응답을 커밋한다. R2 실패는 503, DB 실패는 500으로 반환하고 DB·멱등 기록을 롤백한다. 시도한 객체는 해당 요청의 고유 키로 보상 삭제한다. 강제 종료나 보상 삭제 실패 시 미참조 비공개 객체가 남을 수 있으며 원격 객체 정리 작업은 후속 범위다.
+
+AWS SDK for Java 2.60.4를 사용한다. [Cloudflare 공식 예제](https://developers.cloudflare.com/r2/examples/aws/aws-sdk-java/)에 맞춰 region=auto·path style·chunked encoding 비활성화를 적용했고, [SDK 체크섬 설정](https://docs.aws.amazon.com/sdk-for-java/latest/developer-guide/s3-checksums.html)은 WHEN_REQUIRED로 제한한다. 연결·요청 시간 제한을 두고 SDK 로그는 자격증명·내부 경로 노출을 피하려고 꺼 둔다. 실제 저장 키는 서버 UUID로 만들며 원본 파일 이름을 사용하지 않는다.
+
+`V202612150055__a_create_files.sql`을 적용해야 한다. 공유 DB에 더 늦은 버전(예: B report 마이그레이션)이 먼저 적용됐다면 [기존 DB 중간 마이그레이션 적용 절차](../LOCAL_DATABASE.md)에 따라 `(cd spring && ./gradlew migrateDb -PallowOutOfOrder=true)`로 누락된 파일을 적용한 뒤 실행한다. 기존 이력을 수정하거나 DB를 초기화하지 않는다. `./gradlew test --tests 'com.teamplemate.file.*'`로 실제 JWT·PostgreSQL의 권한·multipart·파일 검증·멱등·동시 요청·실패 보상과 실제 Tomcat의 413 응답을 확인한다. 저장소는 테스트 구현을 쓰며 R2 어댑터는 로컬 HTTP 서버에 실제 SDK의 서명된 PUT·DELETE를 보내 검증한다. `./scripts/test-auth-integration.sh`에는 Fake 카카오 로그인→시간표 업로드→멱등 재요청 흐름이 포함된다. 실제 R2 버킷 업로드는 자동 테스트에 포함되지 않는다.
+
 ## 초대 링크 발급
 
 A026 `POST /api/v1/rooms/{roomId}/invites`는 활성 방장만 호출한다. access JWT와 `Idempotency-Key`가 필수이며 요청 본문은 보내지 않는다. 성공하면 `201`과 `{id, url, expiresAt}`를 반환한다. ID는 문자열이고 만료 시각은 UTC offset이 포함된 ISO 8601이다.
