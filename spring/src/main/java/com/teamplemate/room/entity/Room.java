@@ -1,6 +1,8 @@
 package com.teamplemate.room.entity;
 
 import com.teamplemate.shared.entity.BaseEntity;
+import com.teamplemate.shared.error.ApiException;
+import com.teamplemate.shared.error.ErrorCode;
 import jakarta.persistence.*;
 import java.time.Instant;
 import java.time.LocalTime;
@@ -35,6 +37,13 @@ public class Room extends BaseEntity {
         room.complaintBatchTime = LocalTime.of(21, 0);
         room.version = 1;
         return room;
+    }
+
+    public void transitionTo(Phase target) {
+        if (target == null || phase == Phase.CLOSED || target.ordinal() != phase.ordinal() + 1) {
+            throw new ApiException(ErrorCode.INVALID_STATE);
+        }
+        phase = target;
     }
 
     public String name() { return name; }
