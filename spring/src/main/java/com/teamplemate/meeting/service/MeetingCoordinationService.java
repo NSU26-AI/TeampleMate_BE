@@ -7,6 +7,8 @@ import com.teamplemate.meeting.entity.Meeting;
 import com.teamplemate.meeting.entity.MeetingAgendaItem;
 import com.teamplemate.meeting.entity.MeetingParticipant;
 import com.teamplemate.meeting.port.RoomMemberPort;
+import com.teamplemate.room.entity.Room;
+import com.teamplemate.room.port.RoomPhasePort;
 import com.teamplemate.meeting.repository.MeetingAgendaItemRepository;
 import com.teamplemate.meeting.repository.MeetingParticipantRepository;
 import com.teamplemate.meeting.repository.MeetingRepository;
@@ -27,14 +29,17 @@ public class MeetingCoordinationService {
     private final MeetingParticipantRepository participants;
     private final RoomMemberPort members;
     private final IdempotencyService idempotency;
+    private final RoomPhasePort roomPhases;
 
     public MeetingCoordinationService(MeetingRepository meetings, MeetingAgendaItemRepository agendas,
-            MeetingParticipantRepository participants, RoomMemberPort members, IdempotencyService idempotency) {
+            MeetingParticipantRepository participants, RoomMemberPort members, IdempotencyService idempotency,
+            RoomPhasePort roomPhases) {
         this.meetings = meetings;
         this.agendas = agendas;
         this.participants = participants;
         this.members = members;
         this.idempotency = idempotency;
+        this.roomPhases = roomPhases;
     }
 
     public IdempotentResponse<MeetingResponse> create(long roomId, CurrentMember actor, String key, MeetingInput input) {
@@ -50,6 +55,7 @@ public class MeetingCoordinationService {
             throw new ApiException(ErrorCode.RESOURCE_NOT_FOUND);
         }
         var meeting = meetings.save(Meeting.draft(roomId));
+        roomPhases.advanceTo(roomId, Room.Phase.SCHEDULING);
         long meetingId = meeting.getId();
         participants.saveAll(ids.stream().map(id -> MeetingParticipant.of(meetingId, id)).toList());
         List<String> texts = input.agendaItems() == null ? List.of() : input.agendaItems();

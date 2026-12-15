@@ -34,6 +34,8 @@ import com.teamplemate.shared.idempotency.IdempotencyService;
 import com.teamplemate.shared.idempotency.IdempotentResponse;
 import com.teamplemate.shared.port.CurrentMemberPort.CurrentMember;
 import com.teamplemate.shared.port.RoomClockPort;
+import com.teamplemate.room.entity.Room;
+import com.teamplemate.room.port.RoomPhasePort;
 import com.teamplemate.task.service.TaskAssignmentService;
 import com.teamplemate.task.service.TaskCreationService;
 import com.teamplemate.task.service.TaskCreationService.ExistingTaskLink;
@@ -81,11 +83,12 @@ public class MinutesConfirmService {
     private final IdempotencyService idempotency;
     private final ApplicationEventPublisher events;
     private final RoomMemberPort roomMembers;
+    private final RoomPhasePort roomPhases;
 
     public MinutesConfirmService(MeetingRepository meetings, MeetingMinutesRepository minutes,
             DecisionRepository decisions, MeetingSpeakerRepository speakers, TaskCreationService tasks,
             TaskAssignmentService assignments, RoomClockPort clock, IdempotencyService idempotency, ApplicationEventPublisher events,
-            RoomMemberPort roomMembers) {
+            RoomMemberPort roomMembers, RoomPhasePort roomPhases) {
         this.meetings = meetings;
         this.minutes = minutes;
         this.decisions = decisions;
@@ -96,6 +99,7 @@ public class MinutesConfirmService {
         this.idempotency = idempotency;
         this.events = events;
         this.roomMembers = roomMembers;
+        this.roomPhases = roomPhases;
     }
 
     /**
@@ -138,6 +142,7 @@ public class MinutesConfirmService {
         Instant now = clock.roomNow(roomId);
         // 수동 입력 경로의 회의는 아직 SCHEDULED라 COMPLETED로 바꾼다(출석·통계·고충 근거에 잡히게). 취소된 회의는 여기서 거절된다
         meeting.completeOnConfirmation(now);
+        roomPhases.advanceTo(roomId, Room.Phase.IN_PROGRESS);
         target.confirm(actorMemberId, now);
         minutes.flush();
 
