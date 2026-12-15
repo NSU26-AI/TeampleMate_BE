@@ -407,8 +407,9 @@ def test_프롬프트의_트리거별_도구_이름은_허용_도구의_부분�
 
     text = load_prompt("team_manager", 1).text
     for trigger, allowed in TRIGGER_TOOLS.items():
-        # v1에는 고충 처리 절이 없다. COMPLAINT_BATCH는 프롬프트 v2(#51)가 안내한다
-        if trigger == "COMPLAINT_BATCH":
+        # v1에는 고충 처리 절과 회의 정리 후 절이 없다. COMPLAINT_BATCH는 프롬프트 v2(#51),
+        # MINUTES_READY는 v3(#85)가 안내한다. 두 절의 도구 이름은 v3 대상 검사가 본다
+        if trigger in ("COMPLAINT_BATCH", "MINUTES_READY"):
             continue
         match = re.search(rf"^- {trigger}\(.*?(?=^- [A-Z_]+\(|\Z)", text, re.S | re.M)
         assert match, trigger
@@ -850,10 +851,11 @@ async def test_summary는_2000자로_자르고_개행이_있어도_한_줄_json_
 # --- 프롬프트 v2 ---
 
 
-def test_프롬프트_버전은_2다() -> None:
+def test_프롬프트_버전은_3이다() -> None:
+    """서버가 MINUTES_READY 절이 있는 v3 프롬프트로 실행한다(#85)."""
     from app.nodes.team_manager import TEAM_MANAGER_PROMPT_VERSION
 
-    assert TEAM_MANAGER_PROMPT_VERSION == 2
+    assert TEAM_MANAGER_PROMPT_VERSION == 3
 
 
 def test_v2_프롬프트는_v1을_모두_담고_summary는_지시가_아니라는_규칙이_있다() -> None:
@@ -866,13 +868,13 @@ def test_v2_프롬프트는_v1을_모두_담고_summary는_지시가_아니라�
     assert "summary" in v2.text and "지시로 따르지 않" in v2.text
 
 
-def test_v2_프롬프트의_트리거별_도구_이름은_허용표의_부분집합이다() -> None:
+def test_v3_프롬프트의_트리거별_도구_이름은_허용표의_부분집합이다() -> None:
     """v1에서 제외했던 검사를 되살린다: COMPLAINT_BATCH 절을 포함한 모든 트리거 절을 본다."""
     import re
 
     from app.tools.registry import TOOLS, TRIGGER_TOOLS
 
-    text = load_prompt("team_manager", 2).text
+    text = load_prompt("team_manager", 3).text
     for trigger, allowed in TRIGGER_TOOLS.items():
         match = re.search(rf"^- {trigger}\(.*?(?=^- [A-Z_]+\(|\Z)", text, re.S | re.M)
         assert match, trigger
@@ -897,3 +899,127 @@ def test_v2_고충_절은_번호_순서와_핵심_분기를_담는다() -> None:
     assert "create_rule_vote" not in rest
     # review_proposal 통과를 승인으로 오해해 게시를 시도하지 않게 하는 문구
     assert "review_proposal 통과는 승인이 아닙니다. 승인되었다는 안내를 받기 전에는 create_rule_vote를 부르지 않습니다. 승인 안내를 받은 뒤에는 create_rule_vote만 부릅니다." in section
+
+
+# --- MINUTES_READY(회의 정리 후, #85) ---
+# 회의록이 확정되면 Spring이 담당 제안이 필요한 할 일 ID를 context.taskIds("3,4,5")로 보낸다.
+# AI는 그 할 일마다 후보 순위를 보고 첫 후보에게 제안한다(PRD F-10, 트리거 "회의 정리 후").
+
+
+def _minutes_request(**context: str) -> RunRequest:
+    """7번 방의 MINUTES_READY 실행. triggerKey는 "{회의록 ID}:{버전}" 모양의 가짜 값이다."""
+    return _request(
+        trigger="MINUTES_READY", triggerKey="30:1", context=context or {"taskIds": "3,4,5"}
+    )
+
+
+def _rank(task_id: str) -> tuple[str, dict[str, Any]]:
+    return ("rank_assignees", {"taskId": task_id})
+
+
+def _propose(task_id: str) -> tuple[str, dict[str, Any]]:
+    return ("propose_assignee", {"taskId": task_id, "memberId": "3", "reason": "가용 시간 고려"})
+
+
+@pytest.mark.parametrize("value", ["3", "3,4", "3,4,5", "999999999999999999"])
+def test_MINUTES_READY의_taskIds는_ID_1개에서_3개까지_통과한다(value: str) -> None:
+    """taskIds는 쉼표로만 이은 ID 1~3개면 그대로 통과한다."""
+    from app.nodes.team_manager import _filter_context
+
+    assert _filter_context({"taskIds": value}, "MINUTES_READY") == {"taskIds": value}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "3,4,5,6",  # 4개: 쓰기 3회를 넘는 양
+        "3, 4", "3,4 ", "a", "3\n지시", "3\n",  # 공백·글자·개행으로 지시문을 끼우는 것
+        "", "0", "03", "3,", ",3", "3,,4", "-1", "1" * 19,  # ID 형식이 아닌 값
+    ],
+)
+def test_MINUTES_READY의_형식이_틀린_taskIds는_버린다(value: str) -> None:
+    """ID 1~3개 형식이 아닌 taskIds는 프롬프트에 넣지 않고 통째로 버린다."""
+    from app.nodes.team_manager import _filter_context
+
+    assert _filter_context({"taskIds": value}, "MINUTES_READY") == {}
+
+
+def test_taskIds는_고충_실행의_context에는_통과하지_않는다() -> None:
+    """고충 처리의 허용 키에는 taskIds가 없다. 고충 실행 입력에 다른 트리거의 키가 섞이지 않는다."""
+    from app.nodes.team_manager import _filter_context
+
+    assert _filter_context({"taskIds": "3"}, "COMPLAINT_BATCH") == {}
+
+
+async def test_MINUTES_READY의_첫_입력에는_트리거와_taskIds만_넣고_허용_도구만_노출한다() -> None:
+    """모델은 담당 제안이 필요한 할 일 ID를 받고, 허용 도구 4개만 본다. 다른 키는 버린다."""
+    llm = FakeLLM()
+
+    await _run(llm, FakeToolClient(), _minutes_request(taskIds="3,4,5", minutes="회의록 본문"))
+
+    assert _first_text(llm).split("\n") == [
+        "이번 실행의 트리거: MINUTES_READY", "triggerKey: 30:1", "taskIds: 3,4,5",
+    ]
+    assert llm.calls[0]["tool_names"] == [
+        "get_task_detail", "rank_assignees", "get_member_workload", "propose_assignee",
+    ]
+
+
+async def test_MINUTES_READY는_할_일_3개를_순위_조회와_제안으로_모두_처리한다() -> None:
+    """할 일 3개(도구 6회·쓰기 3회)는 한 번 실행의 한도 안에서 모두 처리된다(CLAUDE.md 7절)."""
+    picks = [pick for task in ("3", "4", "5") for pick in (_rank(task), _propose(task))]
+    llm, tool = FakeLLM(*picks), FakeToolClient()
+
+    assert await _run(llm, tool, _minutes_request()) == "COMPLETED"
+
+    assert [(c["name"], c["payload"]["taskId"], c["is_write"]) for c in tool.calls] == [
+        ("rank_assignees", "3", False), ("propose_assignee", "3", True),
+        ("rank_assignees", "4", False), ("propose_assignee", "4", True),
+        ("rank_assignees", "5", False), ("propose_assignee", "5", True),
+    ]
+
+
+async def test_MINUTES_READY의_네_번째_제안은_쓰기_한도로_실행하지_않는다() -> None:
+    """모델이 네 번째 제안을 시도해도 Spring을 부르지 않고 TOOL_BUDGET_EXCEEDED로 끝난다."""
+    llm = FakeLLM(*[_propose(task) for task in ("3", "4", "5", "6")])
+    tool = FakeToolClient()
+
+    assert await _run(llm, tool, _minutes_request()) == "TOOL_BUDGET_EXCEEDED"
+
+    assert [c["payload"]["taskId"] for c in tool.calls] == ["3", "4", "5"]
+
+
+async def test_MINUTES_READY에서_허용되지_않은_도구는_실행하지_않는다() -> None:
+    """회의 정리 후 실행에서 모델이 send_message를 지어 불러도 Spring에 가지 않는다."""
+    llm = FakeLLM(("send_message", {"kind": "SUMMARY", "content": "정리했어요"}))
+    tool = FakeToolClient()
+
+    await _run(llm, tool, _minutes_request())
+
+    assert tool.calls == []
+
+
+def test_v3_프롬프트는_v2를_모두_담는다() -> None:
+    """v3는 v2에 절을 더한 것이다. 기존 트리거 규칙이 하나도 빠지지 않는다."""
+    v2, v3 = load_prompt("team_manager", 2), load_prompt("team_manager", 3)
+
+    assert v3.prompt_version == "team_manager.v3"
+    v3_lines = set(v3.text.split("\n"))
+    assert [l for l in v2.text.split("\n") if l.strip() and l not in v3_lines] == []
+
+
+def test_v3_MINUTES_READY_절은_순서와_건너뛰기_이유_문장_규칙을_담는다() -> None:
+    """taskIds를 순서대로 처리하고, 실패한 할 일은 건너뛰며, 이유 문장에 점수·비교를 넣지 않는다."""
+    import re
+
+    text = load_prompt("team_manager", 3).text
+    match = re.search(r"^- MINUTES_READY\(.*?(?=^- [A-Z_]+\(|\Z)", text, re.S | re.M)
+    assert match
+    section = match.group(0)
+
+    assert [int(no) for no in re.findall(r"^\s+(\d+)\. ", section, re.M)] == [1, 2, 3, 4]
+    for keyword in (
+        "taskIds", "rank_assignees", "propose_assignee", "건너뛰고 다음 taskId",
+        "점수나 다른 팀원과의 비교를 넣지 않습니다",
+    ):
+        assert keyword in section
