@@ -2,6 +2,7 @@ package com.teamplemate.meeting.service;
 
 import com.teamplemate.meeting.dto.CandidateResponse;
 import com.teamplemate.meeting.dto.CandidateSearch;
+import com.teamplemate.meeting.dto.Operation95Request;
 import com.teamplemate.meeting.entity.MeetingCandidate;
 import com.teamplemate.meeting.entity.MeetingStatus;
 import com.teamplemate.meeting.port.MeetingAvailabilityPort;
@@ -50,6 +51,13 @@ public class MeetingCandidateService {
         String route = "/api/v1/rooms/" + roomId + "/meetings/" + meetingId + "/candidate-searches";
         return idempotency.execute(idempotency.scope("member:" + actor.memberId(), "POST", route), key, input,
                 CandidateResponse.ListResult.class, () -> calculate(roomId, meetingId, requested));
+    }
+
+    public IdempotentResponse<CandidateResponse.ListResult> searchInternal(String key, Operation95Request input) {
+        var requested = input.search().validated();
+        return idempotency.execute(idempotency.scope("run:" + input.runId(), "POST",
+                "/internal/v1/tools/find_meeting_slots"), key, input, CandidateResponse.ListResult.class,
+                () -> calculate(Long.parseLong(input.roomId()), Long.parseLong(input.meetingId()), requested));
     }
 
     private IdempotentResponse<CandidateResponse.ListResult> calculate(long roomId, long meetingId,
