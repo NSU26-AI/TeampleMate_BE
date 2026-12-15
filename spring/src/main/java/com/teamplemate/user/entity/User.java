@@ -2,6 +2,7 @@ package com.teamplemate.user.entity;
 
 import jakarta.persistence.*;
 import java.time.Instant;
+import java.util.List;
 
 @Entity
 @Table(name = "users")
@@ -21,9 +22,17 @@ public class User {
     private Instant createdAt;
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
+    @Version
+    @Column(nullable = false)
+    private int version = 1;
     protected User() {}
     public Long id() { return id; }
     public String nickname() { return nickname; }
     public boolean notificationEnabled() { return notificationEnabled; }
     public boolean active() { return status == Status.ACTIVE; }
+    public void updateProfile(String nickname, Boolean notificationEnabled, Instant at) {
+        if (nickname != null) this.nickname = nickname;
+        if (notificationEnabled != null) this.notificationEnabled = notificationEnabled;
+        this.updatedAt = at;
+    }
 }

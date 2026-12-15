@@ -1,6 +1,7 @@
 package com.teamplemate.user.service;
 
 import com.teamplemate.shared.error.AuthException;
+import com.teamplemate.user.dto.ProfilePatch;
 import com.teamplemate.user.dto.ProfileResponse;
 import com.teamplemate.user.entity.User;
 import com.teamplemate.user.repository.UserRepository;
@@ -10,6 +11,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -32,6 +34,23 @@ public class UserService {
         User user = users.findById(id).orElseThrow(AuthException::unauthorized);
         ensureActive(user);
         return new ProfileResponse(user.id().toString(), user.nickname(), users.findSkillKeys(id), user.notificationEnabled());
+    }
+    @Transactional
+    public ProfileResponse patchProfile(long id, ProfilePatch patch) {
+        User user = users.findById(id).orElseThrow(AuthException::unauthorized);
+        ensureActive(user);
+        user.updateProfile(patch.nickname(), patch.notificationEnabled(), clock.instant());
+        if (patch.skills() != null) {
+            users.deleteSkills(id);
+            for (String skill : patch.skills()) users.insertSkill(id, skill);
+        }
+        try {
+            users.flush();
+        } catch (OptimisticLockingFailureException ex) {
+            throw AuthException.versionConflict();
+        }
+        return new ProfileResponse(user.id().toString(), user.nickname(), users.findSkillKeys(id),
+                user.notificationEnabled());
     }
     @Transactional(readOnly = true)
     public Map<Long, List<String>> activeSkills(Collection<Long> userIds) {

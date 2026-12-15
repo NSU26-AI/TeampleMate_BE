@@ -36,4 +36,12 @@ public interface UserRepository extends JpaRepository<User, Long> {
 
     @Query(value = "SELECT skill_key FROM user_skills WHERE user_id = :id ORDER BY skill_key", nativeQuery = true)
     List<String> findSkillKeys(@Param("id") long id);
+
+    @Modifying
+    @Query(value = "DELETE FROM user_skills WHERE user_id = :userId", nativeQuery = true)
+    void deleteSkills(@Param("userId") long userId);
+
+    @Modifying
+    @Query(value = "INSERT INTO user_skills(user_id, skill_key) VALUES (:userId, :skillKey)", nativeQuery = true)
+    void insertSkill(@Param("userId") long userId, @Param("skillKey") String skillKey);
 }

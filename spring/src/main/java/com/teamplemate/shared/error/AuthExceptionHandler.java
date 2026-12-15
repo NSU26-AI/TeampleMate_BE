@@ -3,6 +3,7 @@ package com.teamplemate.shared.error;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.bind.ServletRequestBindingException;
@@ -14,6 +15,11 @@ public class AuthExceptionHandler {
 
     @ExceptionHandler(AuthException.class)
     ResponseEntity<ApiErrors.Body> handle(AuthException ex, HttpServletRequest request) {
+        return errors.response(ex.status(), ex.code(), ex.getMessage(), request);
+    }
+    @ExceptionHandler(OptimisticLockingFailureException.class)
+    ResponseEntity<ApiErrors.Body> versionConflict(HttpServletRequest request) {
+        AuthException ex = AuthException.versionConflict();
         return errors.response(ex.status(), ex.code(), ex.getMessage(), request);
     }
     @ExceptionHandler(ServletRequestBindingException.class)
