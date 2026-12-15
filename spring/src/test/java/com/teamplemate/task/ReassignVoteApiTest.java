@@ -9,7 +9,6 @@
 package com.teamplemate.task;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -17,8 +16,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.jayway.jsonpath.JsonPath;
 import com.teamplemate.BFakePortConfig;
 import com.teamplemate.PostgresTestConfig;
-import com.teamplemate.shared.error.ApiException;
-import com.teamplemate.shared.error.ErrorCode;
 import com.teamplemate.shared.port.FakeCurrentMemberPort;
 import com.teamplemate.shared.port.FakeRoomClockPort;
 import com.teamplemate.task.port.AssigneeCandidatePort.AssigneeProfile;
@@ -425,25 +422,6 @@ class ReassignVoteApiTest {
         assertThat(count("task_assignments")).isZero();
         assertThat(count("task_events")).isEqualTo(events);
         assertThat(count("messages")).isZero();
-    }
-
-    @Test
-    @DisplayName("A 연동 전 임시 어댑터의 투표 생성은 503 DEPENDENCY_UNAVAILABLE")
-    void unavailableAdapterRejects() {
-        // Fake(@Primary)를 뺀 나머지가 실행 서버에 등록되는 임시 어댑터다
-        List<ReassignVotePort> adapters = context.getBeansOfType(ReassignVotePort.class).values().stream()
-                .filter(port -> port != votes)
-                .toList();
-        assertThat(adapters).hasSize(1);
-        ReassignVotePort.Options options = new ReassignVotePort.Options(List.of(
-                new ReassignVotePort.Option("마감 미루기", Action.POSTPONE, NEW_DUE, null, null, null),
-                new ReassignVotePort.Option("담당 바꾸기", Action.HANDOVER, null, ME, null, null),
-                new ReassignVotePort.Option("범위 줄이기", Action.REDUCE_SCOPE, null, null,
-                        List.of(), List.of("핵심 장표만"))));
-
-        assertThatThrownBy(() -> adapters.getFirst().open(ROOM, 1L, CLOSES, options))
-                .isInstanceOfSatisfying(ApiException.class,
-                        e -> assertThat(e.code()).isEqualTo(ErrorCode.DEPENDENCY_UNAVAILABLE));
     }
 
     // ---------------------------------------------------------------------------

@@ -51,6 +51,7 @@ import org.springframework.web.multipart.support.MissingServletRequestPartExcept
         "com.teamplemate.task",
         "com.teamplemate.conversation",
         "com.teamplemate.complaint",
+        "com.teamplemate.vote",
         "com.teamplemate.report",
         "com.teamplemate.agentrun"
 })
