@@ -163,6 +163,7 @@ class RoomPortAdapter implements RoomPort {
 
 ## 6. 공통 API 계약 (요약)
 - 외부 API는 `/api/v1`, AI 도구 API는 `/internal/v1`
+- 개인 시간표 인식 작업 상태 A010의 계약·호출·구현 범위는 [Spring 실행 안내](spring/README.md#개인-시간표-인식-작업-상태-조회)를 따른다.
 - ID는 문자열로 직렬화한 BIGINT
 - 시각은 offset이 포함된 ISO 8601, DB에는 UTC 저장. 계산은 방 timezone 기준
 - 성공은 리소스를 그대로 반환, 목록은 `{items, nextCursor}`

@@ -123,6 +123,31 @@ HEAD는 같은 본인 권한을 검사하고 본문 없이 헤더만 반환하�
 
 `./gradlew test --tests com.teamplemate.file.TimetableDownloadApiTest --tests com.teamplemate.file.TimetableDownloadHttpTest --tests com.teamplemate.file.port.R2ObjectStorageTest --tests com.teamplemate.file.port.ObjectReadStreamTest`로 실제 JWT·PostgreSQL의 업로드→다운로드·권한·만료·헤더·CORS와 실제 Tomcat 응답, 로컬 서버의 SDK GET·중단 스트림을 확인한다. `./scripts/test-auth-integration.sh`에는 Fake 카카오 로그인→업로드→본인 다운로드가 포함된다. 실제 R2 실연결 점검은 이번 작업 범위에서 제외하며 새 마이그레이션은 없다.
 
+## 개인 시간표 인식 작업 상태 조회
+
+A010 `GET /api/v1/jobs/{jobId}`는 활성 사용자가 본인이 요청한 TIMETABLE_PARSE 작업을 조회한다. JWT가 필요하며 GET에 멱등 키는 필요하지 않다. `Job`의 8개 필드를 항상 반환하고, id·resourceId는 문자열이다. 작업 상태가 FAILED여도 상태 조회 자체가 성공하면 HTTP 200이다.
+
+```bash
+curl "http://localhost:8080/api/v1/jobs/$JOB_ID" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+응답 예시는 다음과 같다. 프런트는 인식 시작 응답의 jobId로 2초 간격으로 조회하고 SUCCEEDED·FAILED에서 폴링을 멈춘다.
+
+```json
+{"id":"123","kind":"TIMETABLE_PARSE","status":"FAILED","stage":"EXTRACT","resourceType":"TIMETABLE","resourceId":"45","errorCode":"EXTRACTION_FAILED","manualEntryAvailable":true}
+```
+
+resourceId가 없으면 resourceType도 null이다. 실패한 시간표 작업에 결과 초안 ID가 있을 때만 manualEntryAvailable=true다. QUEUED·RUNNING·SUCCEEDED는 false이며 errorCode도 null이다. 초안 생성·존재 검증과 실제 직접 입력 화면 연결은 A012·A014·A015에서 완성한다. 이 API는 결과 ID를 조회할 뿐 초안을 만들거나 수정하지 않는다.
+
+공개 단계는 ERD에 나온 CONVERT·STT·EXTRACT·ASSIGN만 허용하고 QUEUED의 단계와 알 수 없는 단계는 null로 반환한다. FAILED의 오류 코드는 EXTRACTION_FAILED·NO_VALID_CONTENT·DEPENDENCY_UNAVAILABLE·INTERNAL_ERROR만 공개하며 null·미등록 값은 INTERNAL_ERROR로 바꾼다. 원시 AI 결과·스택·경로·요청자·방 ID·재시도 횟수·내부 시각은 응답에 넣지 않는다. GET은 DB를 변경하지 않으며 Cache-Control: no-store를 적용한다.
+
+타인·없는 작업과 아직 권한 연결 전인 팀 작업은 같은 404 RESOURCE_NOT_FOUND다. 현재는 요청자 본인이라도 ASSIGNMENT_PARSE·PLAN·MEETING_PROCESS·REPORT_PDF를 조회할 수 없다. 팀 회의 작업은 후속 구현에서 방 멤버 권한을 연결한다. 잘못된 ID는 400 VALIDATION_ERROR, 미인증·없는 사용자·탈퇴는 401 UNAUTHENTICATED다. 오류는 공통 4필드와 X-Request-Id를 사용한다.
+
+이번 단계에는 작업 상태를 저장할 jobs 테이블과 조회 API만 추가한다. **업로드 응답의 file id를 jobId로 사용하면 안 된다. 현재 업로드는 작업을 만들지 않으며 A012가 구현되기 전에는 정상 사용 흐름에서 조회할 작업이 생기지 않는다.** 인식 시작·실행(A012), 실패 작업 수동 재시도(A011), 시간표 조회·확정(A013~A015), 입장(A029)은 후속 단계다.
+
+새 마이그레이션 V202612151100__a_create_jobs.sql을 적용한다. 더 늦은 버전이 이미 적용된 DB는 [기존 DB 중간 마이그레이션 적용 절차](../LOCAL_DATABASE.md)에 따라 누락된 파일을 적용한다. 기존 SQL은 수정하지 않는다. 테스트는 전용 PostgreSQL에만 작업을 만들며 개발 DB에 임의 작업을 넣지 않는다.
+
 ## 초대 링크 발급
 
 A026 `POST /api/v1/rooms/{roomId}/invites`는 활성 방장만 호출한다. access JWT와 `Idempotency-Key`가 필수이며 요청 본문은 보내지 않는다. 성공하면 `201`과 `{id, url, expiresAt}`를 반환한다. ID는 문자열이고 만료 시각은 UTC offset이 포함된 ISO 8601이다.
