@@ -15,6 +15,9 @@ public interface MeetingParticipantRepository extends JpaRepository<MeetingParti
     /** 회의의 참석 예정자 전원. 응답 순서가 흔들리지 않게 id 순으로 돌려준다. */
     List<MeetingParticipant> findByMeetingIdOrderById(long meetingId);
 
+    /** 여러 회의의 참석 예정자를 한 번에 읽는다(출석 통계에서 회의마다 조회하는 N+1을 피한다). */
+    List<MeetingParticipant> findByMeetingIdIn(java.util.Collection<Long> meetingIds);
+
     /** 한 회의의 한 팀원. 참석 예정자가 아니면 비어 있다. */
     Optional<MeetingParticipant> findByMeetingIdAndMemberId(long meetingId, long memberId);
 
