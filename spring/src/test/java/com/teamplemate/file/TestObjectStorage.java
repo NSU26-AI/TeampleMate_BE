@@ -10,7 +10,7 @@ import org.springframework.context.annotation.Primary;
 
 public class TestObjectStorage implements ObjectStoragePort {
     final Map<String, byte[]> objects = new ConcurrentHashMap<>();
-    final AtomicInteger puts = new AtomicInteger();
+    public final AtomicInteger puts = new AtomicInteger();
     final AtomicInteger deletes = new AtomicInteger();
     volatile Runnable beforeConfigure = () -> { };
     volatile Runnable beforePut = () -> { };
@@ -25,7 +25,7 @@ public class TestObjectStorage implements ObjectStoragePort {
     @Override public String presignGet(String key, java.time.Duration ttl) {
         return "https://test-storage.invalid/" + key + "?X-Amz-Expires=" + ttl.toSeconds();
     }
-    void reset() {
+    public void reset() {
         objects.clear(); puts.set(0); deletes.set(0);
         beforeConfigure = () -> { }; beforePut = () -> { }; afterPut = () -> { }; beforeDelete = () -> { };
     }
