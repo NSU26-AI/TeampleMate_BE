@@ -78,6 +78,21 @@ public class MeetingMinutes extends BaseEntity {
         this.confirmedAt = at;
     }
 
+    /**
+     * 사람이 회의록을 고친다(A050). 초안에서만 되고, 확정된 뒤에는 INVALID_STATE(409)다.
+     * 요약이 그대로여도 "고침" 표시(updatedAt)를 바꿔 version이 반드시 1 오르게 한다.
+     * 결정 목록만 바뀐 수정도 회의록 version으로 충돌을 가려야 하기 때문이다.
+     *
+     * @param at 지금 시각(방 기준, 데모 시간 이동을 따른다)
+     */
+    public void edit(String summary, Instant at) {
+        if (state != MinutesState.DRAFT) {
+            throw new ApiException(ErrorCode.INVALID_STATE);
+        }
+        this.summary = summary;
+        markUpdated(at);
+    }
+
     public long getMeetingId() {
         return meetingId;
     }

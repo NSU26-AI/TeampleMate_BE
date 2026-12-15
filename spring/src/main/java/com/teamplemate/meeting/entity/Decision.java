@@ -55,6 +55,13 @@ public class Decision extends BaseEntity {
         return decision;
     }
 
+    /** 회의록 수정(A050)에서 사람이 문구, 상태, 근거 발언을 고친다. 충돌 결정 연결은 그대로 둔다. */
+    public void edit(String text, DecisionStatus status, List<Long> sourceUtteranceIds) {
+        this.text = text;
+        this.status = status;
+        this.sourceUtteranceIds = sourceUtteranceIds;
+    }
+
     /** 회의록 확정에 맞춰 확정 표시를 한다. */
     public void confirm() {
         this.confirmed = true;

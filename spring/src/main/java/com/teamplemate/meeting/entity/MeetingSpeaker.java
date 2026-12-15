@@ -46,6 +46,12 @@ public class MeetingSpeaker extends BaseEntity {
         this.mappingSource = source;
     }
 
+    /** 팀원 연결을 풀고 UNMAPPED로 되돌린다(A053에서 memberId를 null로 보낸 경우). */
+    public void unmap() {
+        this.memberId = null;
+        this.mappingSource = SpeakerMappingSource.UNMAPPED;
+    }
+
     public long getMeetingId() {
         return meetingId;
     }
