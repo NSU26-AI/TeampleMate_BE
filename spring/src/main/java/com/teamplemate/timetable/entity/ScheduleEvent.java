@@ -7,6 +7,8 @@ import jakarta.persistence.*;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import org.hibernate.annotations.JdbcType;
+import org.hibernate.type.descriptor.jdbc.LocalTimeJdbcType;
 
 @Entity
 @Table(name = "schedule_events")
@@ -18,7 +20,9 @@ public class ScheduleEvent extends BaseEntity {
     @Column(length = 200) private String location;
     @Column(nullable = false, length = 20) private String recurrence;
     @Column(name = "day_of_week") private Short dayOfWeek;
+    @JdbcType(LocalTimeJdbcType.class)
     @Column(name = "start_time") private LocalTime startTime;
+    @JdbcType(LocalTimeJdbcType.class)
     @Column(name = "end_time") private LocalTime endTime;
     @Column(name = "starts_at") private Instant startsAt;
     @Column(name = "ends_at") private Instant endsAt;
