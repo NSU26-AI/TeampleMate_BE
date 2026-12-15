@@ -1,7 +1,7 @@
 """Gemini 임베딩 클라이언트 (이슈 #81, 회의 기억 검색용).
 
 글 목록을 벡터 목록으로 바꾼다. 저장과 검색은 Spring(pgvector)이 한다.
-모델 이름은 설정(EMBEDDING_MODEL)으로 받는다. 회의 기억 검색에는 gemini-embedding-001을 사용한다.
+모델 이름은 설정(EMBEDDING_MODEL)으로 받으며, 신규 회의 기억 색인은 Gemini Embedding 2를 쓴다.
 입력 글은 로그와 예외 메시지에 넣지 않는다.
 """
 

@@ -62,6 +62,7 @@ from app.errors import ApiError, get_request_id, register_error_handlers
 from app.graphs.locks import ThreadLocks
 from app.graphs.team_manager import RunConflictError, StopReason
 from app.llm import audio
+from app.meeting_review_api import router as meeting_review_router
 from app.llm.client import ExtractionFailedError, LLMClient
 from app.llm.embedding import EmbeddingClient, EmbeddingFailedError
 from app.llm.stt import ClovaSpeechClient, SttFailedError
@@ -369,6 +370,7 @@ async def create_step_suggestion(
 
 
 app.include_router(devil_cards_router)
+app.include_router(meeting_review_router)
 
 
 @app.post(
