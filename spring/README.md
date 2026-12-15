@@ -337,3 +337,11 @@ A011 `POST /api/v1/jobs/{jobId}/retries`는 본인의 FAILED 시간표 인식 �
 시간표가 DRAFT이고 원본이 남아 있어야 한다. 같은 시간표에 대기·실행·성공 작업이나 저장된 수업이 있으면 `409 INVALID_STATE`로 거절한다. 타인의 작업은 404로 숨기고 미인증·탈퇴 사용자는 401로 거절한다. 같은 키의 재요청은 24시간 안에 같은 응답을 반환한다. 다른 키로 동시에 요청해도 작업은 한 건만 생성된다.
 
 `./gradlew test --tests com.teamplemate.timetable.JobRetryHttpTest`에서 실제 HTTP와 PostgreSQL로 재시도·후속 인식·중복 방지·권한을 검증한다.
+
+## 방 설정 변경
+
+A023 `PATCH /api/v1/rooms/{roomId}`는 활성 방장만 호출한다. JSON에 현재 `version`을 필수로 보내고 `name`, `deadlineAt`, `complaintBatchTime` 중 바꿀 필드를 함께 보낸다. 마감은 offset을 포함한 미래 시각, 배치 시각은 방 시간대의 `HH:mm`이다. 성공하면 새 `version`을 포함한 `200 Room`을 반환한다.
+
+현재 버전이 다르면 `409 VERSION_CONFLICT`다. 마감이 달라지면 내부 `plan_recalc_required`를 기록한다. 이 필드는 응답에 노출하지 않으며 계획·고정 마감·마일스톤은 이 요청에서 수정하지 않는다. 실제 재계산은 계획 기능에서 처리한다.
+
+`./gradlew test --tests com.teamplemate.room.RoomSettingsHttpTest`에서 실제 HTTP·PostgreSQL로 방장 권한, 필드 검증, 버전 충돌, 동시 변경, 재계산 표시를 확인한다. 마이그레이션 `V202612151945__a_room_plan_recalculation.sql`을 적용해야 한다.
