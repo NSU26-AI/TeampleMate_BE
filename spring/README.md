@@ -329,3 +329,11 @@ A030 `GET /api/v1/rooms/{roomId}/busy-slots?from=...&to=...`는 활성 방 멤�
 응답은 배열이며 각 항목에는 `{memberId, startsAt, endsAt}`만 있다. `memberId`는 방 멤버 ID 문자열이고 시각은 UTC다. 과목명·일정 종류·강의실·시간표 및 원본 파일 ID는 포함하지 않는다. 확정 수업과 등록된 개인 일정만 계산하고 DRAFT·ARCHIVED 수업, LEFT·탈퇴 멤버는 제외한다. 매주 반복하는 수업은 일정의 시간대와 유효 기간을 적용한다.
 
 실제 HTTP·PostgreSQL 검증은 `./gradlew test --tests com.teamplemate.room.BusySlotHttpTest`로 실행한다.
+
+## 실패한 시간표 인식 작업 재시도
+
+A011 `POST /api/v1/jobs/{jobId}/retries`는 본인의 FAILED 시간표 인식 작업을 새 작업으로 다시 시작한다. access JWT와 `Idempotency-Key`가 필요하고 본문은 보내지 않는다. 성공하면 `202`와 `{jobId, status:"QUEUED", pollAfterMs:2000}`을 반환한다. 원래 실패 기록은 유지하며 새 jobId로 상태를 조회한다.
+
+시간표가 DRAFT이고 원본이 남아 있어야 한다. 같은 시간표에 대기·실행·성공 작업이나 저장된 수업이 있으면 `409 INVALID_STATE`로 거절한다. 타인의 작업은 404로 숨기고 미인증·탈퇴 사용자는 401로 거절한다. 같은 키의 재요청은 24시간 안에 같은 응답을 반환한다. 다른 키로 동시에 요청해도 작업은 한 건만 생성된다.
+
+`./gradlew test --tests com.teamplemate.timetable.JobRetryHttpTest`에서 실제 HTTP와 PostgreSQL로 재시도·후속 인식·중복 방지·권한을 검증한다.
