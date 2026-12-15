@@ -6,9 +6,23 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 /** Meeting 저장소. meeting 도메인 안에서만 쓴다. */
 public interface MeetingRepository extends JpaRepository<Meeting, Long> {
+
+    @Query("select m from Meeting m where m.roomId = :roomId order by m.createdAt desc, m.id desc")
+    List<Meeting> firstPage(@Param("roomId") long roomId, Pageable page);
+
+    @Query("""
+            select m from Meeting m where m.roomId = :roomId
+            and (m.createdAt < :createdAt or (m.createdAt = :createdAt and m.id < :id))
+            order by m.createdAt desc, m.id desc
+            """)
+    List<Meeting> before(@Param("roomId") long roomId, @Param("createdAt") Instant createdAt,
+            @Param("id") long id, Pageable page);
 
     /** URL의 방 ID와 회의의 방이 같을 때만 찾는다. 다른 방의 회의는 없는 것과 같게 보인다. */
     Optional<Meeting> findByIdAndRoomId(long id, long roomId);
