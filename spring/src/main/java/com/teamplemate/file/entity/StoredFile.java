@@ -32,4 +32,11 @@ public class StoredFile extends BaseEntity {
         file.state = State.UPLOADED;
         return file;
     }
+    public Kind kind() { return kind; }
+    public String storageKey() { return storageKey; }
+    public String originalName() { return originalName; }
+    public long sizeBytes() { return sizeBytes; }
+    public boolean availableAt(Instant now) {
+        return state != State.REJECTED && (retentionUntil == null || retentionUntil.isAfter(now));
+    }
 }
