@@ -496,7 +496,7 @@ class TaskCreateQueryApiTest {
     @Test
     @DisplayName("회의록 생성: 확인한 후보를 source=MEETING 업무로 만들고 단계·평가 연결·이력을 남긴다")
     void createFromMinutes() throws Exception {
-        List<Long> created = creation.createFromMinutes(ROOM, 30L, 40L, ME, List.of(candidate("c1")), List.of());
+        List<Long> created = creation.createFromMinutes(ROOM, 30L, 1, 40L, ME, List.of(candidate("c1")), List.of());
 
         assertThat(created).hasSize(1);
         long taskId = created.get(0);
@@ -523,9 +523,9 @@ class TaskCreateQueryApiTest {
     @Test
     @DisplayName("회의록 생성: 같은 jobId+candidateKey로 두 번 불러도 업무는 1개이고 source=MEETING")
     void createFromMinutesIsIdempotent() {
-        creation.createFromMinutes(ROOM, 30L, 40L, ME, List.of(candidate("c1")), List.of());
+        creation.createFromMinutes(ROOM, 30L, 1, 40L, ME, List.of(candidate("c1")), List.of());
         // 다시 시도하면서 후보가 하나 늘어난 경우: 새 후보만 만든다
-        creation.createFromMinutes(ROOM, 30L, 40L, ME, List.of(candidate("c1"), candidate("c2")), List.of());
+        creation.createFromMinutes(ROOM, 30L, 1, 40L, ME, List.of(candidate("c1"), candidate("c2")), List.of());
 
         assertThat(jdbc.queryForList("select origin_candidate_key from tasks order by id", String.class))
                 .containsExactly("c1", "c2");
@@ -540,7 +540,7 @@ class TaskCreateQueryApiTest {
     void linkedCandidateIsNotCreated() throws Exception {
         long existing = createTask("이미 있는 업무");
 
-        creation.createFromMinutes(ROOM, 30L, 40L, ME, List.of(candidate("c1"), candidate("c2")),
+        creation.createFromMinutes(ROOM, 30L, 1, 40L, ME, List.of(candidate("c1"), candidate("c2")),
                 List.of(new ExistingTaskLink("c1", existing)));
 
         assertThat(jdbc.queryForList("select origin_candidate_key from tasks where source = 'MEETING'",
@@ -554,10 +554,10 @@ class TaskCreateQueryApiTest {
         currentMember.signIn(OTHER_ROOM, ME, true);
         clock.setRoomNow(OTHER_ROOM, NOW);
         clock.setRoomZone(OTHER_ROOM, ZoneId.of("Asia/Seoul"));
-        long otherTask = creation.createFromMinutes(OTHER_ROOM, 31L, 41L, ME, List.of(candidate("x")), List.of())
+        long otherTask = creation.createFromMinutes(OTHER_ROOM, 31L, 1, 41L, ME, List.of(candidate("x")), List.of())
                 .get(0);
 
-        assertThatThrownBy(() -> creation.createFromMinutes(ROOM, 30L, 40L, ME,
+        assertThatThrownBy(() -> creation.createFromMinutes(ROOM, 30L, 1, 40L, ME,
                 List.of(candidate("c1"), candidate("c2")), List.of(new ExistingTaskLink("c2", otherTask))))
                 .isInstanceOfSatisfying(ApiException.class,
                         e -> assertThat(e.code()).isEqualTo(ErrorCode.RESOURCE_NOT_FOUND));
@@ -576,7 +576,7 @@ class TaskCreateQueryApiTest {
 
         for (MinutesCandidate wrong : invalid) {
             // 앞의 정상 후보까지 함께 취소되어야 한다
-            assertThatThrownBy(() -> creation.createFromMinutes(ROOM, 30L, 40L, ME,
+            assertThatThrownBy(() -> creation.createFromMinutes(ROOM, 30L, 1, 40L, ME,
                     List.of(candidate("c1"), wrong), List.of()))
                     .isInstanceOfSatisfying(ApiException.class,
                             e -> assertThat(e.code()).isEqualTo(ErrorCode.VALIDATION_ERROR));

@@ -93,3 +93,16 @@ DB 준비가 끝나면 카카오·JWT 설정을 채우고 [Spring 실행 안내]
 ```
 
 테스트는 개발용 Compose DB와 분리한다. 인증 통합 테스트의 `TEST_DATABASE_URL`은 데이터를 비우므로 `oauth_test`라는 전용 DB만 허용한다.
+
+## 데모 방 지정
+
+데모 운영자는 DB 연결 환경변수 `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`를 설정한 셸에서 방 ID와 상태를 명시한다. 대상 DB에 방이 있어야 한다. 공개 API로 지정할 수 없다.
+
+```bash
+cd spring
+./gradlew demoRoom -PdemoRoomId=123 -PdemoEnabled=true
+```
+
+해제하려면 같은 ID에 `-PdemoEnabled=false`를 사용한다. 지정하면 가상 시각을 DB 현재 시각으로 시작한다. 반복 지정은 이동한 시각과 버전을 유지한다. 해제하면 가상 시각을 지우고 방 버전을 올린다. 해제 후 다시 지정하면 새 시각으로 시작한다.
+
+A089를 사용하려면 서버에 `TEAMPLEMATE_DEMO_ENABLED=true`를 설정한다. 기본값은 false다. `./gradlew test --tests com.teamplemate.agentrun.DemoAdvanceApiTest`에서 PostgreSQL 지정·해제와 시간 이동을 검증한다.

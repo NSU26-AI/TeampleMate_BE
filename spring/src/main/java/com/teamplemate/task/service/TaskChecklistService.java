@@ -67,12 +67,25 @@ public class TaskChecklistService {
     @Transactional
     public TaskResponse replace(long roomId, long taskId, CurrentMember actor, StepTexts request) {
         Task task = guard.lockForEdit(roomId, taskId, actor, request.version());
+        apply(task, request.steps(), actor.memberId());
+        return queries.get(roomId, taskId);
+    }
+
+    /**
+     * 잠근 업무의 체크리스트를 wanted 구성으로 바꾼다. 권한과 version은 부르는 쪽이 확인한다.
+     * A061(replace)과 재배분 투표의 범위 줄이기(ReassignResultHandler)가 함께 쓴다.
+     *
+     * @param actorMemberId 바꾼 팀원. 투표 결과처럼 사람이 아니면 null
+     */
+    void apply(Task task, List<StepTexts.Step> wantedSteps, Long actorMemberId) {
+        long roomId = task.getRoomId();
+        long taskId = task.getId();
         List<TaskStep> current = stepsOf(taskId);
         Map<Long, TaskStep> byId = current.stream().collect(Collectors.toMap(TaskStep::getId, Function.identity()));
 
         // 아무것도 바꾸기 전에 id부터 확인한다
         Set<Long> keptIds = new HashSet<>();
-        for (StepTexts.Step wanted : request.steps()) {
+        for (StepTexts.Step wanted : wantedSteps) {
             if (wanted.id() != null && !keptIds.add(Long.valueOf(wanted.id()))) {
                 throw new ApiException(ErrorCode.VALIDATION_ERROR, "같은 단계가 두 번 있습니다.");
             }
@@ -84,8 +97,8 @@ public class TaskChecklistService {
         // 이력에는 바꾸기 전 구성을 남겨야 하므로 엔티티를 고치기 전에 옮겨 적는다
         List<Map<String, Object>> before = snapshot(current);
         List<TaskStep> result = new ArrayList<>();
-        for (int position = 0; position < request.steps().size(); position++) {
-            StepTexts.Step wanted = request.steps().get(position);
+        for (int position = 0; position < wantedSteps.size(); position++) {
+            StepTexts.Step wanted = wantedSteps.get(position);
             if (wanted.id() == null) {
                 result.add(steps.save(TaskStep.create(taskId, wanted.text(), position)));
                 continue;
@@ -105,12 +118,11 @@ public class TaskChecklistService {
             // 순서만 바뀐 경우에도 before/after의 배열 순서가 달라 여기로 온다
             Instant at = clock.roomNow(roomId);
             TaskStatus previous = applyProgress(task, result, at);
-            recorder.record(taskId, actor.memberId(), TaskEventKind.EDITED,
+            recorder.record(taskId, actorMemberId, TaskEventKind.EDITED,
                     Map.of("before", before, "after", after), at);
-            recordTransition(task, previous, actor.memberId(), at);
+            recordTransition(task, previous, actorMemberId, at);
             tasks.flush();
         }
-        return queries.get(roomId, taskId);
     }
 
     /**
@@ -192,7 +204,7 @@ public class TaskChecklistService {
     }
 
     // DONE에 들어가면 COMPLETED, DONE에서 나오면 REOPENED를 남긴다
-    private void recordTransition(Task task, TaskStatus previous, long actorMemberId, Instant at) {
+    private void recordTransition(Task task, TaskStatus previous, Long actorMemberId, Instant at) {
         TaskStatus now = task.getStatus();
         if ((previous == TaskStatus.DONE) == (now == TaskStatus.DONE)) {
             return;

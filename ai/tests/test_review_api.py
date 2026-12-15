@@ -641,7 +641,10 @@ def test_app_로거만_INFO_기록을_출력한다() -> None:
 
     assert app_logger.level == logging.INFO
     assert app_logger.handlers
-    assert logging.getLogger("httpx").level == logging.NOTSET
+    # 다른 라이브러리는 건드리지 않는다. 예외는 httpx뿐이다. httpx는 요청 URL 전체를 INFO로
+    # 남겨 녹음 presigned URL의 서명이 로그에 새므로 WARNING으로 올린다 (#81)
+    assert logging.getLogger("httpx").level == logging.WARNING
+    assert logging.getLogger("google").level == logging.NOTSET
 
 
 # ── 요청 ID ──

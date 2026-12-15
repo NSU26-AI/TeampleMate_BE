@@ -91,7 +91,7 @@ class LLMClient:
         self._transient_retried = False
 
     async def generate(
-        self, *, instructions: str, input: str, output_type: type[T]
+        self, *, instructions: str, input: str | list[types.Part], output_type: type[T]
     ) -> T:
         """JSON Schema를 지정해 호출하고 검증된 모델을 돌려준다. 통신 오류는 그대로 올린다.
 

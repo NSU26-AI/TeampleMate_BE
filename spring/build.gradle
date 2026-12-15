@@ -76,3 +76,15 @@ tasks.register('migrateDb', JavaExec) {
     mainClass = 'com.teamplemate.db.DatabaseMigration'
     systemProperty 'db.migration.outOfOrder', providers.gradleProperty('allowOutOfOrder').getOrElse('false')
 }
+
+dependencies {
+    testImplementation sourceSets.dbMigration.output
+}
+
+tasks.register('demoRoom', JavaExec) {
+    description = 'Sets the demo flag for one explicitly selected room.'
+    group = 'database'
+    classpath = sourceSets.dbMigration.runtimeClasspath
+    mainClass = 'com.teamplemate.db.DemoRoomAdmin'
+    args providers.gradleProperty('demoRoomId').getOrElse(''), providers.gradleProperty('demoEnabled').getOrElse('')
+}
