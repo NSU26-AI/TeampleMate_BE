@@ -4,7 +4,8 @@
  * 바꾸면 version과 해시가 달라져 다시 검토를 받아야 한다(ERD 4절).
  *
  * 상태: DRAFT -> REVIEW_PASSED / REVIEW_FAILED(-> rewrite로 DRAFT) / HELD
- *       DRAFT는 그 초안을 쓴 실행만 rewrite로 다시 쓸 수 있다(검토가 실패해 결과 없이 남은 경우)
+ *       DRAFT는 그 초안을 쓴 실행만 rewrite로 다시 쓸 수 있고, 그 실행이 끝난 뒤에는 새 실행도 다시 쓸 수 있다
+ *       (검토가 실패해 결과 없이 남은 경우. 배치가 새 실행을 만든다, 이슈 #73)
  *       REVIEW_PASSED -> AWAITING_APPROVAL -> APPROVED / REJECTED / EXPIRED, APPROVED -> PUBLISHED
  */
 package com.teamplemate.complaint.entity;
@@ -108,22 +109,29 @@ public class RuleProposal extends BaseEntity {
     }
 
     /**
-     * 이 실행이 초안을 다시 쓸 수 있는지. 검토에 실패한 초안은 어느 실행이든 되고,
-     * 검토 전(DRAFT) 초안은 그 초안을 쓴 실행만 된다. 검토(A107)가 일시 장애로 실패하면 DRAFT로 남는데,
-     * 같은 실행이 다시 쓰지 못하면 고충이 REVIEWING에 멈춘다. 검토를 통과한 뒤에는 누구도 못 쓴다(ERD 4절).
+     * 이 실행이 초안을 다시 쓸 수 있는지. 검토에 실패한(REVIEW_FAILED) 초안은 어느 실행이든 된다.
+     * 검토 전(DRAFT) 초안은 그 초안을 쓴 실행만 되고, 그 실행이 끝났으면 다른 실행도 된다.
+     * 검토(A107)가 일시 장애로 실패하면 DRAFT로 남는데, 아무도 다시 쓰지 못하면 고충이 REVIEWING에 멈추기
+     * 때문이다. 처음 실행이 아직 도는 중이면 두 실행이 같은 초안을 덮어쓸 수 있어 막는다.
+     * 검토를 통과한 뒤에는 누구도 못 쓴다(ERD 4절).
+     *
+     * @param runId       다시 쓰려는 실행
+     * @param writerEnded 지금 버전을 쓴 실행이 끝났는지(SUCCEEDED, FAILED, LIMITED). 서비스가 확인해 넘긴다
      */
-    public boolean canRewrite(long runId) {
+    public boolean canRewrite(long runId, boolean writerEnded) {
         return status == ProposalStatus.REVIEW_FAILED
-                || (status == ProposalStatus.DRAFT && agentRunId == runId);
+                || (status == ProposalStatus.DRAFT && (agentRunId == runId || writerEnded));
     }
 
     /**
      * 초안을 다시 쓴다. version이 1 늘고 DRAFT가 되어, 예전 version의 검토 결과는 더 이상 저장되지 않는다.
+     * 인자의 뜻은 canRewrite와 같다.
      *
      * @throws ApiException INVALID_STATE(canRewrite가 false)
      */
-    public void rewrite(long agentRunId, String text, List<String> options, String evidenceJson) {
-        if (!canRewrite(agentRunId)) {
+    public void rewrite(long agentRunId, boolean writerEnded, String text, List<String> options,
+            String evidenceJson) {
+        if (!canRewrite(agentRunId, writerEnded)) {
             throw new ApiException(ErrorCode.INVALID_STATE);
         }
         this.version++;
@@ -285,6 +293,10 @@ public class RuleProposal extends BaseEntity {
 
     public String getEvidenceSnapshot() {
         return evidenceSnapshot;
+    }
+
+    public Instant getDraftedAt() {
+        return draftedAt;
     }
 
     public Instant getPassedAt() {

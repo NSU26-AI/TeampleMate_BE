@@ -2,7 +2,8 @@
  * 검토와 승인을 확인하고 팀 규칙 투표를 연다(A104 create_rule_vote, F-13·F-20).
  * 검토, 승인, 게시 시각, 이름 금지는 요청 값이 아니라 저장된 기록으로 이 코드가 확인한다(CLAUDE.md 7절).
  *
- * 누가 부르나: RuleProposalController.
+ * 누가 부르나: RuleProposalController(publish), ComplaintBatchService(publishApproved: 승인받았는데 재개한 실행이
+ *              게시하지 못하고 끝난 건, 이슈 #73).
  * 무엇을 부르나: agentrun의 AgentRunService, conversation의 MessageService, complaint의 repository,
  *              RuleProposalPolicy, RulePublishPolicy, BatchTimePolicy, MemberNamePort, RoomSettingsPort,
  *              RuleVotePort(투표 엔진, A 도메인), 방 시계(RoomClockPort).
@@ -130,12 +131,41 @@ public class RuleVoteService {
         if (proposal.getVersion() != request.version() || !proposal.getContentHash().equals(request.contentHash())) {
             throw new ApiException(ErrorCode.APPROVAL_VERSION_MISMATCH);
         }
+        return openVote(roomId, proposal, complaint);
+    }
 
+    /**
+     * 승인받은 고충 제안을 에이전트 실행 없이 게시한다(이슈 #73). 재개한 실행이 게시하지 못하고 끝나면
+     * 다시 재개할 실행이 없어 배치가 직접 부른다. LLM은 부르지 않는다.
+     * publish와 비교해 빠지는 것은 실행 검사(실행 존재·트리거·공개 범위)와 요청의 version·해시 대조뿐이다.
+     * 잠금 순서(고충 -> 제안)와 검토 통과, 제보자 승인, 게시 시각, 팀원 이름 검사는 같다. 검토와 승인은
+     * 지금 저장된 version·해시의 기록만 인정한다. 실행이 끝났는지는 부르는 쪽이 확인한다.
+     *
+     * @throws ApiException RESOURCE_NOT_FOUND(이 방에 없는 제안), INVALID_STATE(고충 제안이 아님, 검토·승인
+     *                      기록 없음, 배치 시각 전, 이미 게시함), VALIDATION_ERROR(팀원 이름),
+     *                      DEPENDENCY_UNAVAILABLE(이름 목록·투표 엔진)
+     */
+    @Transactional
+    public VoteResponse publishApproved(long roomId, long proposalId) {
+        Long complaintId = proposals.findLinkByIdAndRoomId(proposalId, roomId)
+                .orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND))
+                .getComplaintId();
+        // 제보자 승인이 없는 데이터 패턴 제안은 이 경로로 게시하지 않는다
+        if (complaintId == null) {
+            throw new ApiException(ErrorCode.INVALID_STATE);
+        }
+        Complaint complaint = complaints.findByIdForUpdate(complaintId).orElseThrow();
+        return openVote(roomId, proposals.findByIdForUpdate(proposalId).orElseThrow(), complaint);
+    }
+
+    // 게시의 공통 본문. 부르는 쪽이 트랜잭션 안에서 고충(있으면)과 제안 행을 잠그고 부른다.
+    // complaint는 데이터 패턴 제안이면 null이다
+    private VoteResponse openVote(long roomId, RuleProposal proposal, Complaint complaint) {
         Instant now = clock.roomNow(roomId);
         requirePublishable(proposal, complaint, now);
         rejectMemberNames(roomId, proposal);
 
-        OpenedVote vote = votes.open(roomId, proposalId, proposal.getText(), proposal.getOptions(),
+        OpenedVote vote = votes.open(roomId, proposal.getId(), proposal.getText(), proposal.getOptions(),
                 now.plus(VOTE_DURATION));
         // 실행 ID를 남기지 않는다. 판단 기록으로 고충에서 나온 제안인지 알 수 있으면 안 된다
         messages.postTeam(new NewTeamMessage(roomId, SenderKind.AGENT, null, MessageKind.VOTE, ANNOUNCEMENT, null,
