@@ -26,8 +26,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Component
 public class ComplaintContextProvider implements TriggerContextProvider {
 
-    // ComplaintBatchService가 만드는 트리거 키. 괄호 안이 고충 ID다. 18자리까지만 받아 long 범위를 넘지 않는다
-    private static final Pattern KEY = Pattern.compile("complaint-(\\d{1,18})");
+    // ComplaintBatchService가 만드는 트리거 키. 괄호 안이 고충 ID다. 18자리까지만 받아 long 범위를 넘지 않는다.
+    // 검토에 실패해 다시 만든 실행은 -retry-{처리 시각}이 붙는다(이슈 #73)
+    private static final Pattern KEY = Pattern.compile("complaint-(\\d{1,18})(?:-retry-\\d{1,18})?");
 
     private final ComplaintRepository complaints;
     private final RuleProposalRepository proposals;

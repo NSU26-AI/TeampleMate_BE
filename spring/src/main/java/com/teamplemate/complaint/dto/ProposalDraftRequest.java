@@ -21,8 +21,8 @@ public record ProposalDraftRequest(
         @NotNull @Pattern(regexp = ID) String runId,
         @Pattern(regexp = ID) String complaintId,
         @NotNull ProposalSource source,
-        @NotBlank String text,
-        @NotNull @Size(min = 2, max = 3) List<@NotBlank String> options,
+        @NotBlank @Size(max = 300) String text,
+        @NotNull @Size(min = 2, max = 3) List<@NotBlank @Size(max = 300) String> options,
         @NotNull List<@NotNull @Pattern(regexp = ID) String> evidenceIds) {
 
     // 문자열 BIGINT ID. 18자리까지면 long 범위를 넘지 않는다

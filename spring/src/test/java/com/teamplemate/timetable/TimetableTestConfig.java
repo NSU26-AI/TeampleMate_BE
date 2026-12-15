@@ -31,6 +31,9 @@ public class TimetableTestConfig {
         public void requireConfigured() { }
         public void put(String key, String mime, byte[] content) { objects.put(key, content.clone()); }
         public void delete(String key) { objects.remove(key); }
+        @Override public String presignGet(String key, java.time.Duration ttl) {
+            throw new UnsupportedOperationException("시간표 테스트에서는 서명 URL을 사용하지 않습니다.");
+        }
         public StoredObject open(String key) {
             reads.incrementAndGet(); transaction |= TransactionSynchronizationManager.isActualTransactionActive();
             beforeRead.run();

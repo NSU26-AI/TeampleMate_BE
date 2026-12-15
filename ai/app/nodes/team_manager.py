@@ -32,7 +32,10 @@ from app.tools.registry import tools_for
 
 # 프롬프트로 들어갈 수 있는 context 키. 이 밖의 키(고충 원문 등)는 조용히 버린다
 # 고충 키는 COMPLAINT_BATCH에만 허용한다(다른 트리거에 고충 요약이 섞이지 않게 트리거별로 나눈다)
-_TEAM_CONTEXT_KEYS: tuple[str, ...] = ("taskId", "replyMessageId", "replyText", "memberId", "nowAt")
+# taskIds는 MINUTES_READY(회의 정리 후)에서 Spring이 보내는 담당 제안 대상 목록이다("12,13,14")
+_TEAM_CONTEXT_KEYS: tuple[str, ...] = (
+    "taskId", "taskIds", "replyMessageId", "replyText", "memberId", "nowAt"
+)
 _COMPLAINT_CONTEXT_KEYS: tuple[str, ...] = ("complaintId", "category", "summary", "nowAt")
 # 승인된 제안 키는 재개 요청에서만 허용한다(시작 요청에 실려 와도 버린다)
 _APPROVED_PROPOSAL_KEYS: tuple[str, ...] = ("proposalId", "proposalVersion", "contentHash")
@@ -45,13 +48,16 @@ _VERSION_PATTERN = re.compile(r"[0-9]{1,9}")
 # 값 길이 상한(글자 수). 긴 답장이 프롬프트를 채우거나 지시문을 끼워 넣는 것을 줄인다
 # 상한은 이스케이프 전 원문 기준이다. json.dumps 뒤에는 개행·따옴표·제어문자 이스케이프로 늘어난다(최대 약 6배, \uXXXX 기준. 의도된 값)
 _MAX_CONTEXT_VALUE_LENGTH = 2000
-# 실행 응답과 기록에 남기는 프롬프트 버전(prompts/team_manager.v2.md)
-TEAM_MANAGER_PROMPT_VERSION = 2
+# 실행 응답과 기록에 남기는 프롬프트 버전(prompts/team_manager.v4.md)
+TEAM_MANAGER_PROMPT_VERSION = 4
 # ID 자리의 키는 Spring과 같은 ID 형식만 통과한다(긴 문장이 ID 자리에 오는 것을 막는다)
 _ID_KEYS: tuple[str, ...] = (
     "taskId", "replyMessageId", "memberId", "complaintId", "proposalId"
 )
 _ID_PATTERN = re.compile(r"[1-9][0-9]{0,17}")
+# taskIds: 위 ID를 쉼표로만 이은 1~3개. 3개인 이유는 한 실행의 쓰기(담당 제안)가 3회까지라서다
+# (CLAUDE.md 7절). fullmatch라 공백·개행·글자가 섞인 값은 통째로 버린다
+_ID_LIST_PATTERN = re.compile(r"[1-9][0-9]{0,17}(,[1-9][0-9]{0,17}){0,2}")
 # nowAt은 Spring이 방 시계로 찍어 보내는 서버의 현재 시각이다. 모델이 투표 마감(closesAt)과
 # 미루기 날짜(newDueAt)를 "지금보다 뒤"로 정하는 유일한 기준이라, 형식을 엄격히 검사해 통과시킨다.
 # offset을 포함한 ISO 8601만 허용한다(예: 2026-12-14T11:00:00Z, 2026-12-14T20:00:00+09:00).
@@ -70,7 +76,7 @@ def _filter_context(
 ) -> dict[str, str]:
     """트리거에 허용된 키만 남긴다. 형식이 틀린 값은 버린다.
 
-    ID 키는 ID 형식, nowAt은 offset 포함 ISO 8601, category는 유형 enum, contentHash는 64자 hex,
+    ID 키는 ID 형식, taskIds는 쉼표로 이은 ID 1~3개, nowAt은 offset 포함 ISO 8601, category는 유형 enum, contentHash는 64자 hex,
     proposalVersion은 정수 문자열이어야 한다. replyText와 summary는 2000자까지 자른다.
     허용 키 순서를 고정해 입력이 항상 같게 한다. 값은 로그나 예외에 넣지 않는다.
     """
@@ -87,6 +93,9 @@ def _filter_context(
         value = context[key]
         if key in _ID_KEYS:
             if not _ID_PATTERN.fullmatch(value):
+                continue
+        elif key == "taskIds":
+            if not _ID_LIST_PATTERN.fullmatch(value):
                 continue
         elif key == "category":
             if value not in _CATEGORIES:
@@ -179,7 +188,7 @@ async def run_team_manager(
         tool_client: Spring 도구 API 클라이언트
         checkpointer: 상태 저장소(운영 PostgresSaver, 테스트 InMemorySaver)
         request: 검증을 마친 실행 요청
-        prompt: load_prompt("team_manager", 2)의 결과. 본문이 모델 지시문(instructions)이다
+        prompt: load_prompt("team_manager", TEAM_MANAGER_PROMPT_VERSION)의 결과. 본문이 모델 지시문(instructions)이다
         locks: 같은 thread를 직렬로 실행하는 잠금. 실제 서버는 프로세스 하나에 하나만
             만들어 모든 요청이 공유해야 한다. 생략하면 모듈 공용 기본 잠금을 쓴다
 
