@@ -7,7 +7,11 @@ from app.config import Settings
 from app.deps import get_llm_client, get_settings, require_service_token
 from app.errors import ApiError
 from app.llm.client import ExtractionFailedError, LLMClient
-from app.nodes.timetable_parser import NoValidTimetableContentError, run_timetable_parse
+from app.nodes.timetable_parser import (
+    TIMETABLE_PROMPT_VERSION,
+    NoValidTimetableContentError,
+    run_timetable_parse,
+)
 from app.prompts import load_prompt
 from app.schemas.timetable import TimetableParseRequest, TimetableParseResponse
 
@@ -21,7 +25,7 @@ async def parse_timetable(
     llm: Annotated[LLMClient, Depends(get_llm_client)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> TimetableParseResponse:
-    prompt = load_prompt("timetable_parse", 1)
+    prompt = load_prompt("timetable_parse", TIMETABLE_PROMPT_VERSION)
     try:
         result = await run_timetable_parse(llm, request, prompt=prompt)
     except NoValidTimetableContentError:

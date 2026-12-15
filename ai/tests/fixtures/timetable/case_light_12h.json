@@ -1,0 +1,60 @@
+{
+  "events": [
+    {
+      "title": "컴퓨터구조",
+      "dayOfWeek": 1,
+      "startTime": "10:30",
+      "endTime": "11:45",
+      "location": "이공관/B101"
+    },
+    {
+      "title": "데이터베이스",
+      "dayOfWeek": 1,
+      "startTime": "13:00",
+      "endTime": "14:15",
+      "location": "이공관/B202"
+    },
+    {
+      "title": "알고리즘연습",
+      "dayOfWeek": 2,
+      "startTime": "09:00",
+      "endTime": "10:30",
+      "location": "이공관/B303"
+    },
+    {
+      "title": "기초통계학",
+      "dayOfWeek": 2,
+      "startTime": "15:00",
+      "endTime": "16:50",
+      "location": "인문관/201"
+    },
+    {
+      "title": "모바일앱개발",
+      "dayOfWeek": 3,
+      "startTime": "09:30",
+      "endTime": "12:20",
+      "location": "이공관/B101"
+    },
+    {
+      "title": "영어회화",
+      "dayOfWeek": 3,
+      "startTime": "13:00",
+      "endTime": "13:50",
+      "location": "인문관/105"
+    },
+    {
+      "title": "보안프로그래밍",
+      "dayOfWeek": 4,
+      "startTime": "10:00",
+      "endTime": "11:30",
+      "location": "이공관/B404"
+    },
+    {
+      "title": "이산수학",
+      "dayOfWeek": 5,
+      "startTime": "12:00",
+      "endTime": "14:50",
+      "location": "이공관/B202"
+    }
+  ]
+}

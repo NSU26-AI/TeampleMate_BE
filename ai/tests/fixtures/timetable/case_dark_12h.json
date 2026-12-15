@@ -1,0 +1,60 @@
+{
+  "events": [
+    {
+      "title": "데이터구조설계",
+      "dayOfWeek": 1,
+      "startTime": "09:00",
+      "endTime": "11:50",
+      "location": "가상관/101"
+    },
+    {
+      "title": "네트워크기초실습",
+      "dayOfWeek": 1,
+      "startTime": "13:00",
+      "endTime": "15:50",
+      "location": "가상관/204"
+    },
+    {
+      "title": "인공지능개론",
+      "dayOfWeek": 2,
+      "startTime": "10:00",
+      "endTime": "12:50",
+      "location": "가상관/310"
+    },
+    {
+      "title": "세미나",
+      "dayOfWeek": 2,
+      "startTime": "14:00",
+      "endTime": "14:50",
+      "location": "가상관"
+    },
+    {
+      "title": "소프트웨어공학",
+      "dayOfWeek": 3,
+      "startTime": "09:00",
+      "endTime": "12:50",
+      "location": "가상관/101"
+    },
+    {
+      "title": "운영체제론",
+      "dayOfWeek": 3,
+      "startTime": "14:00",
+      "endTime": "16:50",
+      "location": "가상관/205"
+    },
+    {
+      "title": "웹서비스설계",
+      "dayOfWeek": 4,
+      "startTime": "11:00",
+      "endTime": "13:50",
+      "location": "가상관/310"
+    },
+    {
+      "title": "선형대수학",
+      "dayOfWeek": 5,
+      "startTime": "14:00",
+      "endTime": "15:50",
+      "location": "가상관/102"
+    }
+  ]
+}

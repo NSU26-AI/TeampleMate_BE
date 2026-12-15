@@ -1,0 +1,60 @@
+{
+  "events": [
+    {
+      "title": "이산구조",
+      "dayOfWeek": 1,
+      "startTime": "08:00",
+      "endTime": "09:50",
+      "location": "대학관/11"
+    },
+    {
+      "title": "프로그래밍언어론",
+      "dayOfWeek": 1,
+      "startTime": "10:00",
+      "endTime": "11:50",
+      "location": "대학관/12"
+    },
+    {
+      "title": "디지털논리회로",
+      "dayOfWeek": 2,
+      "startTime": "09:00",
+      "endTime": "11:50",
+      "location": "대학관/13"
+    },
+    {
+      "title": "객체모델링",
+      "dayOfWeek": 2,
+      "startTime": "13:00",
+      "endTime": "14:50",
+      "location": "대학관/14"
+    },
+    {
+      "title": "시스템보안",
+      "dayOfWeek": 3,
+      "startTime": "11:00",
+      "endTime": "12:50",
+      "location": "대학관/15"
+    },
+    {
+      "title": "창업과진로",
+      "dayOfWeek": 4,
+      "startTime": "08:30",
+      "endTime": "10:20",
+      "location": "대학관/16"
+    },
+    {
+      "title": "공개소프트웨어",
+      "dayOfWeek": 5,
+      "startTime": "14:00",
+      "endTime": "15:50",
+      "location": "대학관/17"
+    },
+    {
+      "title": "주말특강",
+      "dayOfWeek": 6,
+      "startTime": "09:00",
+      "endTime": "11:50",
+      "location": "대학관/18"
+    }
+  ]
+}

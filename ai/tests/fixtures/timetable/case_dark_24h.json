@@ -1,0 +1,60 @@
+{
+  "events": [
+    {
+      "title": "시스템분석설계",
+      "dayOfWeek": 1,
+      "startTime": "09:00",
+      "endTime": "10:50",
+      "location": "가상관/301"
+    },
+    {
+      "title": "컴파일러개론",
+      "dayOfWeek": 1,
+      "startTime": "11:00",
+      "endTime": "12:50",
+      "location": "가상관/302"
+    },
+    {
+      "title": "딥러닝실습",
+      "dayOfWeek": 2,
+      "startTime": "13:30",
+      "endTime": "16:20",
+      "location": "가상관/401"
+    },
+    {
+      "title": "캡스톤디자인",
+      "dayOfWeek": 3,
+      "startTime": "09:00",
+      "endTime": "12:50",
+      "location": "가상관/501"
+    },
+    {
+      "title": "클라우드컴퓨팅",
+      "dayOfWeek": 3,
+      "startTime": "15:00",
+      "endTime": "17:50",
+      "location": "가상관/402"
+    },
+    {
+      "title": "정보보호개론",
+      "dayOfWeek": 4,
+      "startTime": "10:00",
+      "endTime": "11:50",
+      "location": "가상관/303"
+    },
+    {
+      "title": "기술문서작성",
+      "dayOfWeek": 4,
+      "startTime": "14:00",
+      "endTime": "15:30",
+      "location": "가상관/304"
+    },
+    {
+      "title": "컴퓨터그래픽스",
+      "dayOfWeek": 5,
+      "startTime": "11:00",
+      "endTime": "13:50",
+      "location": "가상관/305"
+    }
+  ]
+}
