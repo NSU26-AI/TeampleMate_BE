@@ -11,7 +11,9 @@ package com.teamplemate.conversation.service;
 import com.teamplemate.conversation.entity.Followup;
 import com.teamplemate.conversation.entity.Message;
 import com.teamplemate.conversation.entity.MessageKind;
+import com.teamplemate.conversation.entity.ReplyClass;
 import com.teamplemate.conversation.entity.SenderKind;
+import com.teamplemate.conversation.entity.Visibility;
 import com.teamplemate.conversation.repository.FollowupRepository;
 import com.teamplemate.conversation.repository.MessageRepository;
 import com.teamplemate.shared.error.ApiException;
@@ -22,13 +24,20 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class FollowupService {
+
+    /** 회의 안건에 넣을 수 있는 팀 공개 막힌 업무 정보. */
+    public record BlockedTask(long taskId, String title, String reply) {
+    }
 
     private final FollowupRepository followups;
     private final MessageRepository messages;
@@ -99,6 +108,32 @@ public class FollowupService {
     public int countUnanswered(long roomId, LocalDate from, LocalDate before) {
         return followups.countByRoomIdAndReplyMessageIdIsNullAndLocalDateGreaterThanEqualAndLocalDateLessThan(
                 roomId, from, before);
+    }
+
+    /** 최근 분류된 답장이 BLOCKED인 활성 미완료 업무를 조회한다. 개인 메시지 본문은 반환하지 않는다. */
+    @Transactional(readOnly = true)
+    public List<BlockedTask> currentBlockedTasks(long roomId) {
+        Map<Long, String> titles = tasks.openTaskSummaries(roomId).stream()
+                .collect(Collectors.toMap(TaskQueryService.OpenTaskSummary::taskId,
+                        TaskQueryService.OpenTaskSummary::title));
+        List<Followup> blocked = followups.findLatestClassifiedByRoomId(roomId).stream()
+                .filter(followup -> followup.getReplyClass() == ReplyClass.BLOCKED)
+                .filter(followup -> titles.containsKey(followup.getTaskId()))
+                .filter(followup -> followup.getReplyMessageId() != null)
+                .toList();
+        if (blocked.isEmpty()) {
+            return List.of();
+        }
+
+        Set<Long> replyIds = blocked.stream().map(Followup::getReplyMessageId).collect(Collectors.toSet());
+        Map<Long, String> replies = messages.findAllById(replyIds).stream()
+                .filter(message -> message.getRoomId() == roomId && message.getVisibility() == Visibility.TEAM)
+                .collect(Collectors.toMap(message -> message.getId(), message -> message.getBody()));
+        return blocked.stream()
+                .filter(followup -> replies.containsKey(followup.getReplyMessageId()))
+                .map(followup -> new BlockedTask(followup.getTaskId(), titles.get(followup.getTaskId()),
+                        replies.get(followup.getReplyMessageId())))
+                .toList();
     }
 
     // 다른 방의 할 일은 404(get), 이 방에 있어도 지금 그 사람이 하고 있는 일이 아니면 409

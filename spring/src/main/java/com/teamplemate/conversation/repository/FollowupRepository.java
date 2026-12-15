@@ -8,8 +8,19 @@ import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 public interface FollowupRepository extends JpaRepository<Followup, Long> {
+
+    /** 이 방의 업무마다 최근 분류된 답장 한 건. 동률이면 ID가 큰 기록을 선택한다. */
+    @Query(value = """
+            select distinct on (task_id) *
+            from followups
+            where room_id = :roomId and reply_class is not null
+            order by task_id, responded_at desc nulls last, id desc
+            """, nativeQuery = true)
+    List<Followup> findLatestClassifiedByRoomId(@Param("roomId") long roomId);
 
     /** 이 답장 메시지가 첫 답장으로 기록된 팔로업 행(잠금 없이 읽기). REPLY 문맥 제공자가 쓴다. */
     Optional<Followup> findByRoomIdAndReplyMessageId(long roomId, long replyMessageId);
