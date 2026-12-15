@@ -8,10 +8,13 @@
  */
 package com.teamplemate.conversation.service;
 
+import com.teamplemate.conversation.dto.BlockedTask;
 import com.teamplemate.conversation.entity.Followup;
 import com.teamplemate.conversation.entity.Message;
 import com.teamplemate.conversation.entity.MessageKind;
+import com.teamplemate.conversation.entity.ReplyClass;
 import com.teamplemate.conversation.entity.SenderKind;
+import com.teamplemate.conversation.entity.Visibility;
 import com.teamplemate.conversation.repository.FollowupRepository;
 import com.teamplemate.conversation.repository.MessageRepository;
 import com.teamplemate.shared.error.ApiException;
@@ -21,7 +24,10 @@ import com.teamplemate.task.service.TaskQueryService;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
@@ -99,6 +105,50 @@ public class FollowupService {
     public int countUnanswered(long roomId, LocalDate from, LocalDate before) {
         return followups.countByRoomIdAndReplyMessageIdIsNullAndLocalDateGreaterThanEqualAndLocalDateLessThan(
                 roomId, from, before);
+    }
+
+    /**
+     * 지금 막혀 있는 업무. 회의 안건 초안의 BLOCKED_TASK가 쓴다(A 도메인 회의 기능과 meeting이 호출).
+     * 조건은 모두 만족해야 한다.
+     *  - 그 업무의 가장 최근 응답(respondedAt이 가장 늦은 팔로업)의 분류가 BLOCKED
+     *  - 같은 방의 활성 업무이고 DONE·CANCELLED가 아님(task 도메인의 서비스가 정한다)
+     *  - 그 답장이 팀 공개(TEAM). 1:1(PRIVATE) 답장 본문은 팀 안건으로 새면 안 되므로 제외한다
+     * 예전에 BLOCKED였어도 최근 응답이 달라졌으면 이미 풀린 것이라 뺀다.
+     *
+     * @return 업무 ID 오름차순. 없으면 빈 목록
+     */
+    @Transactional(readOnly = true)
+    public List<BlockedTask> currentBlockedTasks(long roomId) {
+        // 활성이고 끝나지 않은 업무만 대상이다. 제목도 여기서 얻는다(다른 도메인 저장소는 직접 읽지 않는다)
+        Map<Long, String> titles = tasks.openTaskTitles(roomId);
+
+        // 최근 응답 순으로 읽으므로 업무마다 처음 만나는 팔로업이 가장 최근 응답이다
+        Map<Long, Followup> latestByTask = new LinkedHashMap<>();
+        for (Followup followup : followups
+                .findByRoomIdAndReplyMessageIdIsNotNullAndRespondedAtIsNotNullOrderByRespondedAtDescIdDesc(roomId)) {
+            if (titles.containsKey(followup.getTaskId())) {
+                latestByTask.putIfAbsent(followup.getTaskId(), followup);
+            }
+        }
+
+        // 최근 응답이 BLOCKED인 것만 남기고, 그 답장 메시지를 한 번에 읽는다
+        List<Followup> blocked = latestByTask.values().stream()
+                .filter(followup -> followup.getReplyClass() == ReplyClass.BLOCKED)
+                .toList();
+        Map<Long, Message> replies = new LinkedHashMap<>();
+        messages.findAllById(blocked.stream().map(Followup::getReplyMessageId).toList())
+                .forEach(message -> replies.put(message.getId(), message));
+
+        return blocked.stream()
+                .filter(followup -> {
+                    Message reply = replies.get(followup.getReplyMessageId());
+                    // 방과 공개 범위를 다시 확인한다: 다른 방·비공개 답장은 절대 내보내지 않는다
+                    return reply != null && reply.getRoomId() == roomId && reply.getVisibility() == Visibility.TEAM;
+                })
+                .map(followup -> new BlockedTask(followup.getTaskId(), titles.get(followup.getTaskId()),
+                        replies.get(followup.getReplyMessageId()).getBody()))
+                .sorted(Comparator.comparingLong(BlockedTask::taskId))
+                .toList();
     }
 
     // 다른 방의 할 일은 404(get), 이 방에 있어도 지금 그 사람이 하고 있는 일이 아니면 409

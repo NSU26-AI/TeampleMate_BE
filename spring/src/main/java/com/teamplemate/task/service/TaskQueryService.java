@@ -185,6 +185,13 @@ public class TaskQueryService {
                 .toList();
     }
 
+    /** 이 방의 끝나지 않은 활성 업무의 제목(업무 ID → 제목). 다른 도메인이 업무를 이름으로 보여 줄 때 쓴다. */
+    @Transactional(readOnly = true)
+    public Map<Long, String> openTaskTitles(long roomId) {
+        return tasks.findByRoomIdAndActiveTrueAndStatusNotInOrderById(roomId, CLOSED).stream()
+                .collect(Collectors.toMap(Task::getId, Task::getTitle));
+    }
+
     /** 이 방의 활성 업무 중 끝나지 않았고 마감이 now보다 앞선 것의 수. 지연 판정은 목록(A056)과 같은 정책을 쓴다. */
     @Transactional(readOnly = true)
     public int countOverdue(long roomId, Instant now) {

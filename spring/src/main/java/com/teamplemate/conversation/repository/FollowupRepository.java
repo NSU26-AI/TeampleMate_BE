@@ -31,4 +31,11 @@ public interface FollowupRepository extends JpaRepository<Followup, Long> {
     /** 이 답장 메시지가 첫 답장으로 기록된 팔로업 행을 잠그고 읽는다. 분류를 두 번 적용하지 않기 위해서다. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<Followup> findForUpdateByRoomIdAndReplyMessageId(long roomId, long replyMessageId);
+
+    /**
+     * 이 방에서 답장이 있는 팔로업을 최근 응답 순으로 읽는다(같은 시각이면 나중에 만든 것이 먼저).
+     * 업무마다 "가장 최근 응답"을 고르는 데 쓴다. 팔로업은 사람당 하루 1건이라 양이 많지 않다.
+     */
+    List<Followup> findByRoomIdAndReplyMessageIdIsNotNullAndRespondedAtIsNotNullOrderByRespondedAtDescIdDesc(
+            long roomId);
 }
