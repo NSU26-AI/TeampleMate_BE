@@ -125,6 +125,9 @@ class RecordingProcessApiTest {
         assertThat(job.meetingId).isEqualTo(meetingId);
         assertThat(jdbc.queryForObject("select recording_file_id from meetings where id = ?", Long.class, meetingId))
                 .isEqualTo(fileId);
+        assertThat(com.teamplemate.room.entity.Room.Phase.valueOf(
+                jdbc.queryForObject("select phase from rooms where id = ?", String.class, roomId)).ordinal())
+                .isGreaterThanOrEqualTo(com.teamplemate.room.entity.Room.Phase.PROCESSING.ordinal());
     }
 
     @Test

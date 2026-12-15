@@ -257,6 +257,8 @@ class MeetingEndToEndTest {
         assertThat(job.stages).containsExactly("CONVERT", "STT", "EXTRACT", "ASSIGN");
         assertThat(jdbc.queryForObject("select status from meetings where id = ?", String.class, meetingId))
                 .isEqualTo("COMPLETED");
+        assertThat(jdbc.queryForObject("select phase from rooms where id = ?", String.class, roomId))
+                .isEqualTo("IN_PROGRESS");
         // 확정 전에는 기억 색인이 없다(초안 결정이 검색에 새면 안 된다)
         assertThat(count("memory_chunks")).isZero();
 

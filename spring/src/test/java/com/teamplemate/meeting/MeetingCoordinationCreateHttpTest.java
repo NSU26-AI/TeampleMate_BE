@@ -62,6 +62,8 @@ class MeetingCoordinationCreateHttpTest {
             long meetingId = Long.parseLong(meeting.get("id").asString());
             assertThat(jdbc.queryForList("select member_id from meeting_participants where meeting_id = ? order by id",
                     Long.class, meetingId)).containsExactly(ownerMember, mateMember);
+            assertThat(jdbc.queryForObject("select phase from rooms where id = ?", String.class, room))
+                    .isEqualTo("SCHEDULING");
 
             var replay = post(http, path, owner, key, body);
             assertThat(replay.statusCode()).isEqualTo(201);

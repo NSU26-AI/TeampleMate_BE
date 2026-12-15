@@ -24,6 +24,8 @@ import com.teamplemate.meeting.repository.UtteranceRepository;
 import com.teamplemate.shared.error.ApiException;
 import com.teamplemate.shared.error.ErrorCode;
 import com.teamplemate.shared.port.RoomClockPort;
+import com.teamplemate.room.entity.Room;
+import com.teamplemate.room.port.RoomPhasePort;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -44,16 +46,18 @@ public class MinutesDraftWriter {
     private final DecisionRepository decisions;
     private final MeetingMinutesRepository minutes;
     private final RoomClockPort clock;
+    private final RoomPhasePort roomPhases;
 
     public MinutesDraftWriter(MeetingRepository meetings, MeetingSpeakerRepository speakers,
             UtteranceRepository utterances, DecisionRepository decisions, MeetingMinutesRepository minutes,
-            RoomClockPort clock) {
+            RoomClockPort clock, RoomPhasePort roomPhases) {
         this.meetings = meetings;
         this.speakers = speakers;
         this.utterances = utterances;
         this.decisions = decisions;
         this.minutes = minutes;
         this.clock = clock;
+        this.roomPhases = roomPhases;
     }
 
     /**
@@ -100,6 +104,7 @@ public class MinutesDraftWriter {
 
         minutes.save(MeetingMinutes.draft(meetingId, extracted.summary(), toCandidates(extracted.taskCandidates())));
         meeting.completeProcessing(clock.roomNow(roomId));
+        roomPhases.advanceTo(roomId, Room.Phase.IN_PROGRESS);
     }
 
     /**

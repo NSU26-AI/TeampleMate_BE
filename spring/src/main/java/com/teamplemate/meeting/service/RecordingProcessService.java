@@ -24,6 +24,8 @@ import com.teamplemate.shared.error.ApiException;
 import com.teamplemate.shared.error.ErrorCode;
 import com.teamplemate.shared.idempotency.IdempotencyService;
 import com.teamplemate.shared.idempotency.IdempotentResponse;
+import com.teamplemate.room.entity.Room;
+import com.teamplemate.room.port.RoomPhasePort;
 import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -52,10 +54,11 @@ public class RecordingProcessService {
     private final TransactionTemplate transaction;
     // 제출 실패 처리용. 호출 시점(afterCommit)의 트랜잭션과 분리된 새 트랜잭션을 연다
     private final TransactionTemplate requiresNew;
+    private final RoomPhasePort roomPhases;
 
     public RecordingProcessService(MeetingRepository meetings, MeetingParticipantRepository participants,
             MeetingMinutesRepository minutes, RecordingFilePort files, MeetingJobPort jobs, RecordingPipeline pipeline, IdempotencyService idempotency,
-            PlatformTransactionManager manager) {
+            PlatformTransactionManager manager, RoomPhasePort roomPhases) {
         this.meetings = meetings;
         this.participants = participants;
         this.minutes = minutes;
@@ -66,6 +69,7 @@ public class RecordingProcessService {
         this.transaction = new TransactionTemplate(manager);
         this.requiresNew = new TransactionTemplate(manager);
         this.requiresNew.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.roomPhases = roomPhases;
     }
 
     /**
@@ -106,6 +110,7 @@ public class RecordingProcessService {
         // 회의를 먼저 바꾸고 즉시 반영한다: 동시에 시작한 다른 요청이 있으면 버전 충돌이 여기서 나서 작업이 남지 않는다
         meeting.startProcessing(fileId);
         meetings.saveAndFlush(meeting);
+        roomPhases.advanceTo(roomId, Room.Phase.PROCESSING);
         long jobId = jobs.create(userId, roomId, meetingId);
 
         // 커밋 전에 제출하면 파이프라인이 아직 보이지 않는 PROCESSING 상태를 읽을 수 있다. 커밋 뒤에 제출한다

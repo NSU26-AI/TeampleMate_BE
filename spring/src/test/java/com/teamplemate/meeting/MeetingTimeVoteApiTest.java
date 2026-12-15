@@ -145,6 +145,9 @@ class MeetingTimeVoteApiTest {
         assertThat(meeting.get("endsAt")).isEqualTo("2026-12-17T06:30:00Z");
         assertThat(meeting.get("location")).isEqualTo("강의실 3, 3층");
         assertThat(meeting.get("version")).isEqualTo(4);
+        assertThat(com.teamplemate.room.entity.Room.Phase.valueOf(
+                jdbc.queryForObject("select phase from rooms where id = ?", String.class, roomId)).ordinal())
+                .isGreaterThanOrEqualTo(com.teamplemate.room.entity.Room.Phase.MEETING_SCHEDULED.ordinal());
         List<Map<String, Object>> agenda = (List<Map<String, Object>>) meeting.get("agendaItems");
         assertThat(agenda).extracting(a -> a.get("sourceKind")).containsExactly("MANUAL", "DEFERRED_DECISION",
                 "BLOCKED_TASK");

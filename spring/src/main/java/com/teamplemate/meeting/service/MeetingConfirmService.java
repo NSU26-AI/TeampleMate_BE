@@ -25,6 +25,8 @@ import com.teamplemate.shared.error.ErrorCode;
 import com.teamplemate.shared.idempotency.IdempotencyService;
 import com.teamplemate.shared.idempotency.IdempotentResponse;
 import com.teamplemate.shared.port.CurrentMemberPort.CurrentMember;
+import com.teamplemate.room.entity.Room;
+import com.teamplemate.room.port.RoomPhasePort;
 import java.util.ArrayList;
 import java.util.List;
 import org.springframework.stereotype.Service;
@@ -37,14 +39,17 @@ public class MeetingConfirmService {
     private final DecisionRepository decisions;
     private final BlockedTaskPort blockedTasks;
     private final IdempotencyService idempotency;
+    private final RoomPhasePort roomPhases;
 
     public MeetingConfirmService(MeetingRepository meetings, MeetingAgendaItemRepository items,
-            DecisionRepository decisions, BlockedTaskPort blockedTasks, IdempotencyService idempotency) {
+            DecisionRepository decisions, BlockedTaskPort blockedTasks, IdempotencyService idempotency,
+            RoomPhasePort roomPhases) {
         this.meetings = meetings;
         this.items = items;
         this.decisions = decisions;
         this.blockedTasks = blockedTasks;
         this.idempotency = idempotency;
+        this.roomPhases = roomPhases;
     }
 
     /**
@@ -75,6 +80,7 @@ public class MeetingConfirmService {
             throw new ApiException(ErrorCode.VERSION_CONFLICT);
         }
         meeting.confirm(blankToNull(request.location()));
+        roomPhases.advanceTo(roomId, Room.Phase.MEETING_SCHEDULED);
         meetings.flush();
 
         int position = items.findByMeetingIdOrderByPosition(meetingId).size();
