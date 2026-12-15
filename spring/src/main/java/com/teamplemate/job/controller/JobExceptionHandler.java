@@ -5,6 +5,7 @@ import com.teamplemate.shared.error.ApiException;
 import com.teamplemate.shared.error.AuthException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.MissingRequestValueException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -22,6 +23,11 @@ public class JobExceptionHandler {
     @ExceptionHandler(AuthException.class)
     ResponseEntity<ApiErrors.Body> auth(AuthException ex, HttpServletRequest request) {
         return errors.response(ex.status(), ex.code(), ex.getMessage(), request);
+    }
+
+    @ExceptionHandler(MissingRequestValueException.class)
+    ResponseEntity<ApiErrors.Body> missing(HttpServletRequest request) {
+        return errors.response(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "입력값을 확인해 주세요.", request);
     }
 
     @ExceptionHandler(Exception.class)

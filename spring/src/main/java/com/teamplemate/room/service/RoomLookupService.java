@@ -107,4 +107,13 @@ public class RoomLookupService {
                 .query(String.class)
                 .optional();
     }
+
+    /** @return 이 방의 활성 팀원 ID(ID 오름차순). 투표를 만들 때 유권자 스냅샷에 쓴다 */
+    @Transactional(readOnly = true)
+    public List<Long> activeMemberIds(long roomId) {
+        return jdbc.sql("SELECT id FROM room_members WHERE room_id = ? AND status = 'ACTIVE' ORDER BY id")
+                .param(roomId)
+                .query(Long.class)
+                .list();
+    }
 }

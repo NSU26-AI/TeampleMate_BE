@@ -14,7 +14,7 @@ import org.springframework.context.annotation.Primary;
 
 public class TestObjectStorage implements ObjectStoragePort {
     final Map<String, byte[]> objects = new ConcurrentHashMap<>();
-    final AtomicInteger puts = new AtomicInteger();
+    public final AtomicInteger puts = new AtomicInteger();
     final AtomicInteger opens = new AtomicInteger();
     final AtomicInteger closes = new AtomicInteger();
     volatile long lengthOverride = -1;
@@ -30,6 +30,9 @@ public class TestObjectStorage implements ObjectStoragePort {
         puts.incrementAndGet(); beforePut.run(); objects.put(key, content.clone()); afterPut.run();
     }
     @Override public void delete(String key) { deletes.incrementAndGet(); beforeDelete.run(); objects.remove(key); }
+    @Override public String presignGet(String key, java.time.Duration ttl) {
+        return "https://test-storage.invalid/" + key + "?X-Amz-Expires=" + ttl.toSeconds();
+    }
     @Override public StoredObject open(String key) {
         opens.incrementAndGet(); beforeOpen.run();
         byte[] bytes = objects.get(key);
@@ -38,7 +41,7 @@ public class TestObjectStorage implements ObjectStoragePort {
             @Override public void close() throws IOException { closes.incrementAndGet(); super.close(); }
         }, lengthOverride < 0 ? bytes.length : lengthOverride);
     }
-    void reset() {
+    public void reset() {
         objects.clear(); puts.set(0); deletes.set(0); opens.set(0); closes.set(0);
         lengthOverride = -1; beforeOpen = () -> { };
         beforeConfigure = () -> { }; beforePut = () -> { }; afterPut = () -> { }; beforeDelete = () -> { };

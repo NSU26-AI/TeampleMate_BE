@@ -2,18 +2,21 @@
  * 고충 처리 시각의 배치(실행 생성, 승인 만료, 실행 닫기, 승인분 재개)와 실행 문맥의 수용 기준을 고정하는
  * 통합 테스트(이슈 #51 작업 2).
  * 대상: ComplaintBatchScheduler, ComplaintBatchService.process, ComplaintClassificationService.classifyDue,
- *       ApprovalService.expireIfOverdue(process를 거쳐), ComplaintContextProvider(claim의 문맥을 거쳐).
- * 기준: task-2-brief, PRD F-13·F-20, ERD "익명 고충", API 명세 6절, CLAUDE.md 7절.
+ *       ApprovalService.expireIfOverdue(process를 거쳐), ComplaintContextProvider(claim의 문맥을 거쳐),
+ *       게시 실패 건의 직접 게시와 검토 실패 건의 재실행(이슈 #73).
+ * 기준: task-2-brief, 계획 2026-12-15-complaint-retry, PRD F-13·F-20, ERD "익명 고충", API 명세 6절, CLAUDE.md 7절.
  *
  * 막으려는 것:
  *  - 접수하자마자 게시 흐름이 시작되거나, 스케줄러가 돌 때마다 같은 고충의 실행이 늘어나는 일
  *  - 승인하지 않았거나 다음 처리 시각이 오지 않은 고충을 재개하는 일, 같은 승인을 두 번 재개하는 일
  *  - 고충 원문이 AI 문맥이나 로그에 섞이는 일
  *  - 고충 하나, 방 하나의 실패가 나머지 처리를 멈추는 일
+ *  - 검토나 게시가 한 번 실패한 고충이 영구히 멈추는 일, 반대로 진행 중인 실행에 재시도가 끼어드는 일
+ *  - 재시도 때문에 투표가 두 번 열리거나 같은 처리 시각에 AI를 반복 호출하는 일
  *
  * 준비 방식: 고충·메시지·제안·승인은 SQL로 넣는다(접수 시각 created_at을 정해야 한다). 실행은 AgentRunService로
  * 만든다. 자동 시작(auto-start)은 꺼져 있어 새 실행은 QUEUED로 남고, 재개만 비동기 워커가 돌린다.
- * A 도메인(방 시계, 방 설정, 활성 방, 이름)과 AI(분류, 실행)는 Fake다. 방 시각은 서울 2026-12-14 기준이다.
+ * A 도메인(방 시계, 방 설정, 활성 방, 이름, 투표 엔진)과 AI(분류, 실행)는 Fake다. 방 시각은 서울 2026-12-14 기준이다.
  *
  * 스케줄러를 켠 설정(scheduling-enabled=true)으로 빈을 만든다. 1분 주기의 자동 호출이 끼어들지 않도록
  * 활성 방 목록은 스케줄러를 확인하는 테스트에서만 채우고 끝나면 비운다.
@@ -32,15 +35,19 @@ import com.teamplemate.agentrun.port.FakeAgentRunnerPort;
 import com.teamplemate.agentrun.service.AgentRunService;
 import com.teamplemate.agentrun.service.HourlyRunScheduler;
 import com.teamplemate.agentrun.service.RunLaunch;
+import com.teamplemate.agentrun.service.RunOutcome;
 import com.teamplemate.agentrun.service.TriggerContextProvider;
 import com.teamplemate.agentrun.service.TriggerType;
 import com.teamplemate.complaint.entity.ComplaintCategory;
 import com.teamplemate.complaint.port.FakeComplaintClassifierPort;
 import com.teamplemate.complaint.port.FakeMemberNamePort;
 import com.teamplemate.complaint.port.FakeRoomSettingsPort;
+import com.teamplemate.complaint.port.FakeRuleVotePort;
 import com.teamplemate.complaint.service.ComplaintBatchScheduler;
 import com.teamplemate.complaint.service.ComplaintBatchService;
 import com.teamplemate.complaint.service.ComplaintClassificationService;
+import com.teamplemate.shared.error.ApiException;
+import com.teamplemate.shared.error.ErrorCode;
 import com.teamplemate.shared.port.FakeActiveRoomPort;
 import com.teamplemate.shared.port.FakeRoomClockPort;
 import java.lang.reflect.Method;
@@ -61,14 +68,18 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentMatchers;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
 import org.springframework.core.task.TaskRejectedException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -79,6 +90,16 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 @Import({PostgresTestConfig.class, BFakePortConfig.class})
 @ExtendWith(OutputCaptureExtension.class)
 class ComplaintBatchTest {
+
+    // 투표 엔진(A 도메인)은 Fake로 바꿔 끼운다. 직접 게시가 투표를 몇 번 열었는지 센다
+    @TestConfiguration(proxyBeanMethods = false)
+    static class VoteConfig {
+        @Bean
+        @Primary
+        FakeRuleVotePort fakeRuleVotePort() {
+            return new FakeRuleVotePort();
+        }
+    }
 
     private static final long ROOM = 1L;
     private static final long OTHER_ROOM = 2L;
@@ -109,6 +130,7 @@ class ComplaintBatchTest {
     private final FakeRoomSettingsPort settings;
     private final FakeActiveRoomPort activeRooms;
     private final FakeRoomClockPort clock;
+    private final FakeRuleVotePort votes;
 
     // 평소에는 실제 실행기 그대로 동작한다. 실행기 포화를 재개 한 건에만 만들 때 submit이 거절하도록 지정한다.
     // @Async 워커가 일을 맡길 때 부르는 것이 submit(Callable)이다(워커 빈은 @Async 프록시라 직접 가로챌 수 없다)
@@ -120,7 +142,7 @@ class ComplaintBatchTest {
             ComplaintClassificationService classification, AgentRunService runs,
             List<TriggerContextProvider> providers, FakeAgentRunnerPort runner,
             FakeComplaintClassifierPort classifier, FakeMemberNamePort memberNames, FakeRoomSettingsPort settings,
-            FakeActiveRoomPort activeRooms, FakeRoomClockPort clock) {
+            FakeActiveRoomPort activeRooms, FakeRoomClockPort clock, FakeRuleVotePort votes) {
         this.jdbc = jdbc;
         this.batch = batch;
         this.scheduler = scheduler;
@@ -133,6 +155,7 @@ class ComplaintBatchTest {
         this.settings = settings;
         this.activeRooms = activeRooms;
         this.clock = clock;
+        this.votes = votes;
     }
 
     @BeforeEach
@@ -147,6 +170,7 @@ class ComplaintBatchTest {
         memberNames.clear();
         settings.clear();
         clock.clear();
+        votes.clear();
         for (long roomId : new long[] {ROOM, OTHER_ROOM}) {
             now(roomId, "2026-12-14T10:00:00");
             clock.setRoomZone(roomId, SEOUL);
@@ -660,6 +684,305 @@ class ComplaintBatchTest {
     }
 
     // ---------------------------------------------------------------------------
+    // 게시 실패 건 직접 게시(이슈 #73 Task 1)
+    // 승인 뒤 재개한 실행이 게시하지 못하고 끝나면 재개할 실행이 없다. 배치가 LLM 없이 직접 게시해야 한다
+    // ---------------------------------------------------------------------------
+
+    @ParameterizedTest
+    @EnumSource(value = RunOutcome.class, names = {"COMPLETED", "ERROR", "TOOL_BUDGET_EXCEEDED"})
+    @DisplayName("실패로 끝난 실행의 승인 건은 배치가 게시한다(성공·실패·한도 초과로 끝난 실행, 두 번 돌려도 투표 1개)")
+    void 실패로_끝난_실행의_승인_건은_배치가_게시한다(RunOutcome outcome) {
+        Waiting waiting = approved(ME, "2026-12-14T15:00:00");
+        passReview(waiting);
+        endResumedRun(waiting.runId(), outcome);
+
+        // 승인 뒤의 처리 시각 전에는 직접 게시도 하지 않는다
+        now(ROOM, "2026-12-14T20:59:59");
+        batch.process(ROOM);
+        assertThat(votes.calls()).isEmpty();
+        assertThat(complaintStatus(waiting.complaintId())).isEqualTo("APPROVED");
+
+        now(ROOM, "2026-12-14T21:00:00");
+        batch.process(ROOM);
+        batch.process(ROOM);
+
+        assertThat(complaintStatus(waiting.complaintId())).isEqualTo("PUBLISHED");
+        assertThat(proposalStatus(waiting.proposalId())).isEqualTo("PUBLISHED");
+        assertThat(votes.calls()).extracting(FakeRuleVotePort.Call::ruleProposalId)
+                .containsExactly(waiting.proposalId());
+        assertThat(count("messages where kind = 'VOTE'")).isOne();
+        // LLM을 부르지 않고, 새 실행도 만들지 않는다
+        assertQuietlyNoResume();
+        assertThat(runner.launches()).isEmpty();
+        assertThat(count("agent_runs")).isOne();
+    }
+
+    @Test
+    @DisplayName("게시가 또 실패하면 APPROVED로 남고 다음 주기에 다시 시도하며, 다른 고충 처리를 막지 않는다")
+    void 게시가_또_실패하면_APPROVED로_남고_다음_주기에_다시_시도한다(CapturedOutput output) {
+        Waiting broken = approved(ME, "2026-12-14T15:00:00");
+        passReview(broken);
+        endResumedRun(broken.runId(), RunOutcome.ERROR);
+        // 뒤에 있는 승인 건(멈춘 실행)은 앞의 게시 실패와 상관없이 재개해야 한다
+        Waiting next = approved(MATE, "2026-12-14T16:00:00");
+        votes.failWith(new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE));
+        now(ROOM, "2026-12-14T21:00:00");
+
+        assertThatCode(() -> batch.process(ROOM)).doesNotThrowAnyException();
+
+        await().atMost(WAIT).untilAsserted(() -> assertThat(runStatus(next.runId())).isEqualTo("SUCCEEDED"));
+        assertThat(votes.calls()).extracting(FakeRuleVotePort.Call::ruleProposalId)
+                .containsExactly(broken.proposalId());
+        assertThat(complaintStatus(broken.complaintId())).isEqualTo("APPROVED");
+        assertThat(proposalStatus(broken.proposalId())).isEqualTo("APPROVED");
+        assertThat(count("messages where kind = 'VOTE'")).isZero();
+        assertThat(output.getAll())
+                .contains("complaintId=" + broken.complaintId(), "ApiException")
+                .doesNotContain(RAW_MARKER);
+
+        // 다음 주기에도 다시 시도한다
+        batch.process(ROOM);
+        assertThat(votes.calls()).filteredOn(call -> call.ruleProposalId() == broken.proposalId()).hasSize(2);
+        assertThat(complaintStatus(broken.complaintId())).isEqualTo("APPROVED");
+
+        // 투표 엔진이 돌아오면 게시된다
+        votes.clear();
+        batch.process(ROOM);
+        assertThat(complaintStatus(broken.complaintId())).isEqualTo("PUBLISHED");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"QUEUED", "RUNNING"})
+    @DisplayName("실행 중(QUEUED, RUNNING)인 승인 건은 직접 게시하지 않는다")
+    void 실행_중인_승인_건은_직접_게시하지_않는다(String runState) {
+        Waiting waiting = approved(ME, "2026-12-14T15:00:00");
+        passReview(waiting);
+        jdbc.update("update agent_runs set status = ? where id = ?", runState, waiting.runId());
+        now(ROOM, "2026-12-14T21:00:00");
+
+        batch.process(ROOM);
+
+        assertThat(votes.calls()).isEmpty();
+        assertThat(complaintStatus(waiting.complaintId())).isEqualTo("APPROVED");
+        assertThat(proposalStatus(waiting.proposalId())).isEqualTo("APPROVED");
+    }
+
+    // 직접 게시가 도구 게시(A104)의 검사를 건너뛰는 지름길이 되면 안 된다(CLAUDE.md 7절)
+    @ParameterizedTest
+    @ValueSource(strings = {"NO_REVIEW", "REVIEW_NOT_PASSED", "NO_APPROVAL", "MEMBER_NAME"})
+    @DisplayName("직접 게시도 검토 통과·제보자 승인·팀원 이름 검사를 통과하지 못하면 게시하지 않는다")
+    void 직접_게시도_게시_검사를_통과해야_한다(String violation) {
+        Waiting waiting = approved(ME, "2026-12-14T15:00:00");
+        passReview(waiting);
+        endResumedRun(waiting.runId(), RunOutcome.ERROR);
+        switch (violation) {
+            case "NO_REVIEW" -> jdbc.update("delete from proposal_reviews");
+            case "REVIEW_NOT_PASSED" -> jdbc.update("update proposal_reviews set passed = false");
+            // 해시가 다른 승인은 다른 내용에 대한 동의다
+            case "NO_APPROVAL" -> jdbc.update("update proposal_approvals set content_hash = ?", "b".repeat(64));
+            // 제안 문구('시험용 규칙 문구')에 들어 있는 낱말을 팀원 이름으로 둔다
+            default -> memberNames.setNames(ROOM, List.of("규칙"));
+        }
+        now(ROOM, "2026-12-14T21:00:00");
+
+        batch.process(ROOM);
+
+        assertThat(votes.calls()).isEmpty();
+        assertThat(complaintStatus(waiting.complaintId())).isNotEqualTo("PUBLISHED");
+        assertThat(count("messages where kind = 'VOTE'")).isZero();
+    }
+
+    // ---------------------------------------------------------------------------
+    // 검토 실패 건 재실행(이슈 #73 Task 2)
+    // 검토가 429 등으로 실패하고 실행이 끝나면 고충은 REVIEWING에 남는다. 다음 처리 시각에 새 실행을 만든다
+    // ---------------------------------------------------------------------------
+
+    @ParameterizedTest
+    @CsvSource({"DRAFT, ERROR", "DRAFT, COMPLETED", "DRAFT, TOOL_BUDGET_EXCEEDED", "REVIEW_FAILED, ERROR"})
+    @DisplayName("검토가 실패한 고충은 다음 처리 시각에 새 실행을 만든다(제보자 소유 PRIVATE, 처리 시각당 1개)")
+    void 검토가_실패한_고충은_다음_처리_시각에_새_실행을_만든다(String proposalStatus, RunOutcome outcome) {
+        Waiting stuck = stuckReview(ME, proposalStatus, "2026-12-14T15:00:00", outcome);
+        String original = "complaint-" + stuck.complaintId();
+        now(ROOM, "2026-12-14T21:00:00");
+
+        batch.process(ROOM);
+
+        String retry = retryKey(stuck.complaintId(), "2026-12-14T21:00:00");
+        assertThat(runKeys()).containsExactly(original, retry);
+        assertThat(runRows().getLast()).isEqualTo(Map.of("room_id", ROOM, "trigger_kind", "COMPLAINT_BATCH",
+                "trigger_key", retry, "visibility", "PRIVATE", "private_member_id", ME));
+
+        // 두 번 돌려도 늘지 않고, QUEUED로 남은 재시도 실행은 다시 제출한다(실행기 포화 대비)
+        batch.process(ROOM);
+        assertThat(runKeys()).containsExactly(original, retry);
+        await().atMost(WAIT).untilAsserted(() -> assertThat(runner.launches()).hasSize(1));
+        awaitExecutorIdle();
+        batch.process(ROOM);
+        assertThat(runKeys()).containsExactly(original, retry);
+
+        // 초안이 그대로면 다음 날 처리 시각에 한 번 더 시도한다
+        now(ROOM, "2026-12-15T21:00:00");
+        batch.process(ROOM);
+        assertThat(runKeys()).containsExactly(original, retry,
+                retryKey(stuck.complaintId(), "2026-12-15T21:00:00"));
+    }
+
+    // 처리 시각 직후에 실패한 검토를 곧바로 다시 돌리면 429가 1분마다 반복된다
+    @ParameterizedTest
+    @ValueSource(strings = {"2026-12-14T21:00:00", "2026-12-14T21:03:00"})
+    @DisplayName("초안을 쓴 처리 시각에는 재시도하지 않고 다음 처리 시각에 재시도한다")
+    void 같은_처리_시각에는_재시도하지_않는다(String draftedAt) {
+        Waiting stuck = stuckReview(ME, "DRAFT", draftedAt, RunOutcome.ERROR);
+        String original = "complaint-" + stuck.complaintId();
+
+        now(ROOM, "2026-12-14T21:05:00");
+        batch.process(ROOM);
+        now(ROOM, "2026-12-15T20:59:59");
+        batch.process(ROOM);
+        assertThat(runKeys()).containsExactly(original);
+
+        now(ROOM, "2026-12-15T21:00:00");
+        batch.process(ROOM);
+        assertThat(runKeys()).containsExactly(original, retryKey(stuck.complaintId(), "2026-12-15T21:00:00"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"QUEUED", "RUNNING", "INTERRUPTED"})
+    @DisplayName("초안을 쓴 실행이 진행 중(QUEUED, RUNNING, INTERRUPTED)이면 재시도하지 않는다")
+    void 초안_실행이_진행_중이면_재시도하지_않는다(String runState) {
+        Waiting stuck = stuckReview(ME, "DRAFT", "2026-12-14T15:00:00", RunOutcome.ERROR);
+        jdbc.update("update agent_runs set status = ?, ended_at = null where id = ?", runState, stuck.runId());
+        now(ROOM, "2026-12-14T21:00:00");
+
+        batch.process(ROOM);
+
+        assertThat(runKeys()).containsExactly("complaint-" + stuck.complaintId());
+    }
+
+    // 처리 시각마다 새 키를 만들면, 앞 재시도 실행이 아직 끝나지 않았을 때 같은 고충을 두 실행이 함께 다룬다
+    @ParameterizedTest
+    @ValueSource(strings = {"QUEUED", "RUNNING"})
+    @DisplayName("이전 재시도 실행이 남아 있으면(QUEUED, RUNNING) 다음 처리 시각에도 새로 만들지 않는다")
+    void 이전_재시도_실행이_남아_있으면_새로_만들지_않는다(String runState) {
+        Waiting stuck = stuckReview(ME, "DRAFT", "2026-12-14T15:00:00", RunOutcome.ERROR);
+        String original = "complaint-" + stuck.complaintId();
+        // 번호가 앞자리를 공유하는 다른 고충(1과 10)의 재시도 실행은 이 고충의 재시도를 막지 않는다
+        String other = "complaint-" + stuck.complaintId() + "0-retry-1";
+        runs.startPrivate(ROOM, TriggerType.COMPLAINT_BATCH, other, ME);
+        now(ROOM, "2026-12-14T21:00:00");
+        batch.process(ROOM);
+        String retry = retryKey(stuck.complaintId(), "2026-12-14T21:00:00");
+        assertThat(runKeys()).containsExactly(original, other, retry);
+        if ("RUNNING".equals(runState)) {
+            runs.claim(jdbc.queryForObject("select id from agent_runs where trigger_key = ?", Long.class, retry))
+                    .orElseThrow();
+        }
+
+        now(ROOM, "2026-12-15T21:00:00");
+        batch.process(ROOM);
+
+        assertThat(runKeys()).containsExactly(original, other, retry);
+        // QUEUED로 남은 것은 다시 제출하고, RUNNING은 건드리지 않는다
+        if ("QUEUED".equals(runState)) {
+            await().atMost(WAIT).untilAsserted(() -> assertThat(runner.launches()).hasSize(1));
+        } else {
+            awaitExecutorIdle();
+            assertThat(runner.launches()).isEmpty();
+        }
+    }
+
+    // AI 서버는 COMPLAINT_BATCH의 threadId가 context.complaintId의 고충 thread가 아니면 요청을 거절한다
+    @Test
+    @DisplayName("재시도 실행의 threadId는 처음 실행과 같은 고충별 thread다")
+    void 재시도_실행의_threadId는_고충별이다() {
+        long id = classified(ROOM, ME, "2026-12-13T10:00:00");
+        long retry = runs.startPrivate(ROOM, TriggerType.COMPLAINT_BATCH, "complaint-" + id + "-retry-1", ME);
+
+        assertThat(runs.claim(retry).orElseThrow().threadId())
+                .isEqualTo("room:" + ROOM + ":private:" + ME + ":complaint:" + id);
+    }
+
+    // HELD는 재작성 한도(최대 2회)를 다 쓴 것이고, 검토를 통과한 건의 승인 요청 실패는 이번 범위가 아니다
+    @ParameterizedTest
+    @ValueSource(strings = {"HELD", "REVIEW_PASSED"})
+    @DisplayName("보류됐거나 검토를 통과한 제안의 고충은 검토를 재시도하지 않는다")
+    void 보류됐거나_통과한_제안은_재시도하지_않는다(String proposalStatus) {
+        Waiting stuck = stuckReview(ME, proposalStatus, "2026-12-14T15:00:00", RunOutcome.ERROR);
+        now(ROOM, "2026-12-14T21:00:00");
+
+        batch.process(ROOM);
+
+        assertThat(runKeys()).containsExactly("complaint-" + stuck.complaintId());
+    }
+
+    @Test
+    @DisplayName("재시도 실행은 고충 문맥(번호, 유형, 요약)을 받고 원문은 받지 않는다")
+    void 재시도_실행은_고충_문맥을_받는다() {
+        Waiting stuck = stuckReview(ME, "DRAFT", "2026-12-14T15:00:00", RunOutcome.ERROR);
+        now(ROOM, "2026-12-14T21:00:00");
+        batch.process(ROOM);
+        assertThat(runKeys()).contains(retryKey(stuck.complaintId(), "2026-12-14T21:00:00"));
+
+        RunLaunch launch = runs.claim(jdbc.queryForObject("select id from agent_runs where trigger_key = ?",
+                Long.class, retryKey(stuck.complaintId(), "2026-12-14T21:00:00"))).orElseThrow();
+
+        assertThat(launch.context()).containsOnlyKeys("nowAt", "complaintId", "category", "summary")
+                .containsEntry("complaintId", String.valueOf(stuck.complaintId()))
+                .containsEntry("category", "DELAY")
+                .containsEntry("summary", SUMMARY);
+        assertNoRaw(launch.context());
+    }
+
+    // ---------------------------------------------------------------------------
+    // 초안 작성 전에 실패한 건 재실행(이슈 #73 Task 3)
+    // 첫 실행이 초안을 쓰기 전에 429 등으로 끝나면 고충은 RECEIVED에 남고, 같은 키의 실행은 다시 돌지 않는다
+    // ---------------------------------------------------------------------------
+
+    @ParameterizedTest
+    @EnumSource(value = RunOutcome.class, names = {"COMPLETED", "ERROR", "TOOL_BUDGET_EXCEEDED"})
+    @DisplayName("초안 전에 실패한 고충은 다음 처리 시각에 다시 실행한다(두 번 돌려도 1개)")
+    void 초안_전에_실패한_고충은_다음_처리_시각에_다시_실행한다(RunOutcome outcome) {
+        long id = classified(ROOM, ME, "2026-12-13T10:00:00");
+        endedFirstRun(id, "2026-12-14T15:00:00", outcome);
+        String original = "complaint-" + id;
+        now(ROOM, "2026-12-14T21:00:00");
+
+        batch.process(ROOM);
+
+        String retry = retryKey(id, "2026-12-14T21:00:00");
+        assertThat(runKeys()).containsExactly(original, retry);
+        assertThat(runRows().getLast()).isEqualTo(Map.of("room_id", ROOM, "trigger_kind", "COMPLAINT_BATCH",
+                "trigger_key", retry, "visibility", "PRIVATE", "private_member_id", ME));
+
+        // QUEUED로 남은 재시도 실행은 다시 제출할 뿐 새로 만들지 않는다
+        batch.process(ROOM);
+        assertThat(runKeys()).containsExactly(original, retry);
+        await().atMost(WAIT).untilAsserted(() -> assertThat(runner.launches()).hasSize(1));
+        awaitExecutorIdle();
+        batch.process(ROOM);
+        assertThat(runKeys()).containsExactly(original, retry);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"2026-12-14T21:00:00", "2026-12-14T21:03:00"})
+    @DisplayName("초안 전에 실패해도 같은 처리 시각에는 재시도하지 않고 다음 처리 시각에 재시도한다")
+    void 초안_전에_실패해도_같은_처리_시각에는_재시도하지_않는다(String endedAt) {
+        long id = classified(ROOM, ME, "2026-12-13T10:00:00");
+        endedFirstRun(id, endedAt, RunOutcome.ERROR);
+        String original = "complaint-" + id;
+
+        now(ROOM, "2026-12-14T21:05:00");
+        batch.process(ROOM);
+        now(ROOM, "2026-12-15T20:59:59");
+        batch.process(ROOM);
+        assertThat(runKeys()).containsExactly(original);
+
+        now(ROOM, "2026-12-15T21:00:00");
+        batch.process(ROOM);
+        assertThat(runKeys()).containsExactly(original, retryKey(id, "2026-12-15T21:00:00"));
+    }
+
+    // ---------------------------------------------------------------------------
     // 스케줄러
     // ---------------------------------------------------------------------------
 
@@ -774,6 +1097,53 @@ class ComplaintBatchTest {
 
     private Waiting approved(long reporter, String respondedAt) {
         return waiting(reporter, "APPROVED", "APPROVED", "2026-12-15T12:00:00", respondedAt);
+    }
+
+    // 검토 통과 기록을 남긴다. 직접 게시(A104와 같은 검사)는 이 기록이 있어야 한다
+    private void passReview(Waiting waiting) {
+        jdbc.update("insert into proposal_reviews (proposal_id, proposal_version, content_hash, attempt, passed, "
+                + "failure_reasons, review_run_key, created_at, updated_at) "
+                + "values (?, 1, ?, 0, true, '[]'::jsonb, ?, now(), now())",
+                waiting.proposalId(), HASH, "review-" + waiting.proposalId());
+    }
+
+    // 승인 뒤 재개한 실행이 게시하지 못하고 끝난 상황을 실제 상태 전이로 만든다
+    private void endResumedRun(long runId, RunOutcome outcome) {
+        runs.claimResume(runId).orElseThrow();
+        runs.finish(runId, outcome);
+    }
+
+    // 초안을 쓴 실행은 끝났는데 고충이 REVIEWING에 남은 상황(검토 A107이 실패했거나 재작성 전에 끝남)
+    private Waiting stuckReview(long reporter, String proposalStatus, String draftedAt, RunOutcome outcome) {
+        long complaintId = classified(ROOM, reporter, "2026-12-13T10:00:00");
+        long runId = runs.startPrivate(ROOM, TriggerType.COMPLAINT_BATCH, "complaint-" + complaintId, reporter);
+        runs.claim(runId).orElseThrow();
+        runs.finish(runId, outcome);
+        long proposalId = jdbc.queryForObject("insert into rule_proposals (room_id, source, complaint_id, "
+                + "agent_run_id, version, text, options, content_hash, status, evidence_snapshot, drafted_at, "
+                + "created_at, updated_at) values (?, 'COMPLAINT', ?, ?, 1, '시험용 규칙 문구', "
+                + "'[\"찬성\",\"반대\"]'::jsonb, ?, ?, '{}'::jsonb, ?, now(), now()) returning id",
+                Long.class, ROOM, complaintId, runId, HASH, proposalStatus, timestamp(draftedAt));
+        jdbc.update("update complaints set status = 'REVIEWING', rule_proposal_id = ? where id = ?", proposalId,
+                complaintId);
+        return new Waiting(complaintId, proposalId, runId);
+    }
+
+    // 고충의 첫 실행이 초안을 쓰지 않고 주어진 시각에 끝난 상황. 종료 시각은 방 시계로 적힌다
+    private void endedFirstRun(long complaintId, String endedAt, RunOutcome outcome) {
+        now(ROOM, endedAt);
+        long runId = runs.startPrivate(ROOM, TriggerType.COMPLAINT_BATCH, "complaint-" + complaintId, ME);
+        runs.claim(runId).orElseThrow();
+        runs.finish(runId, outcome);
+    }
+
+    // 재시도 실행의 키: complaint-{id}-retry-{처리 시각의 epoch 초}
+    private static String retryKey(long complaintId, String cutoff) {
+        return "complaint-" + complaintId + "-retry-" + at(cutoff).getEpochSecond();
+    }
+
+    private String proposalStatus(long proposalId) {
+        return jdbc.queryForObject("select status from rule_proposals where id = ?", String.class, proposalId);
     }
 
     // 스케줄러의 메서드 이름은 정해진 것이 없어, @Scheduled가 붙은 메서드를 스케줄러처럼 직접 부른다

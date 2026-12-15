@@ -30,6 +30,7 @@ public enum ErrorCode {
     VERSION_CONFLICT(HttpStatus.CONFLICT, "다른 곳에서 먼저 변경했습니다. 새로 불러온 뒤 다시 시도해 주세요."),
     INVALID_STATE(HttpStatus.CONFLICT, "지금 상태에서는 할 수 없는 작업입니다."),
     NICKNAME_TAKEN(HttpStatus.CONFLICT, "이미 사용 중인 방 닉네임입니다."),
+    TIMETABLE_REQUIRED(HttpStatus.CONFLICT, "확정 시간표를 먼저 등록해 주세요."),
     IDEMPOTENCY_KEY_REUSED(HttpStatus.CONFLICT, "같은 멱등 키를 다른 요청에 사용할 수 없습니다."),
     REQUEST_IN_PROGRESS(HttpStatus.CONFLICT, "같은 요청을 처리 중입니다. 잠시 후 다시 시도해 주세요."),
     APPROVAL_VERSION_MISMATCH(HttpStatus.CONFLICT, "승인하려는 초안이 최신 버전이 아닙니다."),
@@ -42,6 +43,10 @@ public enum ErrorCode {
 
     FILE_TOO_LARGE(HttpStatus.CONTENT_TOO_LARGE, "파일 크기 제한을 초과했습니다."),
     UNSUPPORTED_FILE_TYPE(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "지원하지 않는 파일 형식입니다."),
+
+    // 422: 요청은 올바르지만 내용을 처리할 수 없다(명세 1절: 확인·직접 입력으로 안내). 회의 녹음 정리가 쓴다
+    NO_VALID_CONTENT(HttpStatus.UNPROCESSABLE_CONTENT, "처리할 수 있는 내용이 없습니다. 내용을 직접 입력해 주세요."),
+    EXTRACTION_FAILED(HttpStatus.UNPROCESSABLE_CONTENT, "내용을 정리하지 못했습니다. 확인 후 직접 입력해 주세요."),
 
     // 5xx: 서버나 외부 의존성의 문제
     INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "서버에서 오류가 발생했습니다."),

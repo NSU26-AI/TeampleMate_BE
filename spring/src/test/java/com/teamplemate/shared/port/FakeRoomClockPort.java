@@ -12,13 +12,21 @@ import java.util.Map;
 public final class FakeRoomClockPort implements RoomClockPort {
 
     private final Map<Long, Instant> nows = new HashMap<>();
+    private final Map<Long, java.time.Duration> steps = new HashMap<>();
     private final Map<Long, ZoneId> zones = new HashMap<>();
     // 동시 호출 테스트(ToolBudgetTest)에서 여러 스레드가 함께 기록하므로 스레드에 안전한 목록을 쓴다
     private final List<Long> nowCalls = Collections.synchronizedList(new ArrayList<>());
     private final List<Long> zoneCalls = Collections.synchronizedList(new ArrayList<>());
 
-    public void setRoomNow(long roomId, Instant now) {
+    public synchronized void setRoomNow(long roomId, Instant now) {
         nows.put(roomId, now);
+        steps.remove(roomId);
+    }
+
+    /** 동시성 테스트용. roomNow를 부를 때마다 시각이 step씩 늘어, 스레드마다 다른 시각을 받게 한다. */
+    public synchronized void setRoomNowStep(long roomId, Instant first, java.time.Duration step) {
+        nows.put(roomId, first);
+        steps.put(roomId, step);
     }
 
     public void setRoomZone(long roomId, ZoneId zone) {
@@ -26,9 +34,14 @@ public final class FakeRoomClockPort implements RoomClockPort {
     }
 
     @Override
-    public Instant roomNow(long roomId) {
+    public synchronized Instant roomNow(long roomId) {
         nowCalls.add(roomId);
-        return required(nows, roomId);
+        Instant now = required(nows, roomId);
+        java.time.Duration step = steps.get(roomId);
+        if (step != null) {
+            nows.put(roomId, now.plus(step));
+        }
+        return now;
     }
 
     @Override
@@ -57,6 +70,7 @@ public final class FakeRoomClockPort implements RoomClockPort {
     /** 넣은 값과 호출 기록을 모두 지운다. 컨텍스트를 함께 쓰는 테스트가 앞 테스트의 영향을 받지 않게 한다. */
     public void clear() {
         nows.clear();
+        steps.clear();
         zones.clear();
         nowCalls.clear();
         zoneCalls.clear();

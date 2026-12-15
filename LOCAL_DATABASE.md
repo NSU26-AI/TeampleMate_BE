@@ -81,6 +81,10 @@ docker compose exec postgres sh -c \
 
 기본값은 `false`다. 공유한 SQL을 수정해 체크섬 오류를 없애거나, `repair`·`baseline`·DB 초기화로 우회하지 않는다. 이미 공유·적용한 파일은 보존하고 새 변경 파일을 추가한다. 기존 DB에 Flyway 이력 없이 테이블을 수동 생성했다면 자동 적용을 멈추고 차이를 먼저 확인한다.
 
+## 시간표·방 설정 브랜치의 이전 버전을 적용한 DB
+
+미병합 브랜치의 시간표(1120), 일정(1140), 방 계획 재계산(1710) SQL은 공통 이력 뒤로 옮겨 각각 1943, 1944, 1945 버전이 됐다. 이미 해당 이전 파일을 로컬 DB에 적용했다면 먼저 DB를 백업하고 Flyway 이력을 확인한다. 기존 데이터를 보존하면서 새 이력을 맞추는 방법은 팀과 확인한다. 별도 빈 로컬 DB를 준비하면 기존 DB를 지우지 않고 새 이력을 검증할 수 있다. 이력에 이전 버전이 남은 DB에서 자동으로 repair나 초기화를 실행하지 않는다.
+
 ## API와 테스트
 
 DB 준비가 끝나면 카카오·JWT 설정을 채우고 [Spring 실행 안내](spring/README.md)에 따라 API를 실행한다. 포트를 바꾼 경우 AI의 `DATABASE_URL`도 같은 DB를 가리키도록 맞춘다.
@@ -93,3 +97,16 @@ DB 준비가 끝나면 카카오·JWT 설정을 채우고 [Spring 실행 안내]
 ```
 
 테스트는 개발용 Compose DB와 분리한다. 인증 통합 테스트의 `TEST_DATABASE_URL`은 데이터를 비우므로 `oauth_test`라는 전용 DB만 허용한다.
+
+## 데모 방 지정
+
+데모 운영자는 DB 연결 환경변수 `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`를 설정한 셸에서 방 ID와 상태를 명시한다. 대상 DB에 방이 있어야 한다. 공개 API로 지정할 수 없다.
+
+```bash
+cd spring
+./gradlew demoRoom -PdemoRoomId=123 -PdemoEnabled=true
+```
+
+해제하려면 같은 ID에 `-PdemoEnabled=false`를 사용한다. 지정하면 가상 시각을 DB 현재 시각으로 시작한다. 반복 지정은 이동한 시각과 버전을 유지한다. 해제하면 가상 시각을 지우고 방 버전을 올린다. 해제 후 다시 지정하면 새 시각으로 시작한다.
+
+A089를 사용하려면 서버에 `TEAMPLEMATE_DEMO_ENABLED=true`를 설정한다. 기본값은 false다. `./gradlew test --tests com.teamplemate.agentrun.DemoAdvanceApiTest`에서 PostgreSQL 지정·해제와 시간 이동을 검증한다.

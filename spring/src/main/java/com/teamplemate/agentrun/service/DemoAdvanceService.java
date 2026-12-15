@@ -3,7 +3,7 @@
  *
  * 누가 부르나: DemoAdvanceController.
  * 무엇을 부르나: CurrentMemberPort(방장 확인), DemoClockPort(데모 여부·시각 이동), RoomClockPort·RoomSettingsPort(현재 시각·시간대·배치 시각),
- *              DemoStops(정거장), AgentRunService(정기 점검 실행 생성), ComplaintBatchService(고충 배치), IdempotencyService(멱등).
+ *              DemoStops(정거장), AgentRunService(정기 점검 실행 생성), ComplaintBatchService(고충 배치), IdempotencyService(멱등), VoteCloser(투표 마감).
  *
  * 순서(검증 순서도 이 순서다): 방장 확인(403) -> 데모 방 확인(404) -> days 검증(400) -> 멱등 실행.
  * 멱등 콜백 안에서는 DB 변경만 한다(시각 이동, 정기 점검 실행 생성). 이유: IdempotencyService는 콜백과 응답 저장을 한
@@ -25,6 +25,7 @@ import com.teamplemate.shared.idempotency.IdempotentResponse;
 import com.teamplemate.shared.port.CurrentMemberPort;
 import com.teamplemate.shared.port.DemoClockPort;
 import com.teamplemate.shared.port.RoomClockPort;
+import com.teamplemate.vote.service.VoteCloser;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
@@ -51,11 +52,12 @@ public class DemoAdvanceService {
     private final RoomSettingsPort settings;
     private final AgentRunService runs;
     private final ComplaintBatchService batch;
+    private final VoteCloser voteCloser;
     private final IdempotencyService idempotency;
 
     public DemoAdvanceService(CurrentMemberPort currentMember, DemoClockPort demoClock, RoomClockPort clock,
             RoomSettingsPort settings, AgentRunService runs, ComplaintBatchService batch,
-            IdempotencyService idempotency) {
+            IdempotencyService idempotency, VoteCloser voteCloser) {
         this.currentMember = currentMember;
         this.demoClock = demoClock;
         this.clock = clock;
@@ -63,6 +65,7 @@ public class DemoAdvanceService {
         this.runs = runs;
         this.batch = batch;
         this.idempotency = idempotency;
+        this.voteCloser = voteCloser;
     }
 
     /**
@@ -113,6 +116,12 @@ public class DemoAdvanceService {
                     // 한 정거장의 실패가 시각 이동과 다른 정거장을 막지 않는다. 메시지에 민감한 글이 섞일 수 있어 클래스만 남긴다
                     log.warn("데모 이동 고충 배치 실패: roomId={}, 예외={}", roomId, e.getClass().getName());
                 }
+            }
+            // 옮긴 시각으로 마감이 지난 투표를 닫고 적용한다. 고충 배치 뒤라 그때 게시한 투표는 아직 열려 있다
+            try {
+                voteCloser.process(roomId);
+            } catch (RuntimeException e) {
+                log.warn("데모 이동 투표 마감 실패: roomId={}, 예외={}", roomId, e.getClass().getName());
             }
         }
         return response;
