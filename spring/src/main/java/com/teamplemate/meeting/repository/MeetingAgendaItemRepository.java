@@ -11,6 +11,8 @@ public interface MeetingAgendaItemRepository extends JpaRepository<MeetingAgenda
 
     List<MeetingAgendaItem> findByMeetingIdOrderByPosition(long meetingId);
 
+    List<MeetingAgendaItem> findByMeetingIdInOrderByMeetingIdAscPositionAscIdAsc(java.util.Collection<Long> meetingIds);
+
     /** 안건 전체 교체용. 바로 실행되는 벌크 삭제라, 뒤이은 INSERT보다 먼저 DB에 반영된다. */
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("delete from MeetingAgendaItem i where i.meetingId = :meetingId")
