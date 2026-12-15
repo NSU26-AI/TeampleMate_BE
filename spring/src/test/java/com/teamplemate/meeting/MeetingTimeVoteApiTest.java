@@ -273,6 +273,124 @@ class MeetingTimeVoteApiTest {
         assertThat(calendar(roomId, meetingId).getStatus()).isEqualTo(409);
     }
 
+    @Test
+    @DisplayName("투표가 CANCELLED 된 뒤에는 VOTING 회의에서 다시 투표를 열 수 있다")
+    void reopenAfterCancelledVote() throws Exception {
+        long first = voteId(createVote(roomId, meetingId, "k-1", "[\"11\"]", CLOSES));
+        jdbc.update("update votes set status = 'CANCELLED' where id = ?", first);
+        int versionBefore = meetingVersion();
+
+        MockHttpServletResponse again = createVote(roomId, meetingId, "k-2", "[\"12\"]", CLOSES);
+
+        assertThat(again.getStatus()).isEqualTo(201);
+        assertThat(status()).isEqualTo("VOTING");
+        assertThat(meetingVersion()).isGreaterThan(versionBefore);
+        assertThat(jdbc.queryForObject("select count(*) from votes", Integer.class)).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("결과가 적용된(APPLIED) 뒤 확정 전에는 다시 투표를 열 수 있고 이전 채택 시각이 지워진다")
+    void reopenAfterAppliedClearsAdoptedSlot() throws Exception {
+        long first = voteId(createVote(roomId, meetingId, "k-1", "[\"11\"]", CLOSES));
+        long option = jdbc.queryForObject("select id from vote_options where vote_id = ?", Long.class, first);
+        ballots.cast(roomId, first, mate, option);
+        clock.setRoomNow(roomId, CLOSES);
+        closer.process(roomId);
+        assertThat(jdbc.queryForObject("select starts_at from meetings where id = ?", Object.class, meetingId))
+                .isNotNull();
+
+        MockHttpServletResponse again = createVote(roomId, meetingId, "k-2", "[\"12\"]",
+                Instant.parse("2026-12-15T13:00:00Z"));
+
+        assertThat(again.getStatus()).isEqualTo(201);
+        assertThat(jdbc.queryForObject("select starts_at from meetings where id = ?", Object.class, meetingId))
+                .isNull();
+        assertThat(jdbc.queryForObject("select ends_at from meetings where id = ?", Object.class, meetingId))
+                .isNull();
+        // 시각이 없으면 다시 확정할 수 없다
+        currentMember.signIn(roomId, owner, true);
+        assertThat(body(confirm(roomId, meetingId, "c-1", meetingVersion(), null, null)).get("code"))
+                .isEqualTo("INVALID_STATE");
+    }
+
+    @Test
+    @DisplayName("열린 투표(OPEN, CLOSED)가 있으면 VOTING 회의도 409이고, 확정된 회의는 재투표 409")
+    void reopenIsRejectedWhileOpenOrScheduled() throws Exception {
+        long first = voteId(createVote(roomId, meetingId, "k-1", "[\"11\"]", CLOSES));
+        assertThat(createVote(roomId, meetingId, "k-2", "[\"12\"]", CLOSES).getStatus()).isEqualTo(409);
+        jdbc.update("update votes set status = 'CLOSED' where id = ?", first);
+        assertThat(createVote(roomId, meetingId, "k-3", "[\"12\"]", CLOSES).getStatus()).isEqualTo(409);
+
+        jdbc.update("update votes set status = 'APPLIED' where id = ?", first);
+        jdbc.update("update meetings set status = 'SCHEDULED', starts_at = ?, ends_at = ? where id = ?",
+                java.sql.Timestamp.from(SLOT1_START), java.sql.Timestamp.from(SLOT1_END), meetingId);
+        assertThat(createVote(roomId, meetingId, "k-4", "[\"12\"]", CLOSES).getStatus()).isEqualTo(409);
+    }
+
+    @Test
+    @DisplayName("마감 시각이 후보 만료 시각보다 늦으면 400이고, 같으면 통과한다")
+    void closesAtMustNotExceedCandidateExpiry() throws Exception {
+        Instant expiry = Instant.parse("2026-12-16T00:00:00Z");
+
+        assertThat(createVote(roomId, meetingId, "k-1", "[\"11\"]", expiry.plusSeconds(1)).getStatus())
+                .isEqualTo(400);
+        assertThat(status()).isEqualTo("DRAFT");
+        assertThat(createVote(roomId, meetingId, "k-2", "[\"11\"]", expiry).getStatus()).isEqualTo(201);
+    }
+
+    @Test
+    @DisplayName("확정을 같은 멱등 키로 다시 보내면 같은 응답이고, 같은 키에 다른 본문이면 409 IDEMPOTENCY_KEY_REUSED")
+    void confirmIsIdempotent() throws Exception {
+        adoptSlot();
+        currentMember.signIn(roomId, owner, true);
+        int version = meetingVersion();
+
+        Map<String, Object> first = body(confirm(roomId, meetingId, "c-1", version, "강의실", "[\"안건\"]"));
+        MockHttpServletResponse replay = confirm(roomId, meetingId, "c-1", version, "강의실", "[\"안건\"]");
+        MockHttpServletResponse other = confirm(roomId, meetingId, "c-1", version, "다른 곳", "[\"안건\"]");
+
+        assertThat(replay.getStatus()).isEqualTo(200);
+        assertThat(body(replay)).isEqualTo(first);
+        assertThat(jdbc.queryForObject("select count(*) from meeting_agenda_items where meeting_id = ?",
+                Integer.class, meetingId)).isEqualTo(1);
+        assertThat(other.getStatus()).isEqualTo(409);
+        assertThat(body(other).get("code")).isEqualTo("IDEMPOTENCY_KEY_REUSED");
+    }
+
+    @Test
+    @DisplayName("알 수 없는 필드가 있는 요청은 400이다")
+    void unknownFieldsAreRejected() throws Exception {
+        MockHttpServletResponse vote = mvc.perform(post("/api/v1/rooms/" + roomId + "/meetings/" + meetingId + "/time-votes")
+                .header("Idempotency-Key", "u-1").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"candidateIds\":[\"11\"],\"closesAt\":\"" + CLOSES + "\",\"x\":1}")).andReturn().getResponse();
+        currentMember.signIn(roomId, owner, true);
+        MockHttpServletResponse confirmation = mvc.perform(put("/api/v1/rooms/" + roomId + "/meetings/" + meetingId + "/confirmation")
+                .header("Idempotency-Key", "u-2").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"version\":1,\"x\":1}")).andReturn().getResponse();
+
+        assertThat(vote.getStatus()).isEqualTo(400);
+        assertThat(confirmation.getStatus()).isEqualTo(400);
+        assertThat(status()).isEqualTo("DRAFT");
+    }
+
+    // 후보 11 하나로 투표를 열어 마감·적용까지 끝내 채택 시각을 기록한다
+    private void adoptSlot() throws Exception {
+        long id = voteId(createVote(roomId, meetingId, "adopt", "[\"11\"]", CLOSES));
+        long option = jdbc.queryForObject("select id from vote_options where vote_id = ?", Long.class, id);
+        ballots.cast(roomId, id, mate, option);
+        clock.setRoomNow(roomId, CLOSES);
+        closer.process(roomId);
+    }
+
+    private long voteId(MockHttpServletResponse response) throws Exception {
+        assertThat(response.getStatus()).isEqualTo(201);
+        return Long.parseLong((String) body(response).get("id"));
+    }
+
+    private int meetingVersion() {
+        return jdbc.queryForObject("select version from meetings where id = ?", Integer.class, meetingId);
+    }
+
     private long meeting(long room, String status) {
         return jdbc.queryForObject("insert into meetings (room_id, status, version, created_at, updated_at) "
                 + "values (?, ?, 1, now(), now()) returning id", Long.class, room, status);

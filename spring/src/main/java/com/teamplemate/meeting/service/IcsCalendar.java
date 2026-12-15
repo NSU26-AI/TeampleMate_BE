@@ -33,11 +33,12 @@ public final class IcsCalendar {
      *
      * @param uid         이벤트 고유 ID. 같은 회의는 항상 같은 값이어야 다시 받아도 일정이 중복되지 않는다
      * @param stampedAt   파일을 만든 시각(DTSTAMP)
+     * @param sequence    수정 번호(SEQUENCE). 회의 version을 쓴다
      * @param location    장소(없거나 비면 줄을 쓰지 않는다)
      * @param agendaItems 안건 문구(없으면 DESCRIPTION 줄을 쓰지 않는다)
      */
     public static String render(String uid, String summary, Instant stampedAt, Instant startsAt, Instant endsAt,
-            String location, List<String> agendaItems) {
+            int sequence, String location, List<String> agendaItems) {
         StringBuilder out = new StringBuilder();
         line(out, "BEGIN:VCALENDAR");
         line(out, "VERSION:2.0");
@@ -49,6 +50,8 @@ public final class IcsCalendar {
         line(out, "DTSTAMP:" + UTC_STAMP.format(stampedAt));
         line(out, "DTSTART:" + UTC_STAMP.format(startsAt));
         line(out, "DTEND:" + UTC_STAMP.format(endsAt));
+        // 같은 UID의 일정이 바뀌어 다시 받을 때 캘린더 앱이 새 것을 알아보도록 회의 version을 쓴다
+        line(out, "SEQUENCE:" + sequence);
         line(out, "SUMMARY:" + escape(summary));
         if (location != null && !location.isBlank()) {
             line(out, "LOCATION:" + escape(location));

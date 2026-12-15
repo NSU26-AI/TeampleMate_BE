@@ -16,10 +16,4 @@ public class MeetingPortConfig {
     MeetingCandidatePort unavailableMeetingCandidateAdapter() {
         return new UnavailableMeetingCandidateAdapter();
     }
-
-    @Bean
-    @ConditionalOnMissingBean(BlockedTaskPort.class)
-    BlockedTaskPort noBlockedTaskAdapter() {
-        return new NoBlockedTaskAdapter();
-    }
 }

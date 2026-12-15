@@ -17,7 +17,7 @@ class IcsCalendarTest {
     private static final Instant ENDS = Instant.parse("2026-12-16T02:30:00Z");
 
     private static String render(String location, List<String> agenda) {
-        return IcsCalendar.render("meeting-7@teamplemate", "팀플 회의", STAMP, STARTS, ENDS, location, agenda);
+        return IcsCalendar.render("meeting-7@teamplemate", "팀플 회의", STAMP, STARTS, ENDS, 4, location, agenda);
     }
 
     @Test
@@ -75,5 +75,22 @@ class IcsCalendarTest {
         // 접힌 줄은 CRLF + 공백으로 이어진다. 그것을 없애면 원래 한 줄이 된다
         assertThat(ics).contains("\r\n ");
         assertThat(ics.replace("\r\n ", "")).contains("LOCATION:" + longLocation + "\r\n");
+    }
+
+    @Test
+    @DisplayName("SEQUENCE에 회의 version을 쓴다")
+    void sequenceIsMeetingVersion() {
+        assertThat(render(null, List.of())).contains("SEQUENCE:4\r\n");
+    }
+
+    @Test
+    @DisplayName("안건 문구에 줄바꿈과 속성 이름을 넣어도 별도 속성 줄이 생기지 않는다")
+    void newlineInjectionDoesNotCreateProperty() {
+        String ics = render("강의실\r\nATTENDEE:evil", List.of("발표\r\nATTENDEE:evil", "역할\nORGANIZER:evil"));
+
+        for (String line : ics.split("\r\n")) {
+            assertThat(line).doesNotStartWith("ATTENDEE").doesNotStartWith("ORGANIZER");
+        }
+        assertThat(ics).contains("LOCATION:강의실\\nATTENDEE:evil\r\n");
     }
 }

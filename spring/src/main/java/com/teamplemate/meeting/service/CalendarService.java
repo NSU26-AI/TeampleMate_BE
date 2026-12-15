@@ -48,6 +48,6 @@ public class CalendarService {
         List<String> agenda = items.findByMeetingIdOrderByPosition(meetingId).stream()
                 .map(MeetingAgendaItem::getText).toList();
         return IcsCalendar.render("meeting-" + meetingId + "@teamplemate", "팀플 회의", meeting.getUpdatedAt(),
-                meeting.getStartsAt(), meeting.getEndsAt(), meeting.getLocation(), agenda);
+                meeting.getStartsAt(), meeting.getEndsAt(), meeting.getVersion(), meeting.getLocation(), agenda);
     }
 }

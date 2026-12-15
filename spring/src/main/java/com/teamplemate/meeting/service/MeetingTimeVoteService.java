@@ -90,8 +90,13 @@ public class MeetingTimeVoteService {
     private VoteResponse open(long roomId, long meetingId, long memberId, List<Long> ids, MeetingVoteInput input) {
         Meeting meeting = meetings.findForUpdate(meetingId, roomId)
                 .orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
-        if (meeting.getStatus() != MeetingStatus.DRAFT) {
-            throw new ApiException(ErrorCode.INVALID_STATE, "이미 투표 중이거나 일정이 정해진 회의입니다.");
+        // DRAFT는 처음 여는 것이고, VOTING은 앞 투표가 끝났을 때만 다시 연다. 확정된 회의나 열린 투표가 있으면 거절한다
+        boolean reopen = meeting.getStatus() == MeetingStatus.VOTING;
+        if (meeting.getStatus() != MeetingStatus.DRAFT && !reopen) {
+            throw new ApiException(ErrorCode.INVALID_STATE, "이미 일정이 정해졌거나 투표할 수 없는 회의입니다.");
+        }
+        if (reopen && queries.hasOpenVoteForMeeting(meetingId)) {
+            throw new ApiException(ErrorCode.INVALID_STATE, "이미 열린 투표가 있습니다.");
         }
         Instant now = clock.roomNow(roomId);
         if (!input.closesAt().isAfter(now)) {
@@ -104,6 +109,11 @@ public class MeetingTimeVoteService {
             // 다른 방·다른 회의의 후보는 존재 자체를 숨긴다
             throw new ApiException(ErrorCode.RESOURCE_NOT_FOUND);
         }
+        // 투표가 후보 만료 뒤까지 열려 있으면 만료된 후보가 채택될 수 있으므로, 가장 빠른 만료 시각을 넘지 못한다
+        Instant earliestExpiry = found.values().stream().map(Candidate::expiresAt).min(Instant::compareTo).orElseThrow();
+        if (input.closesAt().isAfter(earliestExpiry)) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR, "투표 마감 시각이 후보 만료 시각보다 늦을 수 없습니다.");
+        }
         ZoneId zone = clock.roomZone(roomId);
         List<NewVote.NewOption> options = ids.stream().map(found::get).map(candidate -> {
             if (!candidate.expiresAt().isAfter(now)) {
@@ -114,7 +124,11 @@ public class MeetingTimeVoteService {
 
         OpenedVote opened = votes.open(new NewVote(roomId, VoteKind.MEETING_TIME, meetingId, null, null, TITLE,
                 input.closesAt(), options));
-        meeting.startVoting();
+        if (reopen) {
+            meeting.restartVoting(now);
+        } else {
+            meeting.startVoting();
+        }
         return queries.get(roomId, opened.voteId(), memberId);
     }
 

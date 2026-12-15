@@ -83,6 +83,20 @@ public class Meeting extends BaseEntity {
     }
 
     /**
+     * 이미 VOTING인 회의에서 시간 투표를 다시 연다(앞 투표가 취소되었거나 결과가 적용된 뒤 방장이 확정하기 전).
+     * 앞 투표가 채택한 시각은 지운다. 상태는 그대로라 version이 오르도록 수정 시각을 갱신한다.
+     *
+     * @param at 지금 시각
+     * @throws ApiException INVALID_STATE: VOTING이 아닐 때(확정된 회의는 다시 열 수 없다)
+     */
+    public void restartVoting(Instant at) {
+        requireStatus(MeetingStatus.VOTING);
+        this.startsAt = null;
+        this.endsAt = null;
+        markUpdated(at);
+    }
+
+    /**
      * 투표에서 채택된 시간을 기록한다. 상태는 VOTING 그대로이고, 방장이 확정(A042)해야 SCHEDULED가 된다.
      *
      * @throws ApiException INVALID_STATE: VOTING이 아닐 때(예: 투표 중에 회의가 취소됨)
