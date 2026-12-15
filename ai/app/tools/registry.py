@@ -94,6 +94,11 @@ TRIGGER_TOOLS: dict[str, tuple[str, ...]] = {
     "ASSIGNMENT_REJECTED": (
         "get_task_detail", "rank_assignees", "get_member_workload", "propose_assignee",
     ),
+    # 회의 정리 후(회의록 확정, #85): 담당 제안이 필요한 할 일에 후보를 제안한다. 메시지·투표는 없다.
+    # 프롬프트 v3는 rank_assignees와 propose_assignee만 쓰게 한다(할 일 3건이면 6회로 도구 8회 한도 안)
+    "MINUTES_READY": (
+        "get_task_detail", "rank_assignees", "get_member_workload", "propose_assignee",
+    ),
     # 고충 처리: 데이터 확인 → 규칙 초안 검토 → 본인 답장 또는 (승인 뒤) 투표. 팀 메시지는 없다
     "COMPLAINT_BATCH": (
         "list_risky_tasks", "get_member_workload", "review_proposal",

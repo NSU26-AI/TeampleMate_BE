@@ -42,6 +42,21 @@ public interface TaskRepository extends JpaRepository<Task, Long>, JpaSpecificat
     List<Task> findByRoomIdAndActiveTrueAndStatusNotInOrderById(long roomId, Collection<TaskStatus> statuses);
 
     /**
+     * 그 회의에서 나온 업무 중 담당 제안을 기다리는 것(MINUTES_READY 실행의 대상, 이슈 #85).
+     * 활성이고, DONE·CANCELLED가 아니고, 담당 제안 행이 상태와 무관하게 하나도 없어야 한다
+     * (거절된 제안의 다시 배분은 ASSIGNMENT_REJECTED 실행이 맡는다). 마감 빠른 순, 같으면 ID 순이다.
+     */
+    @Query("""
+            select t from Task t
+            where t.roomId = :roomId and t.meetingId = :meetingId and t.active = true
+                and t.status not in (com.teamplemate.task.entity.TaskStatus.DONE,
+                    com.teamplemate.task.entity.TaskStatus.CANCELLED)
+                and not exists (select 1 from TaskAssignment a where a.taskId = t.id)
+            order by t.dueAt, t.id
+            """)
+    List<Task> findUnofferedByMeeting(@Param("roomId") long roomId, @Param("meetingId") long meetingId);
+
+    /**
      * 업무 행을 잠그고 읽는다(SELECT ... FOR UPDATE). 같은 업무의 담당 응답이 동시에 오면
      * 뒤 요청은 앞 트랜잭션이 끝날 때까지 기다린다(ERD 4절). 트랜잭션 안에서만 부를 수 있다.
      */

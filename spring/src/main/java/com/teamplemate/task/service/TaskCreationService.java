@@ -3,10 +3,13 @@
  *
  * 누가 부르나: TaskController(A057 직접 추가), A 도메인의 회의록 확정 서비스(A051).
  * 무엇을 부르나: task 도메인의 저장소, TaskEventRecorder, RoomClockPort(방 기준 시각),
- *               TaskAssignmentService(직접 지정·자원자에게 담당 제안). 제안만으로는 담당자가 생기지 않는다.
+ *               TaskAssignmentService(직접 지정·자원자에게 담당 제안. 제안만으로는 담당자가 생기지 않는다),
+ *               AgentRunService(회의록 확정 뒤 담당 제안을 맡길 MINUTES_READY 실행 생성).
  */
 package com.teamplemate.task.service;
 
+import com.teamplemate.agentrun.service.AgentRunService;
+import com.teamplemate.agentrun.service.TriggerType;
 import com.teamplemate.shared.error.ApiException;
 import com.teamplemate.shared.error.ErrorCode;
 import com.teamplemate.shared.port.RoomClockPort;
@@ -53,16 +56,18 @@ public class TaskCreationService {
     private final TaskEventRecorder recorder;
     private final TaskAssignmentService assignments;
     private final RoomClockPort clock;
+    private final AgentRunService runs;
 
     public TaskCreationService(TaskRepository tasks, TaskStepRepository steps,
             TaskRubricLinkRepository rubricLinks, TaskEventRecorder recorder,
-            TaskAssignmentService assignments, RoomClockPort clock) {
+            TaskAssignmentService assignments, RoomClockPort clock, AgentRunService runs) {
         this.tasks = tasks;
         this.steps = steps;
         this.rubricLinks = rubricLinks;
         this.recorder = recorder;
         this.assignments = assignments;
         this.clock = clock;
+        this.runs = runs;
     }
 
     /**
@@ -129,16 +134,22 @@ public class TaskCreationService {
      * 회의록 확정에서 확인한 후보를 업무(source=MEETING, 활성)로 만든다.
      * 같은 jobId + candidateKey로 다시 불러도 새로 만들지 않는다(ERD 4절 "작업 ID + 추출 후보 키").
      *
+     * 만든 업무 중 담당 제안이 하나도 없는 것이 있으면 MINUTES_READY 실행을 같은 트랜잭션에서 만든다
+     * (PRD 트리거 "회의 정리 후"). 키는 "회의ID:버전"이라 같은 버전을 다시 확정해도 실행은 늘지 않는다.
+     * 담당 후보 점수는 여기서 계산하지 않고 에이전트 실행이 도구로 조회한다.
+     *
+     * @param minutesVersion 확정한 회의록 버전(1 이상)
      * @param accepted 사람이 확인한 후보
      * @param links    기존 업무에 연결한 후보. 여기 있는 후보는 만들지 않는다
      * @return 연결하지 않은 후보의 업무 ID(accepted 순서). 이미 만들어져 있던 것은 기존 ID
      * @throws ApiException 연결한 업무가 이 방에 없으면 RESOURCE_NOT_FOUND,
-     *                      후보의 값이 규칙에 맞지 않거나 키가 겹치면 VALIDATION_ERROR,
+     *                      버전이 1보다 작거나 후보의 값이 규칙에 맞지 않거나 키가 겹치면 VALIDATION_ERROR,
      *                      같은 작업을 동시에 확정해 뒤처진 요청이면 INVALID_STATE. 어느 쪽이든 전부 취소된다
      */
     @Transactional
-    public List<Long> createFromMinutes(long roomId, long meetingId, long jobId, long actorMemberId,
-            List<MinutesCandidate> accepted, List<ExistingTaskLink> links) {
+    public List<Long> createFromMinutes(long roomId, long meetingId, int minutesVersion, long jobId,
+            long actorMemberId, List<MinutesCandidate> accepted, List<ExistingTaskLink> links) {
+        require(minutesVersion >= 1, "회의록 버전은 1 이상이어야 합니다.");
         // 연결 대상부터 확인한다. 다른 방의 업무 ID는 존재 여부도 알려 주지 않는다(404)
         for (ExistingTaskLink link : links) {
             tasks.findByIdAndRoomId(link.taskId(), roomId)
@@ -173,6 +184,11 @@ public class TaskCreationService {
                 assignments.proposeToVolunteer(roomId, taskId, candidate.volunteerMemberId(), VOLUNTEER_REASON);
             }
             ids.add(taskId);
+        }
+        // 이번 확정의 업무 중 아직 제안하지 않은 것이 있을 때만 에이전트를 부른다. 전원이 자원했거나
+        // 기존 업무 연결만 했으면 할 일이 없다. start는 같은 키의 실행이 있으면 새로 만들지 않는다
+        if (tasks.findUnofferedByMeeting(roomId, meetingId).stream().anyMatch(task -> ids.contains(task.getId()))) {
+            runs.start(roomId, TriggerType.MINUTES_READY, meetingId + ":" + minutesVersion);
         }
         return ids;
     }

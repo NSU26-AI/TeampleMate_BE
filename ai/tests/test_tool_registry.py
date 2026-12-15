@@ -40,6 +40,10 @@ EXPECTED_TRIGGER_TOOLS = {
     "ASSIGNMENT_REJECTED": {
         "get_task_detail", "rank_assignees", "get_member_workload", "propose_assignee",
     },
+    # 회의록 확정 뒤 담당 제안(PRD 트리거 "회의 정리 후", #85)
+    "MINUTES_READY": {
+        "get_task_detail", "rank_assignees", "get_member_workload", "propose_assignee",
+    },
     "COMPLAINT_BATCH": {
         "list_risky_tasks", "get_member_workload", "review_proposal",
         "send_private_message", "create_rule_vote",
@@ -86,6 +90,22 @@ def test_트리거별_허용표가_정확하다(trigger):
 def test_ASSIGNMENT_REJECTED는_쓰기_도구가_propose_assignee뿐이다():
     """담당 거절 트리거에서는 메시지·투표 같은 쓰기 도구가 보이지 않는다."""
     writes = {t.name for t in tools_for("ASSIGNMENT_REJECTED") if t.is_write}
+    assert writes == {"propose_assignee"}
+
+
+def test_MINUTES_READY는_정한_순서의_4개다():
+    """회의 정리 후에는 담당 제안에 필요한 도구 4개만 정한 순서로 노출한다(#85, ai.md 3절).
+
+    막는 사고: 회의록 확정 직후의 실행이 팀 메시지를 보내거나 투표를 만드는 것.
+    """
+    assert TRIGGER_TOOLS["MINUTES_READY"] == (
+        "get_task_detail", "rank_assignees", "get_member_workload", "propose_assignee",
+    )
+
+
+def test_MINUTES_READY는_쓰기_도구가_propose_assignee뿐이다():
+    """회의 정리 후의 쓰기는 담당 제안 하나뿐이다. 메시지·투표는 보이지 않는다."""
+    writes = {t.name for t in tools_for("MINUTES_READY") if t.is_write}
     assert writes == {"propose_assignee"}
 
 
@@ -137,7 +157,7 @@ def test_COMPLAINT_BATCH의_쓰기_도구는_2개뿐이다():
 
 @pytest.mark.parametrize(
     "trigger",
-    ["VOTE_CLOSED", "MINUTES_READY", "PRE_SUBMISSION", "NOPE", "", "hourly"],
+    ["VOTE_CLOSED", "PRE_SUBMISSION", "NOPE", "", "hourly"],
 )
 def test_모르는_트리거는_UnknownTriggerError(trigger):
     """아직 지원하지 않거나 존재하지 않는 트리거는 조용히 빈 목록을 주지 않고 예외를 낸다."""
