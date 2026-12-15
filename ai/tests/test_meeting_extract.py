@@ -27,7 +27,7 @@ _UTTERANCES = [
     {"speakerKey": "1", "startMs": 0, "endMs": 1000, "text": "발표 자료는 슬라이드 10장으로 만들자."},
     {"speakerKey": "2", "startMs": 1000, "endMs": 2000, "text": "좋아요, 그렇게 해요."},
     {"speakerKey": "1", "startMs": 2000, "endMs": 3000, "text": "역할 분담은 나중에 정하자."},
-    {"speakerKey": "2", "startMs": 3000, "endMs": 4000, "text": "12월 20일까지 초안을 내겠습니다."},
+    {"speakerKey": "2", "startMs": 3000, "endMs": 4000, "text": "제가 12월 20일까지 초안을 내겠습니다."},
     {"speakerKey": "3", "startMs": 4000, "endMs": 5000, "text": "자료 조사는 제가 할게요."},
 ]
 
@@ -375,3 +375,49 @@ def test_제안만_한_화자는_자원자가_아니다(overrides: dict[Any, Any
     )
 
     assert [c["volunteerSpeakerKey"] for c in response.json()["taskCandidates"]] == [None, "3"]
+
+
+# ---------------------------------------------------------------- 수정 라운드 2
+
+@pytest.mark.parametrize("reply", ["알겠습니다.", "알겠어요.", "좋겠어요.", "네 알겠어요"])
+def test_알겠습니다류는_자원자가_아니다(overrides: dict[Any, Any], reply: str) -> None:
+    utterances = _utts(("1", "자료 조사 필요해요."), ("2", reply))
+
+    response = _post(
+        overrides,
+        _llm(candidates=[_candidate(sourceUtteranceIndexes=[0, 1], volunteerSpeakerKey="2")]),
+        utterances=utterances,
+    )
+
+    assert response.json()["taskCandidates"][0]["volunteerSpeakerKey"] is None
+
+
+@pytest.mark.parametrize("reply", ["안 좋아요.", "별로예요.", "글쎄요, 좋긴 한데 모르겠어요."])
+def test_완곡한_거절은_동의가_아니다(overrides: dict[Any, Any], reply: str) -> None:
+    utterances = _utts(("1", "발표는 10장으로 하자."), ("2", reply))
+
+    response = _post(
+        overrides, _llm([_decision("10장", "DECIDED", [0, 1])]), utterances=utterances
+    )
+
+    assert response.json()["decisions"][0]["status"] == "DEFERRED"
+
+
+def test_정상_동의는_DECIDED로_통과한다(overrides: dict[Any, Any]) -> None:
+    utterances = _utts(("1", "발표는 10장으로 하자."), ("2", "네 좋아요 그렇게 해요"))
+
+    response = _post(
+        overrides, _llm([_decision("10장", "DECIDED", [0, 1])]), utterances=utterances
+    )
+
+    assert response.json()["decisions"][0]["status"] == "DECIDED"
+
+
+def test_안건처럼_안이_들어간_말은_부정으로_보지_않는다(overrides: dict[Any, Any]) -> None:
+    utterances = _utts(("1", "발표는 10장으로 하자."), ("2", "안건 확인했고 좋아요."))
+
+    response = _post(
+        overrides, _llm([_decision("10장", "DECIDED", [0, 1])]), utterances=utterances
+    )
+
+    assert response.json()["decisions"][0]["status"] == "DECIDED"
