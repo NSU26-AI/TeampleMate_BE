@@ -96,7 +96,7 @@ def test_토큰이_없으면_401(overrides: dict[Any, Any]) -> None:
 
 
 def test_임베딩_모델이_설정되지_않으면_503(overrides: dict[Any, Any]) -> None:
-    """EMBEDDING_MODEL이 없으면(A·B 합의 전) 기본 모델을 지어내지 않고 503이다."""
+    """EMBEDDING_MODEL이 없으면 임베딩 API는 503이다."""
     from app.config import Settings
     from app.deps import get_settings
     from app.main import app
