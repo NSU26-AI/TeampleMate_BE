@@ -197,6 +197,19 @@ DRAFT 일정은 확인용 초안이며 가용 시간·담당 추천·입장 조�
 
 `./gradlew test --tests 'com.teamplemate.timetable.*'`로 인식→조회·일정 ID 안정성·상태·소유권·스푸핑·버전 격리·큰 ID·조회 무변경과 저장 실패 롤백을 검증한다. TimetableEventsMigrationTest는 기존 초안이 있는 PostgreSQL에 새 마이그레이션을 적용해 이관·재실행을 확인한다. TimetableParseHttpTest는 실제 Spring HTTP→로컬 AI HTTP→DRAFT 저장→A014 조회 흐름을 포함한다.
 
+## 현재 확정 시간표 조회
+
+A013 `GET /api/v1/users/me/timetables/current`는 활성 사용자 본인의 가장 최근 CONFIRMED 시간표를 반환한다. DRAFT·ARCHIVED와 다른 사용자의 시간표는 제외한다. 응답은 A014와 같은 id·state·version·events이며 저장된 수업 ID와 timezone을 유지한다. JWT가 필요하고 멱등 키는 필요하지 않다.
+
+```bash
+curl "http://localhost:8080/api/v1/users/me/timetables/current" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+확정 시간표가 없으면 404 TIMETABLE_NOT_FOUND, 미인증·없는 사용자·탈퇴 사용자는 401 UNAUTHENTICATED다. 조회는 DB를 변경하거나 원본 파일·AI를 호출하지 않으며 Cache-Control: no-store를 사용한다. 확정 저장은 A015에서 제공한다.
+
+`./gradlew test --tests 'com.teamplemate.timetable.CurrentTimetableApiTest'`로 실제 PostgreSQL과 JWT, HTTP 경로에서 상태·소유권·오류·조회 무변경을 검증한다. 확정 저장 API가 구현되기 전까지 테스트는 확정 시간표를 SQL로 준비한다.
+
 ## 초대 링크 발급
 
 A026 `POST /api/v1/rooms/{roomId}/invites`는 활성 방장만 호출한다. access JWT와 `Idempotency-Key`가 필수이며 요청 본문은 보내지 않는다. 성공하면 `201`과 `{id, url, expiresAt}`를 반환한다. ID는 문자열이고 만료 시각은 UTC offset이 포함된 ISO 8601이다.
