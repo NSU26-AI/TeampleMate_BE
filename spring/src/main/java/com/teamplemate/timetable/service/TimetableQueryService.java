@@ -4,6 +4,7 @@ import com.teamplemate.shared.error.ApiException;
 import com.teamplemate.shared.error.ErrorCode;
 import com.teamplemate.timetable.dto.ScheduleEventResponse;
 import com.teamplemate.timetable.dto.TimetableResponse;
+import com.teamplemate.timetable.entity.Timetable;
 import com.teamplemate.timetable.repository.ScheduleEventRepository;
 import com.teamplemate.timetable.repository.TimetableRepository;
 import com.teamplemate.user.service.UserService;
@@ -24,7 +25,17 @@ public class TimetableQueryService {
         users.requireActive(userId);
         var timetable = timetables.findByIdAndUserId(id, userId)
                 .orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
-        var classes = events.findByTimetableIdAndUserIdOrderByDayOfWeekAscStartTimeAscIdAsc(id, userId)
+        return response(timetable, userId);
+    }
+    @Transactional(readOnly = true)
+    public TimetableResponse current(long userId) {
+        users.requireActive(userId);
+        var timetable = timetables.findFirstByUserIdAndStateOrderByVersionDesc(userId, Timetable.State.CONFIRMED)
+                .orElseThrow(() -> new ApiException(ErrorCode.TIMETABLE_NOT_FOUND));
+        return response(timetable, userId);
+    }
+    private TimetableResponse response(Timetable timetable, long userId) {
+        var classes = events.findByTimetableIdAndUserIdOrderByDayOfWeekAscStartTimeAscIdAsc(timetable.getId(), userId)
                 .stream().map(ScheduleEventResponse::from).toList();
         return new TimetableResponse(timetable.getId().toString(), timetable.state().name(), timetable.version(), classes);
     }

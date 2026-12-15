@@ -23,6 +23,7 @@ public enum ErrorCode {
 
     // 404: 없거나, 타인의 PRIVATE 자원이라 존재를 숨긴다(CLAUDE.md 6절)
     RESOURCE_NOT_FOUND(HttpStatus.NOT_FOUND, "요청한 정보를 찾을 수 없습니다."),
+    TIMETABLE_NOT_FOUND(HttpStatus.NOT_FOUND, "확정된 시간표가 없습니다."),
     INVITE_EXPIRED(HttpStatus.GONE, "만료되거나 폐기된 초대입니다."),
 
     // 409: 지금 자원의 상태와 맞지 않는다

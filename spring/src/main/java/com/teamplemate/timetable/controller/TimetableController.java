@@ -17,6 +17,10 @@ public class TimetableController {
     private final TimetableStartService start;
     private final TimetableQueryService query;
     public TimetableController(TimetableStartService start, TimetableQueryService query) { this.start = start; this.query = query; }
+    @GetMapping("/current")
+    public TimetableResponse current(@AuthenticationPrincipal Jwt jwt) {
+        return query.current(Long.parseLong(jwt.getSubject()));
+    }
     @GetMapping("/{timetableId}")
     public TimetableResponse get(@AuthenticationPrincipal Jwt jwt, @PathVariable String timetableId) {
         return query.get(Long.parseLong(jwt.getSubject()), timetableId);

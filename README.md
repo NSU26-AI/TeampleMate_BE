@@ -163,6 +163,7 @@ class RoomPortAdapter implements RoomPort {
 
 ## 6. 공통 API 계약 (요약)
 - 외부 API는 `/api/v1`, AI 도구 API는 `/internal/v1`
+- 현재 확정 시간표 조회 A013의 계약·호출·검증은 [Spring 실행 안내](spring/README.md#현재-확정-시간표-조회)를 따른다.
 - 인식 초안·시간표 버전 조회 A014의 응답·권한·검증은 [Spring 실행 안내](spring/README.md#인식-초안시간표-버전-조회)를 따른다.
 - 시간표 캡처 인식 시작 A012의 호출·비동기 처리·구현 범위는 [Spring 실행 안내](spring/README.md#시간표-캡처-인식-시작)를 따른다.
 - 개인 시간표 인식 작업 상태 A010의 계약·호출·구현 범위는 [Spring 실행 안내](spring/README.md#개인-시간표-인식-작업-상태-조회)를 따른다.

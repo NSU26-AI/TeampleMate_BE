@@ -150,9 +150,22 @@ curl "http://localhost:8080/api/v1/users/me/timetables/$TIMETABLE_ID" \
 
 타인·없는 시간표는 같은 404 RESOURCE_NOT_FOUND로 숨긴다. 방장·팀원 권한이나 요청의 userId·헤더로 우회할 수 없다. 잘못된 ID는 400 VALIDATION_ERROR, 미인증·없는 사용자·탈퇴는 401 UNAUTHENTICATED다. 오류는 공통 4필드와 X-Request-Id를 따른다.
 
-DRAFT 일정은 확인용 초안이며 가용 시간·담당 추천·입장 조건의 확정 시간표로 사용하지 않는다. 이 단계에는 계산 연결, 현재 확정 시간표 조회(A013), 수정·확정(A015), 수업 외 일정 CRUD와 입장(A029)을 포함하지 않는다. 확정 시 학기 적용 날짜·timezone·수업 수정본을 검증하는 흐름은 A015에서 완성한다.
+DRAFT 일정은 확인용 초안이며 가용 시간·담당 추천·입장 조건의 확정 시간표로 사용하지 않는다. 현재 확정 시간표 조회는 아래 A013 안내를 참고한다. 수정·확정(A015), 수업 외 일정 CRUD와 입장(A029)은 후속 단계다.
 
 `./gradlew test --tests 'com.teamplemate.timetable.*'`로 인식→조회·일정 ID 안정성·상태·소유권·스푸핑·버전 격리·큰 ID·조회 무변경과 저장 실패 롤백을 검증한다. TimetableEventsMigrationTest는 기존 초안이 있는 PostgreSQL에 새 마이그레이션을 적용해 이관·재실행을 확인한다. TimetableParseHttpTest는 실제 Spring HTTP→로컬 AI HTTP→DRAFT 저장→A014 조회 흐름을 포함한다.
+
+## 현재 확정 시간표 조회
+
+A013 `GET /api/v1/users/me/timetables/current`는 활성 사용자 본인의 가장 최근 CONFIRMED 시간표를 반환한다. DRAFT·ARCHIVED와 다른 사용자의 시간표는 제외한다. 응답은 A014와 같은 id·state·version·events이며 저장된 수업 ID와 timezone을 유지한다. JWT가 필요하고 멱등 키는 필요하지 않다.
+
+```bash
+curl "http://localhost:8080/api/v1/users/me/timetables/current" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+확정 시간표가 없으면 404 TIMETABLE_NOT_FOUND, 미인증·없는 사용자·탈퇴 사용자는 401 UNAUTHENTICATED다. 조회는 DB를 변경하거나 원본 파일·AI를 호출하지 않으며 Cache-Control: no-store를 사용한다. 확정 저장은 A015에서 제공한다.
+
+`./gradlew test --tests 'com.teamplemate.timetable.CurrentTimetableApiTest'`로 실제 PostgreSQL과 JWT, HTTP 경로에서 상태·소유권·오류·조회 무변경을 검증한다. 확정 저장 API가 구현되기 전까지 테스트는 확정 시간표를 SQL로 준비한다.
 
 ## 개인 시간표 인식 작업 상태 조회
 
@@ -175,7 +188,7 @@ resourceId가 없으면 resourceType도 null이다. 실패한 시간표 작업�
 
 타인·없는 작업과 아직 권한 연결 전인 팀 작업은 같은 404 RESOURCE_NOT_FOUND다. 현재는 요청자 본인이라도 ASSIGNMENT_PARSE·PLAN·MEETING_PROCESS·REPORT_PDF를 조회할 수 없다. 팀 회의 작업은 후속 구현에서 방 멤버 권한을 연결한다. 잘못된 ID는 400 VALIDATION_ERROR, 미인증·없는 사용자·탈퇴는 401 UNAUTHENTICATED다. 오류는 공통 4필드와 X-Request-Id를 사용한다.
 
-A012 인식 시작 응답의 jobId를 사용한다. **업로드 응답의 file id를 jobId로 사용하면 안 된다. 업로드만으로는 작업을 만들지 않는다.** 실패 작업 수동 재시도(A011), 현재 확정 시간표 조회(A013)·수정·확정(A015), 입장(A029)은 후속 단계다.
+A012 인식 시작 응답의 jobId를 사용한다. **업로드 응답의 file id를 jobId로 사용하면 안 된다. 업로드만으로는 작업을 만들지 않는다.** 현재 확정 시간표 조회는 A013을 참고한다. 실패 작업 수동 재시도(A011), 수정·확정(A015), 입장(A029)은 후속 단계다.
 
 새 마이그레이션 V202612151100__a_create_jobs.sql은 현재 main의 기존 마이그레이션 뒤에 적용한다. 기존 SQL은 수정하지 않는다. DB 준비는 기존 LOCAL_DATABASE.md 절차를 따른다. 테스트는 전용 PostgreSQL에만 작업을 만들며 개발 DB에 임의 작업을 넣지 않는다.
 
