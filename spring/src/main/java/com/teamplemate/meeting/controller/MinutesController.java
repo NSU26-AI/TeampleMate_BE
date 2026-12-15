@@ -3,7 +3,7 @@
  *
  * 누가 부르나: 모바일 PWA.
  * 무엇을 부르나: CurrentMemberPort로 방 구성원인지 확인한 뒤 각 service를 부른다.
- * 방 구성원 확인이 본문 검증보다 먼저다(비구성원은 본문이 틀려도 400이 아니라 403).
+ * 실행 순서: 스프링의 본문 검증(@Valid)이 메서드 본문보다 먼저라 본문이 틀리면 400이고, 그 뒤에 방 구성원을 확인한다(403).
  */
 package com.teamplemate.meeting.controller;
 

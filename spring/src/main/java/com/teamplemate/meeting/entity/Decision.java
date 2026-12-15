@@ -62,6 +62,11 @@ public class Decision extends BaseEntity {
         this.sourceUtteranceIds = sourceUtteranceIds;
     }
 
+    /** 가리키던 결정이 삭제될 때 충돌 연결을 끊는다(FK 위반 방지). */
+    public void clearConflict() {
+        this.conflictsWithId = null;
+    }
+
     /** 회의록 확정에 맞춰 확정 표시를 한다. */
     public void confirm() {
         this.confirmed = true;

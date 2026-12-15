@@ -1,7 +1,7 @@
 /*
  * 전사 전체 기록 조회(A052). 발언을 sequence 오름차순으로 cursor 페이지로 읽는다.
  *
- * 누가 부르나: TranscriptController(방 구성원 확인은 호출자).
+ * 누가 부르나: MinutesController(방 구성원 확인은 호출자).
  * 무엇을 쓰나: meeting 도메인의 저장소. cursor 규칙은 다른 목록 API(메시지)와 같다: 마지막으로 보낸 항목의 값.
  */
 package com.teamplemate.meeting.service;
@@ -21,9 +21,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class TranscriptService {
 
-    // openapi limit: 기본 50, 1~200
-    private static final int DEFAULT_LIMIT = 50;
-    private static final int MAX_LIMIT = 200;
+    // openapi limit: 기본 20, 1~100
+    private static final int DEFAULT_LIMIT = 20;
+    private static final int MAX_LIMIT = 100;
 
     private final MeetingRepository meetings;
     private final UtteranceRepository utterances;
@@ -35,7 +35,7 @@ public class TranscriptService {
 
     /**
      * @param cursor 이전 응답의 nextCursor(마지막으로 보낸 발언의 sequence). 처음이면 null
-     * @param limit  null이면 50
+     * @param limit  null이면 20
      * @throws ApiException RESOURCE_NOT_FOUND(이 방의 회의가 아님), VALIDATION_ERROR(cursor나 limit이 잘못됨)
      */
     @Transactional(readOnly = true)
@@ -44,7 +44,7 @@ public class TranscriptService {
                 .orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
         int size = limit == null ? DEFAULT_LIMIT : limit;
         if (size < 1 || size > MAX_LIMIT) {
-            throw new ApiException(ErrorCode.VALIDATION_ERROR, "limit은 1~200이어야 합니다.");
+            throw new ApiException(ErrorCode.VALIDATION_ERROR, "limit은 1~100이어야 합니다.");
         }
         // 다음 페이지가 있는지 알려고 1건을 더 읽는다
         List<Utterance> found = utterances.findByMeetingIdAndSequenceGreaterThanOrderBySequence(meetingId,

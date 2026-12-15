@@ -133,6 +133,19 @@ class MinutesApiTest {
     // ---------- A050 ----------
 
     @Test
+    @DisplayName("A050: 녹음 정리가 도는 중(PROCESSING)에 회의록이 없으면 첫 수동 저장을 409 INVALID_STATE로 거절한다")
+    void firstSaveRejectedWhileProcessing() throws Exception {
+        jdbc.update("update meetings set status = 'PROCESSING' where id = ?", meetingId);
+
+        MockHttpServletResponse response = putMinutes(1, "수동 요약", "[]");
+
+        assertThat(response.getStatus()).isEqualTo(409);
+        assertThat(body(response).get("code")).isEqualTo("INVALID_STATE");
+        assertThat(jdbc.queryForObject("select count(*) from meeting_minutes where meeting_id = ?", Integer.class,
+                meetingId)).isZero();
+    }
+
+    @Test
     @DisplayName("A050: 회의록이 없을 때 처음 저장하면 DRAFT v1이 만들어지고, 두 번째 저장은 version 2")
     void firstSaveCreatesDraft() throws Exception {
         MockHttpServletResponse first = putMinutes(1, "수동 요약", "[]");
@@ -250,6 +263,75 @@ class MinutesApiTest {
     }
 
     @Test
+    @DisplayName("A050: 지워지는 결정을 충돌 결정으로 가리키는 결정이 남거나 함께 지워져도 500이 아니라 200이다")
+    void deletingConflictTargetIsSafe() throws Exception {
+        minutes(meetingId, "원본", "DRAFT");
+        long x = decision(meetingId, "X", "DECIDED", "[]");
+        long y = decision(meetingId, "Y", "DECIDED", "[]");
+        jdbc.update("update decisions set conflicts_with_id = ? where id = ?", x, y);
+
+        // Y는 남기고 X만 삭제: Y의 충돌 연결이 끊긴다
+        MockHttpServletResponse keepY = putMinutes(1, "A", "[{\"id\":\"" + y
+                + "\",\"text\":\"Y\",\"status\":\"DECIDED\",\"sourceUtteranceIds\":[]}]");
+        assertThat(keepY.getStatus()).isEqualTo(200);
+        assertThat(jdbc.queryForObject("select conflicts_with_id from decisions where id = ?", Long.class, y)).isNull();
+
+        // X와 Y를 함께 삭제(Y -> X 연결이 있는 상태에서)
+        long x2 = decision(meetingId, "X2", "DECIDED", "[]");
+        jdbc.update("update decisions set conflicts_with_id = ? where id = ?", x2, y);
+        MockHttpServletResponse both = putMinutes(2, "B", "[]");
+        assertThat(both.getStatus()).isEqualTo(200);
+        assertThat(jdbc.queryForObject("select count(*) from decisions where meeting_id = ?", Integer.class, meetingId))
+                .isZero();
+    }
+
+    @Test
+    @DisplayName("A050: 회의록이 없을 때 동시에 첫 저장을 하면 200은 정확히 하나, 나머지는 409")
+    void concurrentFirstSave() throws Exception {
+        int n = 4;
+        ExecutorService pool = Executors.newFixedThreadPool(n);
+        CountDownLatch ready = new CountDownLatch(n);
+        CountDownLatch go = new CountDownLatch(1);
+        List<Future<Integer>> results = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            String summary = "처음" + i;
+            results.add(pool.submit(() -> {
+                ready.countDown();
+                go.await();
+                return putMinutes(1, summary, "[]").getStatus();
+            }));
+        }
+        ready.await();
+        go.countDown();
+        List<Integer> statuses = new ArrayList<>();
+        for (Future<Integer> f : results) {
+            statuses.add(f.get());
+        }
+        pool.shutdown();
+
+        assertThat(statuses.stream().filter(c -> c == 200).count()).isEqualTo(1);
+        assertThat(statuses.stream().filter(c -> c == 409).count()).isEqualTo(n - 1);
+    }
+
+    @Test
+    @DisplayName("A050: 결정의 근거 발언 id가 중복되면 한 번만 저장한다")
+    void duplicateSourceIdsAreDistinct() throws Exception {
+        minutes(meetingId, "원본", "DRAFT");
+        long speaker = jdbc.queryForObject("insert into meeting_speakers (meeting_id, speaker_key, mapping_source, "
+                + "created_at, updated_at) values (?, 'S0', 'UNMAPPED', now(), now()) returning id", Long.class, meetingId);
+        long u = jdbc.queryForObject("insert into utterances (meeting_id, speaker_id, start_ms, end_ms, text, sequence, "
+                + "created_at, updated_at) values (?, ?, 0, 1, 't', 1, now(), now()) returning id", Long.class,
+                meetingId, speaker);
+
+        MockHttpServletResponse res = putMinutes(1, "A", "[{\"text\":\"x\",\"status\":\"DECIDED\","
+                + "\"sourceUtteranceIds\":[\"" + u + "\",\"" + u + "\"]}]");
+
+        assertThat(res.getStatus()).isEqualTo(200);
+        assertThat(jdbc.queryForObject("select source_utterance_ids::text from decisions where meeting_id = ?",
+                String.class, meetingId)).isEqualTo("[" + u + "]");
+    }
+
+    @Test
     @DisplayName("A050: 이 회의에 없는 결정 id는 400, 알 수 없는 필드와 잘못된 본문은 400")
     void invalidBodies() throws Exception {
         minutes(meetingId, "원본", "DRAFT");
@@ -308,7 +390,7 @@ class MinutesApiTest {
                 .containsExactly(5);
         assertThat(p3.get("nextCursor")).isNull();
 
-        // 기본 limit 50이라 한 번에 다 나온다
+        // 기본 limit 20이라 한 번에 다 나온다
         Map<String, Object> all = body(get(roomId, meetingId, "/utterances"));
         assertThat(((List<?>) all.get("items"))).hasSize(5);
         assertThat(all.get("nextCursor")).isNull();
@@ -318,8 +400,8 @@ class MinutesApiTest {
     @DisplayName("A052: 잘못된 cursor와 범위 밖 limit은 400, 다른 방 회의는 404, 비구성원은 403")
     void utteranceValidation() throws Exception {
         assertThat(get(roomId, meetingId, "/utterances?limit=0").getStatus()).isEqualTo(400);
-        assertThat(get(roomId, meetingId, "/utterances?limit=201").getStatus()).isEqualTo(400);
-        assertThat(get(roomId, meetingId, "/utterances?limit=200").getStatus()).isEqualTo(200);
+        assertThat(get(roomId, meetingId, "/utterances?limit=101").getStatus()).isEqualTo(400);
+        assertThat(get(roomId, meetingId, "/utterances?limit=100").getStatus()).isEqualTo(200);
         assertThat(get(roomId, meetingId, "/utterances?cursor=abc").getStatus()).isEqualTo(400);
         assertThat(get(roomId, meetingId, "/utterances?cursor=-1").getStatus()).isEqualTo(400);
         assertThat(get(roomId, meetingId + 9999, "/utterances").getStatus()).isEqualTo(404);
