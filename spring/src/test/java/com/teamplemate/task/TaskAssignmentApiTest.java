@@ -638,6 +638,8 @@ class TaskAssignmentApiTest {
     @Test
     @DisplayName("같은 회의록 작업을 동시에 두 번 확정하면 하나만 성공하고 업무는 1건이다")
     void concurrentCreateFromMinutes() throws Exception {
+        // reset은 agent_runs를 비우지 않는다. 앞선 테스트의 실행이 남으면 행 수를 셀 수 없고, 같은 키(30:1)면 새로 생기지도 않는다
+        jdbc.execute("truncate table agent_runs cascade");
         Callable<Object> confirm = () -> creation.createFromMinutes(ROOM, 30L, 1, 40L, ME,
                 List.of(candidate("c1", null)), List.of());
 
@@ -649,6 +651,8 @@ class TaskAssignmentApiTest {
         assertThat(count("tasks")).isEqualTo(1);
         assertThat(count("task_steps")).isEqualTo(1);
         assertThat(count("task_events")).isEqualTo(1);
+        // 자원자가 없어 담당 제안 실행(MINUTES_READY)이 생긴다. 뒤처진 요청은 롤백되므로 1건뿐이어야 한다
+        assertThat(count("agent_runs")).isEqualTo(1);
     }
 
     @Test

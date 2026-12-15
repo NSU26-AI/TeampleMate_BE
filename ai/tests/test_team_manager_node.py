@@ -1021,5 +1021,7 @@ def test_v3_MINUTES_READY_절은_순서와_건너뛰기_이유_문장_규칙을_
     for keyword in (
         "taskIds", "rank_assignees", "propose_assignee", "건너뛰고 다음 taskId",
         "점수나 다른 팀원과의 비교를 넣지 않습니다",
+        # 판단 기록(reasonSummary)은 팀원이 볼 수 있으므로 같은 제한을 둔다
+        "reasonSummary에도 점수와 다른 팀원과의 비교를 적지 않습니다.",
     ):
         assert keyword in section

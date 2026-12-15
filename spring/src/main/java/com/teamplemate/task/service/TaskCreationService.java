@@ -3,7 +3,7 @@
  *
  * 누가 부르나: TaskController(A057 직접 추가), A 도메인의 회의록 확정 서비스(A051).
  * 무엇을 부르나: task 도메인의 저장소, TaskEventRecorder, RoomClockPort(방 기준 시각),
- *               TaskAssignmentService(직접 지정·자원자에게 담당 제안). 제안만으로는 담당자가 생기지 않는다,
+ *               TaskAssignmentService(직접 지정·자원자에게 담당 제안. 제안만으로는 담당자가 생기지 않는다),
  *               AgentRunService(회의록 확정 뒤 담당 제안을 맡길 MINUTES_READY 실행 생성).
  */
 package com.teamplemate.task.service;

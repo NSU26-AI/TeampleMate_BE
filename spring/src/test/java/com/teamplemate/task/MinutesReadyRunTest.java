@@ -155,6 +155,21 @@ class MinutesReadyRunTest {
     }
 
     @Test
+    @DisplayName("이전 확정의 미제안 업무가 남아 있어도 새 업무가 전부 자원자에게 제안되면 실행을 만들지 않는다")
+    void olderUnofferedTaskDoesNotAddRun() {
+        // 회의 30에 담당 제안이 없는 업무를 먼저 둔다(이때 실행 30:1이 하나 생긴다)
+        confirm(1, candidate("old", DUE, null));
+        assertThat(count("agent_runs")).isEqualTo(1);
+
+        // 버전 2의 새 업무는 모두 자원자에게 바로 제안된다. 회의에 남은 미제안 업무는 이번 확정의 것이 아니므로
+        // "이번에 만든 업무 중 미제안이 있는가" 조건(ids.contains)이 빠지면 실행이 늘어 여기서 걸린다
+        confirm(2, candidate("new1", DUE, ME), candidate("new2", DUE, MATE));
+
+        assertThat(count("task_assignments")).isEqualTo(2);
+        assertThat(jdbc.queryForList("select trigger_key from agent_runs", String.class)).containsExactly("30:1");
+    }
+
+    @Test
     @DisplayName("자원자가 없는 확정은 실행만 만들고 담당 후보를 조회하지 않는다(점수 계산은 에이전트 실행 때)")
     void confirmWithoutVolunteerDoesNotCallCandidates() {
         confirm(1, candidate("c1", DUE, null), candidate("c2", DUE, null));
