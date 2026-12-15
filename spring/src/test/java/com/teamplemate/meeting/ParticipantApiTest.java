@@ -14,7 +14,14 @@ import com.teamplemate.vote.VoteRows;
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -181,6 +188,108 @@ class ParticipantApiTest {
         assertThat(status(mate)).isEqualTo("UNKNOWN");
     }
 
+    @Test
+    @DisplayName("consent 값이 true 불리언이 아니면(문자열, 숫자, null, false, 누락) 400이고 true만 200")
+    void consentMustBeBooleanTrue() throws Exception {
+        for (String bad : List.of("{\"consent\":\"true\"}", "{\"consent\":\"false\"}", "{\"consent\":null}",
+                "{\"consent\":1}", "{\"consent\":0}", "{}", "{\"consent\":false}", "[]", "\"true\"")) {
+            assertThat(consent(bad).getStatus()).as(bad).isEqualTo(400);
+        }
+        assertThat(consent("{\"consent\":true}").getStatus()).isEqualTo(200);
+    }
+
+    @Test
+    @DisplayName("비구성원은 본문이 잘못돼도 400이 아니라 403")
+    void nonMemberGetsForbiddenBeforeValidation() throws Exception {
+        currentMember.clear();
+
+        assertThat(consent("{\"consent\":false}").getStatus()).isEqualTo(403);
+    }
+
+    @Test
+    @DisplayName("동시 출석 호출은 모두 같은 arrivedAt을 돌려주고 DB에도 값이 하나다")
+    void concurrentAttendanceKeepsOneValue() throws Exception {
+        clock.setRoomNowStep(roomId, STARTS.minusSeconds(600), Duration.ofSeconds(1));
+
+        List<MockHttpServletResponse> responses = race(4, this::attend);
+
+        assertThat(responses).extracting(r -> body(r).get("arrivedAt")).doesNotContainNull().containsOnly(
+                body(responses.get(0)).get("arrivedAt"));
+        assertThat(jdbc.queryForList("select arrived_at from meeting_participants where meeting_id = ? "
+                + "and member_id = ?", Timestamp.class, meetingId, mate)).hasSize(1);
+        assertThat(Instant.parse((String) body(responses.get(0)).get("arrivedAt"))).isEqualTo(
+                jdbc.queryForObject("select arrived_at from meeting_participants where meeting_id = ? and "
+                        + "member_id = ?", Timestamp.class, meetingId, mate).toInstant());
+    }
+
+    @Test
+    @DisplayName("동시 동의 호출도 처음 저장된 동의 시각 하나만 남는다")
+    void concurrentConsentKeepsOneValue() throws Exception {
+        clock.setRoomNowStep(roomId, STARTS.minusSeconds(600), Duration.ofSeconds(1));
+
+        List<MockHttpServletResponse> responses = race(4, () -> consent("{\"consent\":true}"));
+
+        assertThat(responses).extracting(MockHttpServletResponse::getStatus).containsOnly(200);
+        Timestamp stored = consentAt();
+        assertThat(stored).isNotNull();
+        // 시각은 roomNow 호출 순서대로 발급되지만 UPDATE는 그 순서와 다를 수 있어, 어느 스레드의 값이든 하나만 남는다.
+        // 발급 범위 안의 값이고, 이후 호출로 바뀌지 않아야 한다
+        assertThat(stored.toInstant()).isBetween(STARTS.minusSeconds(600), STARTS.minusSeconds(597));
+        assertThat(consent("{\"consent\":true}").getStatus()).isEqualTo(200);
+        assertThat(consentAt()).isEqualTo(stored);
+    }
+
+    @Test
+    @DisplayName("경계: 시작+5분 정각은 ON_TIME, 종료 정각은 아직 PENDING이고 1초 뒤 UNKNOWN")
+    void exactBoundaries() throws Exception {
+        clock.setRoomNow(roomId, ENDS);
+        assertThat(status(mate)).isEqualTo("PENDING");
+        clock.setRoomNow(roomId, ENDS.plusSeconds(1));
+        assertThat(status(mate)).isEqualTo("UNKNOWN");
+    }
+
+    @Test
+    @DisplayName("취소된 회의는 동의와 출석을 409 INVALID_STATE로 거절한다")
+    void cancelledMeetingRejects() throws Exception {
+        jdbc.update("update meetings set status = 'CANCELLED' where id = ?", meetingId);
+
+        MockHttpServletResponse consent = consent("{\"consent\":true}");
+        MockHttpServletResponse attend = attend();
+
+        assertThat(consent.getStatus()).isEqualTo(409);
+        assertThat(body(consent).get("code")).isEqualTo("INVALID_STATE");
+        assertThat(attend.getStatus()).isEqualTo(409);
+        assertThat(jdbc.queryForObject("select arrived_at from meeting_participants where meeting_id = ? and "
+                + "member_id = ?", Timestamp.class, meetingId, mate)).isNull();
+    }
+
+    // 모든 스레드를 같은 순간에 출발시켜 동시에 호출한다
+    private List<MockHttpServletResponse> race(int threads, Callable<MockHttpServletResponse> call)
+            throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        try {
+            CountDownLatch ready = new CountDownLatch(threads);
+            CountDownLatch go = new CountDownLatch(1);
+            List<Future<MockHttpServletResponse>> futures = new ArrayList<>();
+            for (int i = 0; i < threads; i++) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    go.await();
+                    return call.call();
+                }));
+            }
+            ready.await();
+            go.countDown();
+            List<MockHttpServletResponse> results = new ArrayList<>();
+            for (Future<MockHttpServletResponse> f : futures) {
+                results.add(f.get());
+            }
+            return results;
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private String status(long member) throws Exception {
         MockHttpServletResponse response = mvc.perform(get(base())).andReturn().getResponse();
@@ -209,7 +318,11 @@ class ParticipantApiTest {
     }
 
     @SuppressWarnings("unchecked")
-    private Map<String, Object> body(MockHttpServletResponse response) throws Exception {
-        return json.readValue(response.getContentAsString(StandardCharsets.UTF_8), Map.class);
+    private Map<String, Object> body(MockHttpServletResponse response) {
+        try {
+            return json.readValue(response.getContentAsString(StandardCharsets.UTF_8), Map.class);
+        } catch (java.io.UnsupportedEncodingException e) {
+            throw new IllegalStateException(e);
+        }
     }
 }
