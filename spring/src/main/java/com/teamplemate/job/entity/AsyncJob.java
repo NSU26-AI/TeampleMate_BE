@@ -32,6 +32,26 @@ public class AsyncJob extends BaseEntity {
         return job;
     }
 
+    public long ownerUserId() { return ownerUserId; }
+    public boolean begin(Instant now) {
+        if (status != Status.QUEUED) return false;
+        status = Status.RUNNING;
+        stage = "EXTRACT";
+        startedAt = now;
+        return true;
+    }
+    public void succeed(Instant now) {
+        if (status != Status.RUNNING) return;
+        status = Status.SUCCEEDED;
+        errorCode = null;
+        finishedAt = now;
+    }
+    public void fail(String code, Instant now) {
+        if (status != Status.QUEUED && status != Status.RUNNING) return;
+        status = Status.FAILED;
+        errorCode = code;
+        finishedAt = now;
+    }
     public Kind kind() { return kind; }
     public Long roomId() { return roomId; }
     public Long resourceId() { return resourceId; }
