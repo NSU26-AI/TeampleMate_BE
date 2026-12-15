@@ -5,6 +5,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 import com.teamplemate.PostgresTestConfig;
+import com.teamplemate.room.dto.RoomInput;
+import com.teamplemate.room.service.RoomCreationService;
 import com.teamplemate.shared.error.ApiException;
 import com.teamplemate.shared.error.ErrorCode;
 import com.teamplemate.shared.idempotency.IdempotencyService;
@@ -13,6 +15,7 @@ import com.teamplemate.user.service.UserService;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
+import java.time.OffsetDateTime;
 import java.util.concurrent.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -45,6 +48,7 @@ class TimetableUploadApiTest {
     @Autowired JsonMapper json;
     @Autowired JdbcTemplate jdbc;
     @Autowired UserService users;
+    @Autowired RoomCreationService rooms;
     @Autowired AccessTokens tokens;
     @Autowired IdempotencyService idempotency;
     @Autowired TestObjectStorage storage;
@@ -281,13 +285,31 @@ class TimetableUploadApiTest {
         for (String key : List.of("", " ", "x".repeat(101), "bad\tkey")) {
             error(mvc.perform(builder(user, key, part("시간표.png", "image/png", png))), 400, "VALIDATION_ERROR");
         }
-        // RECORDING은 이제 지원하므로(RecordingUploadApiTest) 아직 미지원인 종류만 확인한다
         for (String kind : List.of("ASSIGNMENT", "RUBRIC", "unknown")) {
             error(mvc.perform(multipart("/api/v1/files").file(part("시간표.png", "image/png", png)).param("kind", kind)
                     .header("Authorization", bearer(user)).header("Idempotency-Key", "kind")),
-                    kind.equals("unknown") ? 400 : 503, kind.equals("unknown") ? "VALIDATION_ERROR" : "DEPENDENCY_UNAVAILABLE");
+                    400, "VALIDATION_ERROR");
         }
         assertNoWrite();
+    }
+
+    @Test
+    void uploadsAssignmentAndRubricDocumentsForRoomMembers() throws Exception {
+        long roomId = Long.parseLong(rooms.create(user, UUID.randomUUID().toString(), new RoomInput("과제 업로드",
+                OffsetDateTime.parse("2027-01-01T00:00:00Z"), "Asia/Seoul", "방장", true, true)).body().id());
+        byte[] pdf = "%PDF-1.7\n%%EOF".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        for (String kind : List.of("ASSIGNMENT", "RUBRIC")) {
+            var response = mvc.perform(multipart("/api/v1/files").file(part("안내문.pdf", "application/pdf", pdf))
+                            .param("kind", kind).param("roomId", Long.toString(roomId))
+                            .header("Authorization", bearer(user)).header("Idempotency-Key", UUID.randomUUID().toString()))
+                    .andExpect(status().isCreated()).andReturn().getResponse();
+            JsonNode body = json.readTree(response.getContentAsString());
+            long id = Long.parseLong(body.get("id").asString());
+            var row = jdbc.queryForMap("SELECT kind, room_id, storage_key FROM files WHERE id = ?", id);
+            assertThat(row.get("kind")).isEqualTo(kind);
+            assertThat(row.get("room_id")).isEqualTo(roomId);
+            assertThat(storage.objects.get(row.get("storage_key"))).isEqualTo(pdf);
+        }
     }
 
     private void assertNoWrite() { assertThat(fileCount()).isZero(); assertThat(recordCount()).isZero(); assertThat(storage.puts.get()).isZero(); }

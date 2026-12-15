@@ -41,7 +41,17 @@ public class StoredFile extends BaseEntity {
         return file;
     }
 
+    public static StoredFile assignmentDocument(long userId, long roomId, Kind kind, String key, String name,
+            String mime, long size) {
+        if (kind != Kind.ASSIGNMENT && kind != Kind.RUBRIC) throw new IllegalArgumentException("과제 파일 종류가 아닙니다.");
+        StoredFile file = recording(userId, roomId, key, name, mime, size);
+        file.kind = kind;
+        return file;
+    }
+
     public Kind kind() { return kind; }
+    public long ownerUserId() { return ownerUserId; }
+    public Long roomId() { return roomId; }
     /** 내부 전용: R2 객체 키. 공개 API 응답에 절대 넣지 않는다(presigned URL 발급 등 서버 내부에서만 쓴다). */
     public String storageKey() { return storageKey; }
     public String originalName() { return originalName; }

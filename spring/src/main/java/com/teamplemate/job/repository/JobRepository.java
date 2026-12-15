@@ -16,4 +16,6 @@ public interface JobRepository extends JpaRepository<AsyncJob, Long> {
     Optional<AsyncJob> findByIdAndOwnerUserId(long id, long ownerUserId);
     boolean existsByOwnerUserIdAndKindAndResourceIdAndStatusIn(long ownerUserId, AsyncJob.Kind kind,
             long resourceId, Collection<AsyncJob.Status> statuses);
+    boolean existsByRoomIdAndKindAndResourceIdAndStatusIn(long roomId, AsyncJob.Kind kind,
+            long resourceId, Collection<AsyncJob.Status> statuses);
 }

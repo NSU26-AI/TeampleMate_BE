@@ -100,6 +100,14 @@ class TimetableDownloadApiTest {
         error(mvc.perform(get(path()).header("Authorization", bearer(other)).header("X-User-Id", owner)
                 .param("ownerUserId", Long.toString(owner))), 404, "RESOURCE_NOT_FOUND");
         assertThat(storage.opens.get()).isZero();
+
+        jdbc.update("UPDATE files SET kind = 'ASSIGNMENT', room_id = ? WHERE id = ?", room, fileId);
+        long outsider = users.signIn("file-outsider-" + UUID.randomUUID(), "외부 사용자");
+        request(Long.toString(fileId), outsider).andExpect(status().isForbidden());
+        request(Long.toString(fileId), owner).andExpect(status().isOk()).andExpect(content().bytes(bytes));
+        request(Long.toString(fileId), other).andExpect(status().isOk()).andExpect(content().bytes(bytes));
+        assertThat(storage.opens.get()).isEqualTo(2);
+        assertThat(storage.closes.get()).isEqualTo(2);
     }
 
     @Test
@@ -200,11 +208,11 @@ class TimetableDownloadApiTest {
     }
 
     @Test
-    void reportAndOtherKindsAreNotExposedBeforeTheirAccessRulesExist() throws Exception {
+    void reportFilesRemainHiddenUntilTheirAccessRulesExist() throws Exception {
         long room = Long.parseLong(creation.create(owner, UUID.randomUUID().toString(), new RoomInput("보고서 방",
                 OffsetDateTime.parse("2027-01-01T00:00:00Z"), "Asia/Seoul", "방장별명", true, true)).body().id());
         jdbc.update("UPDATE files SET kind = 'REPORT', room_id = ? WHERE id = ?", room, fileId);
-        error(request(Long.toString(fileId), owner), 503, "DEPENDENCY_UNAVAILABLE");
+        error(request(Long.toString(fileId), owner), 404, "RESOURCE_NOT_FOUND");
         error(request(Long.toString(fileId), other), 404, "RESOURCE_NOT_FOUND");
         assertThat(storage.opens.get()).isZero();
     }
