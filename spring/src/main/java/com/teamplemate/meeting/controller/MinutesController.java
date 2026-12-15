@@ -7,10 +7,12 @@
  */
 package com.teamplemate.meeting.controller;
 
+import com.teamplemate.meeting.dto.MinutesConfirm;
 import com.teamplemate.meeting.dto.MinutesPatch;
 import com.teamplemate.meeting.dto.MinutesResponse;
 import com.teamplemate.meeting.dto.SpeakerResponse;
 import com.teamplemate.meeting.dto.UtterancePage;
+import com.teamplemate.meeting.service.MinutesConfirmService;
 import com.teamplemate.meeting.service.MinutesService;
 import com.teamplemate.meeting.service.SpeakerService;
 import com.teamplemate.meeting.service.TranscriptService;
@@ -19,6 +21,7 @@ import com.teamplemate.shared.error.ErrorCode;
 import com.teamplemate.shared.port.CurrentMemberPort;
 import jakarta.validation.Valid;
 import java.util.regex.Pattern;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -36,13 +39,15 @@ public class MinutesController {
 
     private final CurrentMemberPort currentMember;
     private final MinutesService minutes;
+    private final MinutesConfirmService confirmation;
     private final TranscriptService transcript;
     private final SpeakerService speakers;
 
-    public MinutesController(CurrentMemberPort currentMember, MinutesService minutes, TranscriptService transcript,
+    public MinutesController(CurrentMemberPort currentMember, MinutesService minutes, MinutesConfirmService confirmation, TranscriptService transcript,
             SpeakerService speakers) {
         this.currentMember = currentMember;
         this.minutes = minutes;
+        this.confirmation = confirmation;
         this.transcript = transcript;
         this.speakers = speakers;
     }
@@ -59,6 +64,13 @@ public class MinutesController {
     public MinutesResponse updateMinutes(@PathVariable long roomId, @PathVariable long meetingId,
             @RequestBody @Valid MinutesPatch request) {
         return minutes.update(roomId, meetingId, currentMember.require(roomId), request);
+    }
+
+    /** A051. OWNER 여부와 멱등 처리는 service가 한다. Idempotency-Key 헤더가 없으면 스프링이 400으로 거절한다. */
+    @PutMapping("/minutes/confirmation")
+    public MinutesResponse confirmMinutes(@PathVariable long roomId, @PathVariable long meetingId,
+            @RequestHeader("Idempotency-Key") String key, @RequestBody @Valid MinutesConfirm request) {
+        return confirmation.confirm(roomId, meetingId, currentMember.require(roomId), key, request).body();
     }
 
     /** A052. */
