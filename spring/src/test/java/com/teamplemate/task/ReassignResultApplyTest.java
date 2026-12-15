@@ -124,6 +124,24 @@ class ReassignResultApplyTest {
         assertThat(dueAt()).isEqualTo(DUE);
     }
 
+    @Test
+    @DisplayName("투표가 끝났을 때 새 마감이 이미 지났으면 과거 마감을 넣지 않고 취소한다")
+    void pastNewDueDateIsRejected() {
+        // 지금 마감(1시간 뒤)보다는 늦지만 투표 마감(12시간 뒤)보다는 이른 새 마감
+        Instant soon = NOW.plusSeconds(3600);
+        jdbc.update("update tasks set due_at = ? where id = ?", Timestamp.from(soon), taskId);
+        OpenedVote vote = adapter.open(roomId, taskId, CLOSES, new ReassignVotePort.Options(List.of(
+                new ReassignVotePort.Option("미루기", Action.POSTPONE, NOW.plusSeconds(7200), null, null, null),
+                new ReassignVotePort.Option("넘기기", Action.HANDOVER, null, mate, null, null),
+                new ReassignVotePort.Option("줄이기", Action.REDUCE_SCOPE, null, null, List.of(stepId), List.of()))));
+        cast(vote, Action.POSTPONE);
+
+        pass();
+
+        assertThat(status(vote)).isEqualTo("CANCELLED");
+        assertThat(dueAt()).isEqualTo(soon);
+    }
+
     private void choose(Action action) {
         OpenedVote vote = open();
         cast(vote, action);

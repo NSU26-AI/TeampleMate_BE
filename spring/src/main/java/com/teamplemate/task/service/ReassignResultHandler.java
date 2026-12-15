@@ -80,11 +80,11 @@ public class ReassignResultHandler implements VoteResultHandler {
 
     private void postpone(Task task, Instant newDueAt) {
         Instant previous = task.getDueAt();
-        // 투표 중에 마감이 이미 더 뒤로 바뀌었으면 앞당기지 않는다
-        if (!newDueAt.isAfter(previous)) {
+        Instant at = clock.roomNow(task.getRoomId());
+        // 투표 중에 마감이 더 뒤로 바뀌었으면 앞당기지 않고, 새 마감이 이미 지났으면 넣지 않는다
+        if (!newDueAt.isAfter(previous) || !newDueAt.isAfter(at)) {
             throw new ApiException(ErrorCode.INVALID_STATE);
         }
-        Instant at = clock.roomNow(task.getRoomId());
         task.edit(task.getTitle(), task.getDescription(), task.getRequiredSkills(), task.getEstimatedMinutes(),
                 newDueAt);
         task.touch(at);
