@@ -30,6 +30,27 @@ public class Timetable extends BaseEntity {
     public Long sourceFileId() { return sourceFileId; }
     public int version() { return version; }
     public State state() { return state; }
+    public void archive() {
+        if (state != State.CONFIRMED) throw new IllegalStateException("확정본만 보관할 수 있습니다.");
+        state = State.ARCHIVED;
+    }
+    public void confirm(int nextVersion, Instant at) {
+        if (state != State.DRAFT || nextVersion <= version) throw new IllegalStateException("초안만 확정할 수 있습니다.");
+        version = nextVersion;
+        state = State.CONFIRMED;
+        confirmedAt = at;
+    }
+    public Timetable revision(int nextVersion, Instant at) {
+        if (state != State.CONFIRMED || nextVersion <= version) throw new IllegalStateException("확정본만 수정할 수 있습니다.");
+        var revision = new Timetable();
+        revision.userId = userId;
+        revision.sourceFileId = sourceFileId;
+        revision.parsedResult = parsedResult;
+        revision.version = nextVersion;
+        revision.state = State.CONFIRMED;
+        revision.confirmedAt = at;
+        return revision;
+    }
     public void storeDraft(String json) {
         if (state != State.DRAFT) throw new IllegalStateException("초안만 변경할 수 있습니다.");
         parsedResult = json;

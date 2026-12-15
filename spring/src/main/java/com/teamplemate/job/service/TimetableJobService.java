@@ -5,6 +5,7 @@ import com.teamplemate.job.repository.JobRepository;
 import java.time.Clock;
 import java.util.Optional;
 import java.util.Set;
+import java.util.List;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -15,6 +16,12 @@ public class TimetableJobService {
     private final JobRepository jobs;
     private final Clock clock;
     public TimetableJobService(JobRepository jobs, Clock clock) { this.jobs = jobs; this.clock = clock; }
+
+    @Transactional(readOnly = true)
+    public boolean hasPending(long userId, long timetableId) {
+        return jobs.existsByOwnerUserIdAndKindAndResourceIdAndStatusIn(userId, AsyncJob.Kind.TIMETABLE_PARSE,
+                timetableId, List.of(AsyncJob.Status.QUEUED, AsyncJob.Status.RUNNING));
+    }
 
     @Transactional
     public long queue(long userId, long timetableId) {

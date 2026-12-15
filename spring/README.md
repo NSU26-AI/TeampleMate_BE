@@ -210,6 +210,23 @@ curl "http://localhost:8080/api/v1/users/me/timetables/current" \
 
 `./gradlew test --tests 'com.teamplemate.timetable.CurrentTimetableApiTest'`로 실제 PostgreSQL과 JWT, HTTP 경로에서 상태·소유권·오류·조회 무변경을 검증한다. 확정 저장 API가 구현되기 전까지 테스트는 확정 시간표를 SQL로 준비한다.
 
+## 시간표 수정·확정
+
+A015 `PUT /api/v1/users/me/timetables/{timetableId}/confirmation`은 본인의 DRAFT 또는 현재 CONFIRMED 시간표를 확정한다. JWT와 Idempotency-Key가 필요하다. `version`은 조회한 버전이며 `events`에는 유지할 수업을 모두 보낸다. 빈 배열도 허용한다. 인식 작업이 QUEUED·RUNNING이면 409 INVALID_STATE다.
+
+```bash
+curl -X PUT "http://localhost:8080/api/v1/users/me/timetables/$TIMETABLE_ID/confirmation" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" -H "Idempotency-Key: $REQUEST_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"version":1,"events":[{"kind":"CLASS","title":"알고리즘","recurrence":"WEEKLY","dayOfWeek":1,"startTime":"09:00","endTime":"10:00","validFrom":"2026-09-01","validUntil":"2026-12-31","timezone":"Asia/Seoul"}]}'
+```
+
+WEEKLY는 요일·시작/종료 시각·적용 시작/종료 날짜가 필요하다. ONCE는 offset이 있는 startsAt·endsAt이 필요하며 주간 필드와 함께 보낼 수 없다. 두 경우 모두 유효한 timezone을 지정하고 종료는 시작 이후여야 한다. CLASS 이외 종류·알 수 없는 필드·중복 JSON 필드는 거절한다.
+
+성공 시 이전 CONFIRMED를 ARCHIVED로 바꾸고 수업 전체와 증가한 사용자별 버전을 함께 저장한다. DRAFT는 같은 ID로 확정한다. 현재 확정본을 수정하면 새 ID의 확정본을 만들고 이전 스냅샷을 보관한다. 같은 키와 본문은 저장된 응답을 반환하며 다른 본문은 409 IDEMPOTENCY_KEY_REUSED, 버전이 오래됐으면 409 VERSION_CONFLICT다. 타인·없는 ID는 404 RESOURCE_NOT_FOUND, 잘못된 필드·조합은 400이다.
+
+`./gradlew test --tests 'com.teamplemate.timetable.TimetableConfirmApiTest' --tests 'com.teamplemate.timetable.TimetableParseHttpTest'`로 권한·버전·멱등·동시 요청·롤백과 인식 성공 및 실패 후 직접 입력의 실제 HTTP 흐름을 확인한다.
+
 ## 초대 링크 발급
 
 A026 `POST /api/v1/rooms/{roomId}/invites`는 활성 방장만 호출한다. access JWT와 `Idempotency-Key`가 필수이며 요청 본문은 보내지 않는다. 성공하면 `201`과 `{id, url, expiresAt}`를 반환한다. ID는 문자열이고 만료 시각은 UTC offset이 포함된 ISO 8601이다.

@@ -2,6 +2,7 @@ package com.teamplemate.timetable.entity;
 
 import com.teamplemate.shared.entity.BaseEntity;
 import com.teamplemate.timetable.port.TimetableParsePort.Event;
+import com.teamplemate.timetable.dto.TimetableConfirmation.ClassEvent;
 import jakarta.persistence.*;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -25,6 +26,25 @@ public class ScheduleEvent extends BaseEntity {
     @Column(name = "valid_until") private LocalDate validUntil;
     @Column(nullable = false, length = 50) private String timezone;
     protected ScheduleEvent() { }
+
+    public static ScheduleEvent confirmedClass(long userId, long timetableId, ClassEvent input) {
+        var event = new ScheduleEvent();
+        event.userId = userId;
+        event.timetableId = timetableId;
+        event.kind = "CLASS";
+        event.title = input.title();
+        event.location = input.location();
+        event.recurrence = input.recurrence();
+        event.dayOfWeek = input.dayOfWeek();
+        event.startTime = input.startTime();
+        event.endTime = input.endTime();
+        event.startsAt = input.startsAt();
+        event.endsAt = input.endsAt();
+        event.validFrom = input.validFrom();
+        event.validUntil = input.validUntil();
+        event.timezone = input.timezone();
+        return event;
+    }
 
     public static ScheduleEvent draftClass(long userId, long timetableId, Event input) {
         var event = new ScheduleEvent();
