@@ -302,3 +302,11 @@ curl -X PATCH "http://localhost:8080/api/v1/rooms/$ROOM_ID/members/me" \
 ```
 
 자동 검증은 `./gradlew test --tests com.teamplemate.room.RoomMemberNameApiTest`로 실행한다. 실제 JWT·PostgreSQL로 권한·입력·방 격리·중복·동시 요청과 변경 후 B 포트의 표시 이름을 검증한다. 게시 대기 규칙은 실제 이름 조회와 게시 서비스를 거쳐 새 닉네임이 문구·선택지에 있으면 거절하는지 확인한다. 이 테스트의 투표 생성 포트는 Mock이며 실제 투표 엔진은 후속 작업이다. `./scripts/test-auth-integration.sh`에는 Fake 카카오 로그인→방 생성→닉네임 변경→팀원 목록·전역 프로필 확인 흐름이 포함된다.
+
+## 팀원의 바쁨 정보
+
+A030 `GET /api/v1/rooms/{roomId}/busy-slots?from=...&to=...`는 활성 방 멤버에게 해당 방의 활성 팀원이 바쁜 시간을 반환한다. `from`과 `to`는 offset이 있는 ISO 8601 시각이며 `from`은 포함, `to`는 제외한다. 조회 구간은 최대 366일이다. 결과 구간은 요청 범위에 맞춰 잘라서 반환한다.
+
+응답은 배열이며 각 항목에는 `{memberId, startsAt, endsAt}`만 있다. `memberId`는 방 멤버 ID 문자열이고 시각은 UTC다. 과목명·일정 종류·강의실·시간표 및 원본 파일 ID는 포함하지 않는다. 확정 수업과 등록된 개인 일정만 계산하고 DRAFT·ARCHIVED 수업, LEFT·탈퇴 멤버는 제외한다. 매주 반복하는 수업은 일정의 시간대와 유효 기간을 적용한다.
+
+실제 HTTP·PostgreSQL 검증은 `./gradlew test --tests com.teamplemate.room.BusySlotHttpTest`로 실행한다.
