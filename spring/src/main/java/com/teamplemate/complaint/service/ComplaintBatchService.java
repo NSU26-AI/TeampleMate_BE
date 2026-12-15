@@ -1,10 +1,15 @@
 /*
- * 방 하나의 고충 배치: 분류, 처리 실행 생성, 승인 만료, 끝난 실행 닫기, 승인분 재개(PRD F-13·F-20, 이슈 #51).
- * 여기서는 게시하지 않는다. 게시는 재개된 에이전트 실행이 도구 API로 요청하고 서버가 다시 검증한다.
+ * 방 하나의 고충 배치: 분류, 처리 실행 생성, 초안 전·검토에서 실패한 건 재실행, 승인 만료, 끝난 실행 닫기, 승인분 재개와 게시
+ * (PRD F-13·F-20, 이슈 #51, #73).
+ *
+ * 게시는 원칙적으로 재개된 에이전트 실행이 도구 API로 요청하고 서버가 다시 검증한다. 다만 그 실행이 게시하지
+ * 못하고 끝났으면 재개할 실행이 없으므로, 이 배치가 LLM 없이 RuleVoteService.publishApproved로 직접 게시한다
+ * (검토 통과, 승인, 게시 시각, 이름 검사는 도구 게시와 같다).
  *
  * 누가 부르나: ComplaintBatchScheduler.
- * 무엇을 부르나: ComplaintClassificationService, ApprovalService, agentrun의 AgentRunService·AgentRunWorker,
- *              complaint의 repository, BatchTimePolicy, 방 시계(RoomClockPort), 방 설정(RoomSettingsPort).
+ * 무엇을 부르나: ComplaintClassificationService, ApprovalService, RuleVoteService, agentrun의
+ *              AgentRunService·AgentRunWorker, complaint의 repository, BatchTimePolicy, 방 시계(RoomClockPort),
+ *              방 설정(RoomSettingsPort).
  *
  * 이 클래스에는 @Transactional을 두지 않는다. 이유는 두 가지다.
  *  - 분류의 AI 호출이 길어 그동안 DB 연결을 붙잡지 않는다.
@@ -19,6 +24,7 @@ import com.teamplemate.agentrun.service.TriggerType;
 import com.teamplemate.complaint.entity.ApprovalStatus;
 import com.teamplemate.complaint.entity.Complaint;
 import com.teamplemate.complaint.entity.ComplaintStatus;
+import com.teamplemate.complaint.entity.ProposalStatus;
 import com.teamplemate.complaint.entity.RuleProposal;
 import com.teamplemate.complaint.port.RoomSettingsPort;
 import com.teamplemate.complaint.repository.ComplaintRepository;
@@ -53,6 +59,7 @@ public class ComplaintBatchService {
     private final ProposalApprovalRepository approvals;
     private final ComplaintClassificationService classification;
     private final ApprovalService approvalService;
+    private final RuleVoteService ruleVotes;
     private final AgentRunService runs;
     private final AgentRunWorker worker;
     private final BatchTimePolicy batchTimes;
@@ -61,13 +68,14 @@ public class ComplaintBatchService {
 
     public ComplaintBatchService(ComplaintRepository complaints, RuleProposalRepository proposals,
             ProposalApprovalRepository approvals, ComplaintClassificationService classification,
-            ApprovalService approvalService, AgentRunService runs, AgentRunWorker worker,
+            ApprovalService approvalService, RuleVoteService ruleVotes, AgentRunService runs, AgentRunWorker worker,
             BatchTimePolicy batchTimes, RoomClockPort clock, RoomSettingsPort settings) {
         this.complaints = complaints;
         this.proposals = proposals;
         this.approvals = approvals;
         this.classification = classification;
         this.approvalService = approvalService;
+        this.ruleVotes = ruleVotes;
         this.runs = runs;
         this.worker = worker;
         this.batchTimes = batchTimes;
@@ -76,7 +84,8 @@ public class ComplaintBatchService {
     }
 
     /**
-     * 이 방의 고충을 지금 상태에 맞게 한 단계씩 진행한다. 여러 번 불러도 실행이 늘거나 두 번 재개되지 않는다.
+     * 이 방의 고충을 지금 상태에 맞게 한 단계씩 진행한다. 여러 번 불러도 같은 처리 시각에는 실행이 늘거나,
+     * 두 번 재개되거나, 투표가 두 번 열리지 않는다.
      * cutoff(가장 최근에 지난 처리 시각)까지의 접수·승인만 처리해, 접수 직후에는 팀에 꺼내지 않는다.
      */
     public void process(long roomId) {
@@ -96,24 +105,68 @@ public class ComplaintBatchService {
             classification.classifyDue(roomId, cutoff);
         }
         startRuns(roomId, cutoff);
+        retryReviews(roomId, cutoff);
         expireApprovals(roomId);
         // 만료 처리 뒤에 읽어야 방금 만료된 고충의 실행도 같은 회차에 닫힌다
         closeEndedRuns(roomId);
         resumeApproved(roomId, cutoff);
     }
 
-    // 분류까지 끝난 접수 고충마다 제보자 소유의 비공개 실행을 만든다. 키가 고충 ID라 고충당 하나다.
+    // 분류까지 끝난 접수 고충마다 제보자 소유의 비공개 실행을 만든다. 첫 실행의 키는 고충 ID라 고충당 하나다.
     // 심각한 고충은 분류 때 RESOLVED가 되어 여기에 오지 않는다.
     // 새로 만든 실행은 커밋 뒤에 자동으로 시작된다(RunQueuedListener). 이미 있는데 아직 QUEUED면
-    // 실행기 포화 등으로 시작하지 못한 것이라 다시 제출한다. 두 번 제출돼도 claim이 한 번만 시작시킨다
+    // 실행기 포화 등으로 시작하지 못한 것이라 다시 제출한다. 두 번 제출돼도 claim이 한 번만 시작시킨다.
+    // 첫 실행이 초안을 쓰기 전에 끝나면(429 등) 고충은 RECEIVED에 남는다. 그 실행이 cutoff 전에 끝났으면
+    // 재시도 실행을 만든다(이슈 #73). cutoff 뒤에 끝난 것은 다음 처리 시각까지 기다려 같은 장애의 반복을 피한다
     private void startRuns(long roomId, Instant cutoff) {
         forEachComplaint(roomId, complaints.findByRoomIdAndStatusAndCategoryIsNotNullAndCreatedAtLessThanEqualOrderById(
                 roomId, ComplaintStatus.RECEIVED, cutoff), complaint -> {
                     String key = "complaint-" + complaint.getId();
-                    runs.findQueued(roomId, TriggerType.COMPLAINT_BATCH, key).ifPresentOrElse(worker::execute,
-                            () -> runs.startPrivate(roomId, TriggerType.COMPLAINT_BATCH, key,
-                                    complaint.getReporterMemberId()));
+                    runs.findQueued(roomId, TriggerType.COMPLAINT_BATCH, key).ifPresentOrElse(worker::execute, () -> {
+                        // 이미 있으면 만들지 않고 첫 실행의 ID를 돌려준다
+                        long first = runs.startPrivate(roomId, TriggerType.COMPLAINT_BATCH, key,
+                                complaint.getReporterMemberId());
+                        if (runs.endedBefore(first, cutoff)) {
+                            startRetry(roomId, complaint, cutoff);
+                        }
+                    });
                 });
+    }
+
+    // 검토가 429 같은 장애로 실패한 채 실행이 끝나면 고충은 REVIEWING에 남고, 제안은 DRAFT(결과 없음)나
+    // REVIEW_FAILED(재작성 전)다. 그대로 두면 영구히 멈추므로 새 실행을 만든다(이슈 #73).
+    // 초안을 쓴 시각이 cutoff 전인 것만 고른다. 처리 시각 직후에 실패한 검토를 1분 뒤 바로 다시 돌리면 같은
+    // 장애(429)가 반복된다. 재시도 실행은 처리 시각당 하나다(startRetry).
+    // HELD(재작성 한도 소진, PRD F-20 최대 2회)와 검토를 통과한 제안은 건드리지 않는다
+    private void retryReviews(long roomId, Instant cutoff) {
+        forEachComplaint(roomId, withProposal(roomId, ComplaintStatus.REVIEWING), complaint -> {
+            RuleProposal proposal = proposalOf(complaint);
+            boolean unfinished = proposal.getStatus() == ProposalStatus.DRAFT
+                    || proposal.getStatus() == ProposalStatus.REVIEW_FAILED;
+            boolean waitedForBatch = proposal.getDraftedAt() != null && proposal.getDraftedAt().isBefore(cutoff);
+            // 초안을 쓴 실행이 아직 돌 수 있으면 그 실행에 맡긴다
+            if (!unfinished || !waitedForBatch || !runs.isEnded(proposal.getAgentRunId())) {
+                return;
+            }
+            startRetry(roomId, complaint, cutoff);
+        });
+    }
+
+    // 초안 전 실패(startRuns)와 검토 실패(retryReviews)가 함께 쓰는 재시도 실행 생성. 키에 cutoff가 들어가
+    // 처리 시각당 실행은 하나다. 접두사가 -retry-로 끝나 고충 1과 10이 섞이지 않는다
+    private void startRetry(long roomId, Complaint complaint, Instant cutoff) {
+        String prefix = "complaint-" + complaint.getId() + "-retry-";
+        // 이전 처리 시각의 재시도 실행이 남아 있으면 새로 만들지 않는다. 두 실행이 같은 고충을 함께 다루게 된다.
+        // 시작하지 못한(QUEUED) 것은 다시 제출하고, 도는 중이면 기다린다
+        runs.findUnfinished(roomId, TriggerType.COMPLAINT_BATCH, prefix).ifPresentOrElse(
+                run -> {
+                    if (run.queued()) {
+                        worker.execute(run.id());
+                    }
+                },
+                // 같은 cutoff의 실행이 이미 끝났으면 startPrivate가 그 ID를 돌려줄 뿐 다시 돌지 않는다
+                () -> runs.startPrivate(roomId, TriggerType.COMPLAINT_BATCH, prefix + cutoff.getEpochSecond(),
+                        complaint.getReporterMemberId()));
     }
 
     // 승인 만료는 처리 시각과 관계없이 24시간이 지나면 적용한다
@@ -128,7 +181,10 @@ public class ComplaintBatchService {
                 complaint -> runs.closeInterrupted(proposalOf(complaint).getAgentRunId()));
     }
 
-    // 승인된 고충은 승인 뒤에 처리 시각이 한 번 지나야 재개한다(PRD F-20 "다음 고충 처리 시각에 게시")
+    // 승인된 고충은 승인 뒤에 처리 시각이 한 번 지나야 게시 단계로 간다(PRD F-20 "다음 고충 처리 시각에 게시").
+    // 멈춘 실행이 있으면 재개해 게시하게 하고, 실행이 이미 끝났는데 APPROVED면 게시에 실패한 것이라 직접 게시한다.
+    // 직접 게시가 또 실패하면 APPROVED로 남아 다음 주기에 다시 시도한다(LLM 호출 없음, 이슈 #73).
+    // QUEUED·RUNNING 실행은 게시하는 중일 수 있어 건드리지 않는다
     private void resumeApproved(long roomId, Instant cutoff) {
         forEachComplaint(roomId, withProposal(roomId, ComplaintStatus.APPROVED), complaint -> {
             RuleProposal proposal = proposalOf(complaint);
@@ -136,10 +192,15 @@ public class ComplaintBatchService {
                     .findFirstByProposalIdAndStatusOrderByIdDesc(proposal.getId(), ApprovalStatus.APPROVED)
                     .filter(approval -> !approval.getRespondedAt().isAfter(cutoff))
                     .isPresent();
-            // 이미 재개했거나 끝난 실행은 건너뛴다. 중복 재개는 워커의 claimResume이 한 번 더 막는다.
+            if (!due) {
+                return;
+            }
+            // 중복 재개는 워커의 claimResume이 한 번 더 막는다.
             // 실행기가 가득 차 거절되면 실행은 INTERRUPTED로 남아 다음 주기에 다시 시도한다
-            if (due && runs.isInterrupted(proposal.getAgentRunId())) {
+            if (runs.isInterrupted(proposal.getAgentRunId())) {
                 worker.resume(proposal.getAgentRunId());
+            } else if (runs.isEnded(proposal.getAgentRunId())) {
+                ruleVotes.publishApproved(roomId, proposal.getId());
             }
         });
     }

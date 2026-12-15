@@ -4,6 +4,9 @@ import com.teamplemate.room.entity.Room;
 import com.teamplemate.room.entity.RoomMember;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -11,6 +14,9 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface RoomRepository extends JpaRepository<Room, Long> {
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT r FROM Room r WHERE r.id = :id")
+    Optional<Room> lockById(@Param("id") long id);
     @Query("""
             SELECT r FROM Room r WHERE EXISTS (
                 SELECT m.id FROM RoomMember m WHERE m.roomId = r.id AND m.userId = :userId AND m.status = :status
