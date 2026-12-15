@@ -54,6 +54,15 @@ public class VoteQueryService {
     }
 
     /**
+     * 이 회의에 아직 끝나지 않은 투표가 있는가. OPEN(표 받는 중)과 CLOSED(마감했지만 결과 적용 전, 동률 결정 대기 포함)가
+     * 열린 투표다. CANCELLED·APPLIED는 끝난 투표다. 회의 시간 투표를 다시 열 수 있는지 판단할 때 쓴다.
+     */
+    @Transactional(readOnly = true)
+    public boolean hasOpenVoteForMeeting(long meetingId) {
+        return votes.existsByMeetingIdAndStatusIn(meetingId, List.of(VoteStatus.OPEN, VoteStatus.CLOSED));
+    }
+
+    /**
      * @param cursor 앞 페이지 마지막 투표의 ID. 없으면 처음부터
      * @param limit  1~100. 없으면 20
      */

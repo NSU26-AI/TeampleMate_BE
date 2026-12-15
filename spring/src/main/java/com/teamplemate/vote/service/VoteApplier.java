@@ -81,7 +81,7 @@ public class VoteApplier {
             return;
         }
         VoteOption winner = options.findById(vote.getWinningOptionId()).orElseThrow();
-        handler.apply(new VoteOutcome(vote.getId(), vote.getRoomId(), vote.getTaskId(), vote.getRuleProposalId(),
+        handler.apply(new VoteOutcome(vote.getId(), vote.getRoomId(), vote.getMeetingId(), vote.getTaskId(), vote.getRuleProposalId(),
                 winner.getAction(), winner.getLabel(), winner.getParameters()));
         vote.applied();
     }

@@ -20,6 +20,9 @@ public interface VoteRepository extends JpaRepository<Vote, Long> {
     @Query("select v from Vote v where v.id = :id")
     Optional<Vote> findByIdForUpdate(@Param("id") long id);
 
+    /** 이 회의의 시간 투표 중 해당 상태인 것이 있는가. */
+    boolean existsByMeetingIdAndStatusIn(long meetingId, java.util.Collection<com.teamplemate.vote.entity.VoteStatus> statuses);
+
     /** 방의 투표를 최신순(ID 내림차순)으로, beforeId보다 작은 것부터. */
     List<Vote> findByRoomIdAndIdLessThanOrderByIdDesc(long roomId, long beforeId, Limit limit);
 
