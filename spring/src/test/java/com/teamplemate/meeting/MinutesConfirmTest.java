@@ -68,6 +68,8 @@ class MinutesConfirmTest {
     private FakeRoomClockPort clock;
     @Autowired
     private ApplicationEvents events;
+    @Autowired
+    private com.teamplemate.meeting.service.AttendanceStatsService stats;
 
     private MockMvc mvc;
     private long roomId;
@@ -140,6 +142,34 @@ class MinutesConfirmTest {
                 .isEqualTo("COMPLETED");
         assertThat(events.stream(MinutesConfirmedEvent.class).toList())
                 .containsExactly(new MinutesConfirmedEvent(meetingId, roomId));
+    }
+
+    @Test
+    @DisplayName("수동 입력 경로: 예정(SCHEDULED) 회의를 확정하면 COMPLETED가 되어 출석 통계(A097)의 meetingCount에 잡힌다")
+    void confirmCompletesScheduledMeeting() throws Exception {
+        assertThat(jdbc.queryForObject("select status from meetings where id = ?", String.class, meetingId))
+                .isEqualTo("SCHEDULED");
+
+        assertThat(confirm(1, "[\"c1\"]", "[]", key()).getStatus()).isEqualTo(200);
+
+        assertThat(jdbc.queryForObject("select status from meetings where id = ?", String.class, meetingId))
+                .isEqualTo("COMPLETED");
+        assertThat(stats.stats(roomId, STARTS.minusSeconds(3600), ENDS.plusSeconds(3600)).meetingCount())
+                .isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("취소된 회의는 확정을 409 INVALID_STATE로 거절하고 할 일을 만들지 않는다")
+    void cancelledMeetingCannotBeConfirmed() throws Exception {
+        jdbc.update("update meetings set status = 'CANCELLED' where id = ?", meetingId);
+
+        MockHttpServletResponse response = confirm(1, "[\"c1\"]", "[]", key());
+
+        assertThat(response.getStatus()).isEqualTo(409);
+        assertThat(body(response).get("code")).isEqualTo("INVALID_STATE");
+        assertThat(count("tasks")).isZero();
+        assertThat(jdbc.queryForObject("select state from meeting_minutes where meeting_id = ?", String.class,
+                meetingId)).isEqualTo("DRAFT");
     }
 
     @Test

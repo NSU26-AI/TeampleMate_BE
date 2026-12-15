@@ -116,6 +116,23 @@ public class Meeting extends BaseEntity {
         this.status = MeetingStatus.SCHEDULED;
     }
 
+    /**
+     * 회의록 확정(A051) 때 회의를 정리가 끝난 상태로 맞춘다. 수동 입력(A050) 경로는 녹음 정리(PROCESSING)를 거치지 않아
+     * 확정 시점에도 SCHEDULED일 수 있는데, 그대로 두면 출석 어댑터·통계·고충 근거(COMPLETED 회의만 센다)에서 빠진다.
+     * SCHEDULED면 COMPLETED로 바꾸고, 이미 COMPLETED(녹음 정리 경로)면 아무것도 하지 않는다.
+     *
+     * @param at 확정 시각(방 시각, 데모 시간 이동을 따른다)
+     * @throws ApiException INVALID_STATE: 취소됐거나 아직 일정 전(DRAFT), 정리 중(PROCESSING)인 회의
+     */
+    public void completeOnConfirmation(Instant at) {
+        if (status == MeetingStatus.COMPLETED) {
+            return;
+        }
+        requireStatus(MeetingStatus.SCHEDULED);
+        this.status = MeetingStatus.COMPLETED;
+        this.processedAt = at;
+    }
+
     private void requireStatus(MeetingStatus expected) {
         if (status != expected) {
             throw new ApiException(ErrorCode.INVALID_STATE);

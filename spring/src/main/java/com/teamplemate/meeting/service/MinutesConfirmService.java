@@ -8,6 +8,7 @@
  * 한 트랜잭션에서 하는 일(IdempotencyService가 감싼 트랜잭션에 모두 합류한다):
  *  1. 회의록을 읽고 상태(확정이면 INVALID_STATE)와 version(다르면 VERSION_CONFLICT)을 확인한다.
  *  2. 후보 키를 검증한다(없는 키, 중복 키, 확인·연결 양쪽에 있는 키는 400).
+ *  2-1. 회의가 SCHEDULED이면 COMPLETED로 바꾼다(수동 입력 경로). 취소된 회의는 INVALID_STATE로 거절한다.
  *  3. 회의록을 먼저 확정하고 즉시 반영(flush)한다. 같은 version을 든 동시 요청은 여기서 한쪽이 낙관적 락으로 막혀
  *     (409) 할 일이 두 벌 생기지 않는다. RecordingProcessService, MinutesService.update와 같은 방식이다.
  *  4. 확인한 후보를 TaskCreationService.createFromMinutes로 넘겨 할 일을 만든다(이 호출이 MINUTES_READY 실행도 만든다).
@@ -101,7 +102,7 @@ public class MinutesConfirmService {
      * @param key Idempotency-Key. 같은 키·같은 본문이면 처음 응답을 그대로 돌려주고, 본문이 다르면 거절한다
      * @return 200과 확정된 회의록
      * @throws ApiException FORBIDDEN(방장 아님), RESOURCE_NOT_FOUND(이 방의 회의가 아니거나 회의록 없음, 또는
-     *                      연결한 업무가 이 방의 것이 아님), INVALID_STATE(이미 확정), VERSION_CONFLICT(version 다름 또는
+     *                      연결한 업무가 이 방의 것이 아님), INVALID_STATE(이미 확정, 취소된 회의), VERSION_CONFLICT(version 다름 또는
      *                      동시 확정에서 늦음), VALIDATION_ERROR(후보 키 오류, 후보 값 오류), IDEMPOTENCY_KEY_REUSED
      */
     public IdempotentResponse<MinutesResponse> confirm(long roomId, long meetingId, CurrentMember actor, String key,
@@ -135,6 +136,8 @@ public class MinutesConfirmService {
         // 회의록을 먼저 확정하고 반영한다. 같은 version을 든 동시 요청의 늦은 쪽은 UPDATE가 0행이라 409가 되어
         // 아래 할 일 생성까지 가지 못한다. confirm()이 상태·확정자·시각을 함께 바꾼다(ck_minutes_confirm)
         Instant now = clock.roomNow(roomId);
+        // 수동 입력 경로의 회의는 아직 SCHEDULED라 COMPLETED로 바꾼다(출석·통계·고충 근거에 잡히게). 취소된 회의는 여기서 거절된다
+        meeting.completeOnConfirmation(now);
         target.confirm(actorMemberId, now);
         minutes.flush();
 
