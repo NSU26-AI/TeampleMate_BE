@@ -4,7 +4,7 @@
  * 누가 부르나: RecordingController.
  * 무엇을 부르나: meeting 저장소, RecordingFilePort, MeetingJobPort, RecordingPipeline, IdempotencyService.
  *
- * 검증 순서(방 구성원 확인은 컨트롤러가 먼저 한다): 회의가 이 방의 것인가(404) -> 회의가 SCHEDULED인가(409)
+ * 검증 순서(방 구성원 확인은 컨트롤러가 먼저 한다): 회의가 이 방의 것인가(404) -> 회의가 SCHEDULED인가(409) -> 회의록이 아직 없는가(409)
  * -> 같은 방의 RECORDING 파일인가(404, 존재를 숨긴다) -> 참석 예정자 전원이 녹음에 동의했는가(409, PRD F-07).
  * 같은 Idempotency-Key 재요청은 검증 없이 처음의 202 응답을 그대로 돌려준다(작업을 또 만들지 않는다).
  */
@@ -17,6 +17,7 @@ import com.teamplemate.meeting.entity.MeetingParticipant;
 import com.teamplemate.meeting.entity.MeetingStatus;
 import com.teamplemate.meeting.port.MeetingJobPort;
 import com.teamplemate.meeting.port.RecordingFilePort;
+import com.teamplemate.meeting.repository.MeetingMinutesRepository;
 import com.teamplemate.meeting.repository.MeetingParticipantRepository;
 import com.teamplemate.meeting.repository.MeetingRepository;
 import com.teamplemate.shared.error.ApiException;
@@ -43,6 +44,7 @@ public class RecordingProcessService {
 
     private final MeetingRepository meetings;
     private final MeetingParticipantRepository participants;
+    private final MeetingMinutesRepository minutes;
     private final RecordingFilePort files;
     private final MeetingJobPort jobs;
     private final RecordingPipeline pipeline;
@@ -52,10 +54,11 @@ public class RecordingProcessService {
     private final TransactionTemplate requiresNew;
 
     public RecordingProcessService(MeetingRepository meetings, MeetingParticipantRepository participants,
-            RecordingFilePort files, MeetingJobPort jobs, RecordingPipeline pipeline, IdempotencyService idempotency,
+            MeetingMinutesRepository minutes, RecordingFilePort files, MeetingJobPort jobs, RecordingPipeline pipeline, IdempotencyService idempotency,
             PlatformTransactionManager manager) {
         this.meetings = meetings;
         this.participants = participants;
+        this.minutes = minutes;
         this.files = files;
         this.jobs = jobs;
         this.pipeline = pipeline;
@@ -68,7 +71,7 @@ public class RecordingProcessService {
     /**
      * @param userId 요청자의 사용자 ID(작업 소유자). 방 구성원 확인은 호출자가 이미 했다
      * @return 202와 작업 정보. 같은 키의 재요청이면 처음 응답
-     * @throws ApiException RESOURCE_NOT_FOUND(이 방의 회의나 파일이 아님), INVALID_STATE(SCHEDULED가 아니거나 미동의자 있음),
+     * @throws ApiException RESOURCE_NOT_FOUND(이 방의 회의나 파일이 아님), INVALID_STATE(SCHEDULED가 아니거나 회의록이 이미 있거나 미동의자 있음),
      *                      IDEMPOTENCY_KEY_REUSED, DEPENDENCY_UNAVAILABLE(작업 기록소를 쓸 수 없음)
      */
     public IdempotentResponse<Accepted> start(long roomId, long meetingId, long userId, String key, FileInput input) {
@@ -84,6 +87,10 @@ public class RecordingProcessService {
         Meeting meeting = meetings.findByIdAndRoomId(meetingId, roomId)
                 .orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
         if (meeting.getStatus() != MeetingStatus.SCHEDULED) {
+            throw new ApiException(ErrorCode.INVALID_STATE);
+        }
+        // 이미 회의록(사람이 수동으로 쓴 것 포함)이 있으면 AI를 돌려도 저장 단계에서 거절되어 비용만 든다. 미리 막는다
+        if (minutes.existsByMeetingId(meetingId)) {
             throw new ApiException(ErrorCode.INVALID_STATE);
         }
         // 다른 방, 다른 종류, 없는 파일을 구분하지 않고 404 하나로 답한다(존재 여부를 숨긴다)

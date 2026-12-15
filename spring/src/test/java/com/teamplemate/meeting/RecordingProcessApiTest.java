@@ -232,6 +232,20 @@ class RecordingProcessApiTest {
     }
 
     @Test
+    @DisplayName("이미 회의록(수동 입력 포함)이 있는 회의는 409 INVALID_STATE이고 AI 작업을 만들지 않는다(AI 비용 낭비 방지)")
+    void rejectsWhenMinutesAlreadyExist() throws Exception {
+        jdbc.update("insert into meeting_minutes (meeting_id, summary, task_candidates, state, version, "
+                + "created_at, updated_at) values (?, '직접 쓴 요약', '[]'::jsonb, 'DRAFT', 1, now(), now())", meetingId);
+
+        MockHttpServletResponse response = start(UUID.randomUUID().toString(), fileId);
+
+        assertThat(response.getStatus()).isEqualTo(409);
+        assertThat(body(response).get("code")).isEqualTo("INVALID_STATE");
+        assertThat(jobs.all()).isEmpty();
+        assertThat(meetingStatus()).isEqualTo("SCHEDULED");
+    }
+
+    @Test
     @DisplayName("방 구성원이 아니면 403이고 어떤 검증도 하지 않는다")
     void nonMemberIsForbidden() throws Exception {
         currentMember.clear();
