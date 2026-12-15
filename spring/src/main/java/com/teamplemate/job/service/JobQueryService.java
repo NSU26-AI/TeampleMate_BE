@@ -52,12 +52,13 @@ public class JobQueryService {
             }
         }
 
-        // 2) 팀 회의 정리 작업: 소유자가 아니어도 그 방의 활성 멤버면 볼 수 있다
+        // 2) 방 단위 작업: 소유자가 아니어도 그 방의 활성 멤버면 볼 수 있다
         var job = jobs.findById(jobId).orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
-        if (job.kind() == AsyncJob.Kind.MEETING_PROCESS && job.roomId() != null) {
+        if ((job.kind() == AsyncJob.Kind.MEETING_PROCESS || job.kind() == AsyncJob.Kind.ASSIGNMENT_PARSE)
+                && job.roomId() != null) {
             boolean member = rooms.activeMemberUsers(job.roomId()).stream().anyMatch(m -> m.userId() == userId);
             if (member) {
-                return toResponse(job, "MEETING");
+                return toResponse(job, job.kind() == AsyncJob.Kind.MEETING_PROCESS ? "MEETING" : "ASSIGNMENT");
             }
         }
 
@@ -75,7 +76,8 @@ public class JobQueryService {
         String stage = job.status() != AsyncJob.Status.QUEUED && job.stage() != null
                 && PUBLIC_STAGES.contains(job.stage()) ? job.stage() : null;
         String resourceId = job.resourceId() == null ? null : job.resourceId().toString();
-        boolean manualEntry = failed && resourceId != null && job.kind() == AsyncJob.Kind.TIMETABLE_PARSE;
+        boolean manualEntry = failed && resourceId != null
+                && (job.kind() == AsyncJob.Kind.TIMETABLE_PARSE || job.kind() == AsyncJob.Kind.ASSIGNMENT_PARSE);
         return new JobResponse(job.getId().toString(), job.kind().name(), job.status().name(), stage,
                 resourceId == null ? null : resourceType, resourceId, error, manualEntry);
     }

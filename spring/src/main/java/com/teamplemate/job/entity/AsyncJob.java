@@ -47,6 +47,17 @@ public class AsyncJob extends BaseEntity {
         return job;
     }
 
+    public static AsyncJob assignment(long ownerUserId, long roomId, long assignmentId) {
+        if (ownerUserId <= 0 || roomId <= 0 || assignmentId <= 0) throw new IllegalArgumentException("양수 ID가 필요합니다.");
+        var job = new AsyncJob();
+        job.ownerUserId = ownerUserId;
+        job.roomId = roomId;
+        job.kind = Kind.ASSIGNMENT_PARSE;
+        job.resourceId = assignmentId;
+        job.status = Status.QUEUED;
+        return job;
+    }
+
     /**
      * 회의 정리 작업의 단계를 표시한다(CONVERT, STT, EXTRACT, ASSIGN). 처음 부르면 QUEUED에서 RUNNING으로 바뀐다.
      * 이미 끝난 작업(SUCCEEDED, FAILED)은 바꾸지 않는다. begin은 단계를 EXTRACT로 고정해서 쓰지 않는다.

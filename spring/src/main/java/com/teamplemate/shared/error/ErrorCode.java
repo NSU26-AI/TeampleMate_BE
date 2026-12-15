@@ -36,6 +36,7 @@ public enum ErrorCode {
     APPROVAL_VERSION_MISMATCH(HttpStatus.CONFLICT, "승인하려는 초안이 최신 버전이 아닙니다."),
     APPROVAL_EXPIRED(HttpStatus.CONFLICT, "승인 가능한 시간이 지났습니다."),
     REPORT_NOT_CONFIRMED(HttpStatus.CONFLICT, "아직 모든 팀원이 리포트를 확인하지 않았습니다."),
+    RUBRIC_REQUIRED(HttpStatus.CONFLICT, "평가 항목을 먼저 확정해 주세요."),
 
     // 429: 코드가 정한 횟수 제한(PRD "코드가 지키는 규칙")
     FOLLOWUP_LIMIT(HttpStatus.TOO_MANY_REQUESTS, "같은 사람에게는 하루에 한 번만 질문할 수 있습니다."),
