@@ -15,6 +15,13 @@ Spring의 main 클래스와 컨트롤러를 합친 파일이다. 주소는 아�
                                 Spring이 부르는 할 일 세부 단계 제안 (A060)
                                 토큰 확인 → 본문 검증(schemas/step_suggestion.py)
                                 → run_step_suggestion(nodes/step_suggester.py)
+    POST /internal/v1/meetings/transcribe
+                                회의 녹음 전사 (#81). 토큰 확인 → 내려받기·FFmpeg·CLOVA
+                                → run_meeting_transcription(nodes/meeting_transcribe.py)
+    POST /internal/v1/meetings/extract
+                                전사문에서 회의록 초안 추출 (#81) → run_meeting_extraction
+    POST /internal/v1/embeddings
+                                글 목록의 임베딩 벡터 (회의 기억 검색용, #81)
     POST /internal/v1/runs      Spring이 부르는 팀 매니저 실행(트리거 발생 시)
                                 토큰 확인 → 본문 검증(schemas/run.py)
                                 → run_team_manager(nodes/team_manager.py)
@@ -24,6 +31,7 @@ Spring의 main 클래스와 컨트롤러를 합친 파일이다. 주소는 아�
 검토·분류·단계 제안 결과의 저장과 게시 판단은 Spring의 일이다. 오류 응답 형식은 errors.py가 맡는다.
 """
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -37,21 +45,40 @@ from google.genai import errors as genai_errors
 from app.config import Settings
 from app.deps import (
     get_checkpointer,
+    get_embedding_client,
+    get_http_client,
     get_llm_client,
+    get_stt_client,
+    get_transcribe_gate,
+    get_transcribe_limits,
     get_settings,
     get_thread_locks,
     get_tool_client,
     require_service_token,
     try_open_checkpointer,
 )
+from app.devil_cards_api import router as devil_cards_router
 from app.errors import ApiError, get_request_id, register_error_handlers
 from app.graphs.locks import ThreadLocks
 from app.graphs.team_manager import RunConflictError, StopReason
+from app.llm import audio
 from app.llm.client import ExtractionFailedError, LLMClient
+from app.llm.embedding import EmbeddingClient, EmbeddingFailedError
+from app.llm.stt import ClovaSpeechClient, SttFailedError
 from app.nodes.classifier import (
     CLASSIFY_PROMPT_VERSION,
     CLASSIFY_SCHEMA_VERSION,
     run_classification,
+)
+from app.nodes.meeting_extract import (
+    MINUTES_EXTRACT_PROMPT_VERSION,
+    MINUTES_EXTRACT_SCHEMA_VERSION,
+    run_meeting_extraction,
+)
+from app.nodes.meeting_transcribe import (
+    NoSpeechError,
+    TranscribeLimits,
+    run_meeting_transcription,
 )
 from app.nodes.reviewer import (
     REVIEW_PROMPT_VERSION,
@@ -69,11 +96,20 @@ from app.nodes.team_manager import (
     resume_team_manager,
     run_team_manager,
 )
+from app.planning_api import router as planning_router
 from app.prompts import load_prompt
 from app.schemas.classification import ClassificationRequest, ClassificationResponse
+from app.schemas.embedding import EmbeddingRequest, EmbeddingResponse
+from app.schemas.meeting import (
+    ExtractRequest,
+    ExtractResponse,
+    TranscribeRequest,
+    TranscribeResponse,
+)
 from app.schemas.review import ReviewRequest, ReviewResponse
 from app.schemas.run import RunRequest, RunResponse
 from app.schemas.step_suggestion import StepSuggestionRequest, StepSuggestionResponse
+from app.timetable_api import router as timetable_router
 from app.tools.client import SpringToolClient
 from app.tools.registry import UnknownTriggerError
 
@@ -84,6 +120,10 @@ def _configure_logging() -> None:
     uvicorn은 자기 로거만 설정하므로 그대로 두면 app.*의 INFO는 버려진다. "app" 로거만
     건드리고 루트와 다른 라이브러리의 설정은 바꾸지 않는다.
     """
+    # httpx는 요청마다 전체 URL을 INFO로 남긴다. 녹음 presigned URL의 서명(쿼리)이 로그에
+    # 남지 않도록 WARNING 이상만 남긴다 (ai.md 6절, 이슈 #81)
+    for noisy in ("httpx", "httpcore"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
     app_logger = logging.getLogger("app")
     app_logger.setLevel(logging.INFO)
     # 모듈을 다시 읽어도 같은 줄이 두 번 찍히지 않게 한 번만 붙인다
@@ -159,6 +199,9 @@ def _error_detail(error: Exception) -> str:
     if isinstance(error, genai_errors.APIError) and isinstance(error.code, int):
         detail += f" code={error.code}"
     return detail
+
+
+app.include_router(planning_router)
 
 
 # dependencies에 적은 검사는 다른 주입과 본문 검증 결과보다 먼저 처리된다.
@@ -325,6 +368,133 @@ async def create_step_suggestion(
     )
 
 
+app.include_router(devil_cards_router)
+
+
+@app.post(
+    "/internal/v1/meetings/transcribe", dependencies=[Depends(require_service_token)]
+)
+async def transcribe_meeting(
+    request: TranscribeRequest,
+    http: Annotated[httpx.AsyncClient, Depends(get_http_client)],
+    stt: Annotated[ClovaSpeechClient, Depends(get_stt_client)],
+    limits: Annotated[TranscribeLimits, Depends(get_transcribe_limits)],
+    gate: Annotated[asyncio.Semaphore, Depends(get_transcribe_gate)],
+    http_request: Request,
+) -> TranscribeResponse:
+    """회의 녹음(presigned URL)을 내려받아 변환·전사하고 발언 목록을 돌려준다. 저장하지 않는다.
+
+    임시 파일은 요청이 끝나면(성공, 실패, 취소) 지워진다. 로그에는 URL과 전사문을 남기지 않는다.
+
+    Raises:
+        ApiError: 413 FILE_TOO_LARGE, 415 UNSUPPORTED_FILE_TYPE, 422 NO_VALID_CONTENT(발언 없음),
+            503 DEPENDENCY_UNAVAILABLE(내려받기·FFmpeg·CLOVA 실패)
+    """
+    request_id = get_request_id(http_request)
+    try:
+        result = await run_meeting_transcription(
+            http=http, stt=stt, url=request.url, limits=limits, gate=gate
+        )
+    except audio.MediaError as error:
+        logger.warning("transcribe_failed requestId=%s code=%s", request_id, error.code)
+        raise ApiError(error.status, error.code, "녹음 파일을 처리하지 못했습니다.") from None
+    except NoSpeechError:
+        logger.warning("transcribe_failed requestId=%s code=NO_VALID_CONTENT", request_id)
+        raise ApiError(422, "NO_VALID_CONTENT", "녹음에서 발언을 찾지 못했습니다.") from None
+    except SttFailedError:
+        logger.error("transcribe_failed requestId=%s error=SttFailedError", request_id)
+        raise ApiError(
+            503, "DEPENDENCY_UNAVAILABLE", "음성 인식을 사용할 수 없습니다."
+        ) from None
+
+    # 발언 수와 엔진 버전만 남긴다. 전사문은 남기지 않는다 (ai.md 6절)
+    logger.info(
+        "transcribe_done requestId=%s utterances=%d engine=%s",
+        request_id,
+        len(result.utterances),
+        result.engine_version,
+    )
+    return result
+
+
+@app.post("/internal/v1/meetings/extract", dependencies=[Depends(require_service_token)])
+async def extract_meeting(
+    request: ExtractRequest,
+    llm: Annotated[LLMClient, Depends(get_llm_client)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    http_request: Request,
+) -> ExtractResponse:
+    """전사 발언 목록에서 요약·결정·할 일 후보를 뽑는다. 아무것도 저장하지 않는다.
+
+    Raises:
+        ApiError: 422 EXTRACTION_FAILED(모델 답이 2번 모두 형식에 맞지 않음),
+            503 DEPENDENCY_UNAVAILABLE(모델 호출 실패)
+    """
+    prompt = load_prompt("minutes_extract", MINUTES_EXTRACT_PROMPT_VERSION)
+    request_id = get_request_id(http_request)
+    try:
+        result = await run_meeting_extraction(llm, request, prompt=prompt)
+    except ExtractionFailedError as error:
+        logger.warning(
+            "extract_failed requestId=%s error=%s", request_id, type(error).__name__
+        )
+        raise ApiError(422, error.code, "회의록 추출 결과를 읽지 못했습니다.") from None
+    except Exception as error:
+        logger.error(
+            "extract_failed requestId=%s error=%s", request_id, _error_detail(error)
+        )
+        raise ApiError(
+            503, "DEPENDENCY_UNAVAILABLE", "AI 모델을 사용할 수 없습니다."
+        ) from None
+
+    # 버전과 개수만 남긴다. 요약·결정·할 일 문장은 남기지 않는다 (ai.md 6, 7절)
+    logger.info(
+        "extract_done requestId=%s decisions=%d candidates=%d model=%s prompt=%s schema=%s",
+        request_id,
+        len(result.decisions),
+        len(result.task_candidates),
+        settings.model_id,
+        prompt.prompt_version,
+        MINUTES_EXTRACT_SCHEMA_VERSION,
+    )
+    return result
+
+
+@app.post("/internal/v1/embeddings", dependencies=[Depends(require_service_token)])
+async def create_embeddings(
+    request: EmbeddingRequest,
+    embedder: Annotated[EmbeddingClient, Depends(get_embedding_client)],
+    http_request: Request,
+) -> EmbeddingResponse:
+    """글 목록을 임베딩 벡터로 바꾼다(회의 기억 검색용). 저장은 Spring이 한다.
+
+    Raises:
+        ApiError: 503 DEPENDENCY_UNAVAILABLE(모델 호출 실패, 응답이 요청과 맞지 않음)
+    """
+    request_id = get_request_id(http_request)
+    try:
+        vectors = await embedder.embed(request.texts)
+    except EmbeddingFailedError:
+        logger.error("embedding_failed requestId=%s error=EmbeddingFailedError", request_id)
+        raise ApiError(
+            503, "DEPENDENCY_UNAVAILABLE", "임베딩을 사용할 수 없습니다."
+        ) from None
+    except Exception as error:
+        logger.error(
+            "embedding_failed requestId=%s error=%s", request_id, _error_detail(error)
+        )
+        raise ApiError(
+            503, "DEPENDENCY_UNAVAILABLE", "임베딩을 사용할 수 없습니다."
+        ) from None
+    logger.info(
+        "embedding_done requestId=%s texts=%d model=%s",
+        request_id,
+        len(vectors),
+        embedder.model,
+    )
+    return EmbeddingResponse(model=embedder.model, vectors=vectors)
+
+
 async def _execute_run(
     runner: Callable[..., Awaitable[StopReason]],
     *,
@@ -411,6 +581,9 @@ async def _execute_run(
         modelId=settings.model_id,
         promptVersion=prompt.prompt_version,
     )
+
+
+app.include_router(timetable_router)
 
 
 @app.post("/internal/v1/runs", dependencies=[Depends(require_service_token)])

@@ -13,6 +13,7 @@ dependencies = [
     "psycopg[binary,pool]",
     "httpx",
     "google-genai==3.9.0",
+    "pillow>=12.0,<13",
 ]
 
 [dependency-groups]

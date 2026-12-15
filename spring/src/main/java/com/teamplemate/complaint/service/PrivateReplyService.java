@@ -27,8 +27,10 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class PrivateReplyService {
 
-    // 고충 처리 실행의 트리거 키. 이 형식으로 실행을 만든다(startPrivate)
-    private static final Pattern COMPLAINT_KEY = Pattern.compile("complaint-([1-9][0-9]{0,17})");
+    // 고충 처리 실행의 트리거 키. 이 형식으로 실행을 만든다(startPrivate).
+    // 검토에 실패해 다시 만든 실행은 -retry-{처리 시각}이 붙는다(이슈 #73)
+    private static final Pattern COMPLAINT_KEY =
+            Pattern.compile("complaint-([1-9][0-9]{0,17})(?:-retry-[0-9]{1,18})?");
 
     private final AgentRunService runs;
     private final MessageService messages;
