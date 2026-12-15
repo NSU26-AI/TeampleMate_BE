@@ -431,7 +431,7 @@ class ComplaintSchemaTest {
         int version = proposal.getVersion();
         String hash = proposal.getContentHash();
 
-        proposal.rewrite(2L, "회의에 늦을 것 같으면 미리 알립니다.", OPTIONS, EVIDENCE);
+        proposal.rewrite(2L, false, "회의에 늦을 것 같으면 미리 알립니다.", OPTIONS, EVIDENCE);
 
         assertThat(proposal.getVersion()).isEqualTo(version + 1);
         assertThat(proposal.getContentHash()).isNotEqualTo(hash);
@@ -446,7 +446,7 @@ class ComplaintSchemaTest {
             int version = proposal.getVersion();
             String hash = proposal.getContentHash();
 
-            assertInvalidState(from, () -> proposal.rewrite(2L, "바꾼 문구", OPTIONS, EVIDENCE));
+            assertInvalidState(from, () -> proposal.rewrite(2L, false, "바꾼 문구", OPTIONS, EVIDENCE));
 
             assertThat(proposal.getStatus()).isEqualTo(from);
             assertThat(proposal.getVersion()).isEqualTo(version);
@@ -460,12 +460,12 @@ class ComplaintSchemaTest {
     void sameRunRewritesDraft() {
         RuleProposal proposal = proposalIn(ProposalStatus.DRAFT, ProposalSource.COMPLAINT);
 
-        proposal.rewrite(1L, "바꾼 문구", OPTIONS, EVIDENCE);
+        proposal.rewrite(1L, false, "바꾼 문구", OPTIONS, EVIDENCE);
 
         assertThat(proposal.getVersion()).isEqualTo(2);
         assertThat(proposal.getStatus()).isEqualTo(ProposalStatus.DRAFT);
         proposal.markPassed(Instant.parse("2026-12-14T00:00:00Z"));
-        assertInvalidState(ProposalStatus.REVIEW_PASSED, () -> proposal.rewrite(1L, "또 바꾼 문구", OPTIONS, EVIDENCE));
+        assertInvalidState(ProposalStatus.REVIEW_PASSED, () -> proposal.rewrite(1L, false, "또 바꾼 문구", OPTIONS, EVIDENCE));
     }
 
     @Test

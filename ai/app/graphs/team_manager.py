@@ -18,7 +18,7 @@
 
 ── 누가 부르나 ──
 app/nodes/team_manager.py의 run_team_manager가 build_team_manager_graph()로 그래프를
-만들고 start_run()으로 실행한다(트리거: 정기 점검, 답장, 담당 제안 거절).
+만들고 start_run()으로 실행한다(트리거: 정기 점검, 답장, 담당 제안 거절, 회의 정리 후, 고충 처리).
 decide에는 LLMClient.choose_tool을 감싼 함수, execute에는 SpringToolClient.call_tool을 넣는다.
 """
 

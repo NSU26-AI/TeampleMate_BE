@@ -132,6 +132,27 @@ public class TaskAssignmentService {
     }
 
     /**
+     * 담당 후보 포트(A 도메인)를 지금 쓸 수 있는지 미리 확인한다. 회의록 확정이 자원자 제안을 만들기 전에 부른다.
+     *
+     * 왜 필요한가: createFromMinutes와 proposeToVolunteer는 @Transactional(REQUIRED)이라, 안에서 포트가 던진
+     * 예외를 바깥에서 catch해도 트랜잭션이 rollback-only가 되어 확정 전체가 취소된다. 그래서 그 호출 전에 여기서 먼저 확인한다.
+     * 이 메서드는 일부러 @Transactional이 아니다: 여기서 난 예외가 호출자 트랜잭션을 rollback-only로 만들지 않는다.
+     *
+     * @return 포트가 DEPENDENCY_UNAVAILABLE을 던지면 false(운영에서 A 어댑터가 아직 없을 때), 아니면 true
+     */
+    public boolean isCandidateSourceAvailable(long roomId) {
+        try {
+            candidates.findActiveProfiles(roomId, clock.roomNow(roomId));
+            return true;
+        } catch (ApiException e) {
+            if (e.code() == ErrorCode.DEPENDENCY_UNAVAILABLE) {
+                return false;
+            }
+            throw e;
+        }
+    }
+
+    /**
      * 회의에서 자원한 사람에게 제안한다. 그 사이 방을 나갔으면 아무것도 하지 않는다(업무는 남는다).
      * proposeDirect의 예외를 잡아 넘기면 트랜잭션이 롤백 전용이 되므로, 구성원 여부를 먼저 확인한다.
      */

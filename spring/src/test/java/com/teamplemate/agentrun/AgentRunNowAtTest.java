@@ -5,7 +5,7 @@
  *       지어내 Spring이 400으로 거절했다. 그래서 claim이 context.nowAt(Instant.toString, 예 2026-12-14T11:00:00Z)을 넣는다.
  * 규칙: ① 제공자가 없는 트리거도 넣는다 ② 제공자가 예외를 던져 빈 맵으로 진행해도 넣는다
  *       ③ 제공자가 nowAt을 돌려줘도 claim의 값이 우선한다(덮어쓴다).
- * 제공자는 테스트용 가짜를 달아 쓴다. 실제 제공자(REPLY, ASSIGNMENT_REJECTED)와 지원 트리거가 겹치지 않게 한다.
+ * 제공자는 테스트용 가짜를 달아 쓴다. 실제 제공자(REPLY, ASSIGNMENT_REJECTED, MINUTES_READY, COMPLAINT_BATCH)와 지원 트리거가 겹치지 않게 한다.
  */
 package com.teamplemate.agentrun;
 
@@ -40,7 +40,7 @@ class AgentRunNowAtTest {
     private static final long ROOM = 1L;
     private static final Instant NOW = Instant.parse("2026-12-14T11:00:00Z");
 
-    /** MINUTES_READY: nowAt을 직접 돌려주는 제공자(덮어쓰기 확인). VOTE_CLOSED: 예외를 던지는 제공자. */
+    /** PRE_SUBMISSION: nowAt을 직접 돌려주는 제공자(덮어쓰기 확인). VOTE_CLOSED: 예외를 던지는 제공자. */
     @TestConfiguration
     static class ProvidersConfig {
         @Bean
@@ -48,7 +48,7 @@ class AgentRunNowAtTest {
             return new TriggerContextProvider() {
                 @Override
                 public boolean supports(TriggerType trigger) {
-                    return trigger == TriggerType.MINUTES_READY;
+                    return trigger == TriggerType.PRE_SUBMISSION;
                 }
 
                 @Override
@@ -107,7 +107,7 @@ class AgentRunNowAtTest {
     @Test
     @DisplayName("제공자가 nowAt을 돌려줘도 claim의 값이 우선하고, 제공자의 다른 키는 그대로 남는다")
     void claimValueOverridesProviderValue() {
-        long runId = runs.start(ROOM, TriggerType.MINUTES_READY, "key-1");
+        long runId = runs.start(ROOM, TriggerType.PRE_SUBMISSION, "key-1");
 
         RunLaunch launch = runs.claim(runId).orElseThrow();
 
