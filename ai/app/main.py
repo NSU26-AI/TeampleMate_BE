@@ -107,6 +107,7 @@ from app.schemas.meeting import (
 from app.schemas.review import ReviewRequest, ReviewResponse
 from app.schemas.run import RunRequest, RunResponse
 from app.schemas.step_suggestion import StepSuggestionRequest, StepSuggestionResponse
+from app.timetable_api import router as timetable_router
 from app.tools.client import SpringToolClient
 from app.tools.registry import UnknownTriggerError
 
@@ -572,6 +573,9 @@ async def _execute_run(
         modelId=settings.model_id,
         promptVersion=prompt.prompt_version,
     )
+
+
+app.include_router(timetable_router)
 
 
 @app.post("/internal/v1/runs", dependencies=[Depends(require_service_token)])
