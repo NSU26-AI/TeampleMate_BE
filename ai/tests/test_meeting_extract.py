@@ -248,3 +248,130 @@ def test_로그에_전사_원문과_요약이_없다(
     assert "그렇게 해요" not in logs
     assert "발표 자료를 논의했다" not in logs
     assert "minutes_extract.v1" in logs
+
+
+# ---------------------------------------------------------------- 수정 라운드 1 (I-1~I-3)
+
+def _utts(*items: tuple[str, str]) -> list[dict[str, Any]]:
+    return [
+        {"speakerKey": s, "startMs": i * 1000, "endMs": i * 1000 + 900, "text": t}
+        for i, (s, t) in enumerate(items)
+    ]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "동의하지 않아요.",
+        "찬성 못 하겠어요.",
+        "저는 반대예요. 좋아요는 아니고요.",
+        "그건 싫어요, 좋은 생각 같지 않아요.",
+        "book 읽어 봤는데 look 이 부분은 별로예요.",  # ok가 book·look에 걸리면 안 된다
+    ],
+)
+def test_부정문이나_오탐은_동의로_치지_않는다(overrides: dict[Any, Any], reply: str) -> None:
+    utterances = _utts(("1", "발표는 10장으로 하자."), ("2", reply))
+
+    response = _post(
+        overrides,
+        _llm([_decision("10장", "DECIDED", [0, 1])]),
+        utterances=utterances,
+    )
+
+    assert response.json()["decisions"][0]["status"] == "DEFERRED"
+
+
+def test_영어_ok는_단어일_때만_동의다(overrides: dict[Any, Any]) -> None:
+    utterances = _utts(("1", "발표는 10장으로 하자."), ("2", "ok 그렇게 가요"))
+
+    response = _post(
+        overrides, _llm([_decision("10장", "DECIDED", [0, 1])]), utterances=utterances
+    )
+
+    assert response.json()["decisions"][0]["status"] == "DECIDED"
+
+
+def test_제안자_본인의_동의_발언만_인용하면_DEFERRED(overrides: dict[Any, Any]) -> None:
+    """다른 화자의 동의가 없으면 결정이 아니다. 근거 첫 발언의 화자를 제안자로 본다."""
+    utterances = _utts(("1", "10장으로 하자."), ("1", "좋아요, 그렇게 해요."))
+
+    response = _post(
+        overrides, _llm([_decision("10장", "DECIDED", [0, 1])]), utterances=utterances
+    )
+
+    assert response.json()["decisions"][0]["status"] == "DEFERRED"
+
+
+def test_숫자는_있으나_날짜가_다르거나_무관하면_마감은_null(overrides: dict[Any, Any]) -> None:
+    utterances = _utts(("2", "슬라이드 10장 정도로 하겠습니다."), ("3", "12월 21일에 만나요."))
+
+    response = _post(
+        overrides,
+        _llm(
+            candidates=[
+                _candidate(sourceUtteranceIndexes=[0], dueAt="2026-12-20"),
+                _candidate(sourceUtteranceIndexes=[1], dueAt="2026-12-20"),
+            ]
+        ),
+        utterances=utterances,
+    )
+
+    assert [c["dueAt"] for c in response.json()["taskCandidates"]] == [None, None]
+
+
+@pytest.mark.parametrize("spoken", ["12월 20일까지요.", "12/20까지 해요.", "2026-12-20 까지요."])
+def test_근거_발언의_월일과_일치하면_마감을_남긴다(overrides: dict[Any, Any], spoken: str) -> None:
+    response = _post(
+        overrides,
+        _llm(candidates=[_candidate(sourceUtteranceIndexes=[0], dueAt="2026-12-20")]),
+        utterances=_utts(("2", spoken)),
+    )
+
+    assert response.json()["taskCandidates"][0]["dueAt"] == "2026-12-20"
+
+
+@pytest.mark.parametrize("due", ["20261220", "2026-W51-1", "2026-12-20T09:00:00+09:00"])
+def test_YYYY_MM_DD가_아닌_마감_형식은_null(overrides: dict[Any, Any], due: str) -> None:
+    response = _post(
+        overrides,
+        _llm(candidates=[_candidate(sourceUtteranceIndexes=[0], dueAt=due)]),
+        utterances=_utts(("2", "12월 20일까지요.")),
+    )
+
+    assert response.json()["taskCandidates"][0]["dueAt"] is None
+
+
+def test_예상_시간은_분_시간_단위가_있을_때만_남긴다(overrides: dict[Any, Any]) -> None:
+    utterances = _utts(("2", "슬라이드 10장 만들게요."), ("2", "한 30분 걸려요."), ("2", "두 시간이면 돼요."))
+
+    response = _post(
+        overrides,
+        _llm(
+            candidates=[
+                _candidate(sourceUtteranceIndexes=[0], estimatedMinutes=30),
+                _candidate(sourceUtteranceIndexes=[1], estimatedMinutes=30),
+                _candidate(sourceUtteranceIndexes=[2], estimatedMinutes=120),
+            ]
+        ),
+        utterances=utterances,
+    )
+
+    assert [c["estimatedMinutes"] for c in response.json()["taskCandidates"]] == [None, 30, 120]
+
+
+def test_제안만_한_화자는_자원자가_아니다(overrides: dict[Any, Any]) -> None:
+    """근거 발언에 자원 표현(제가, 할게, 하겠 등)이 있는 화자만 자원자로 인정한다."""
+    utterances = _utts(("1", "자료 조사가 필요해요."), ("3", "그건 제가 할게요."))
+
+    response = _post(
+        overrides,
+        _llm(
+            candidates=[
+                _candidate(sourceUtteranceIndexes=[0, 1], volunteerSpeakerKey="1"),
+                _candidate(sourceUtteranceIndexes=[0, 1], volunteerSpeakerKey="3"),
+            ]
+        ),
+        utterances=utterances,
+    )
+
+    assert [c["volunteerSpeakerKey"] for c in response.json()["taskCandidates"]] == [None, "3"]

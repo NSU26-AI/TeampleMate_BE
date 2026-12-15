@@ -7,6 +7,8 @@
 부르는 곳은 app/main.py의 전사 API(Spring이 호출)다.
 """
 
+import asyncio
+import contextlib
 import tempfile
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -45,6 +47,7 @@ async def run_meeting_transcription(
     limits: TranscribeLimits,
     work_root: str | None = None,
     convert: Converter | None = None,
+    gate: asyncio.Semaphore | None = None,
 ) -> TranscribeResponse:
     """녹음을 내려받아 변환하고 전사한다.
 
@@ -54,6 +57,7 @@ async def run_meeting_transcription(
         url: Spring이 준 짧은 TTL의 presigned GET 주소
         limits: 용량·길이 상한과 FFmpeg 설정
         work_root: 임시 폴더를 만들 위치. None이면 시스템 임시 폴더(테스트가 바꾼다)
+        gate: 동시에 처리할 전사 수를 제한하는 세마포어. None이면 제한 없음
         convert: 변환 함수. None이면 FFmpeg(audio.convert_to_wav)를 부를 때 찾아 쓴다
 
     Raises:
@@ -61,6 +65,20 @@ async def run_meeting_transcription(
         SttFailedError: 전사 호출 실패
         NoSpeechError: 발언이 없음
     """
+    # 내려받기·FFmpeg·STT가 모두 무거워 동시에 몇 개만 돌린다. 자리가 날 때까지 기다린다
+    async with gate if gate is not None else contextlib.nullcontext():
+        return await _transcribe(http, stt, url, limits, work_root, convert)
+
+
+async def _transcribe(
+    http: httpx.AsyncClient,
+    stt: ClovaSpeechClient,
+    url: str,
+    limits: TranscribeLimits,
+    work_root: str | None,
+    convert: Converter | None,
+) -> TranscribeResponse:
+    """run_meeting_transcription의 본체(동시 처리 제한 안쪽)."""
     with tempfile.TemporaryDirectory(prefix="meeting-", dir=work_root) as directory:
         workdir = Path(directory)
         source = workdir / "source.bin"

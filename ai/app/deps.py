@@ -165,6 +165,18 @@ def get_stt_client(
     )
 
 
+async def get_transcribe_gate(
+    request: Request,
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> asyncio.Semaphore:
+    """프로세스 공용 전사 동시 처리 세마포어. 처음 부를 때 만든다(async라 이벤트 루프 한 곳)."""
+    gate = getattr(request.app.state, "transcribe_gate", None)
+    if gate is None:
+        gate = asyncio.Semaphore(settings.max_concurrent_transcribe)
+        request.app.state.transcribe_gate = gate
+    return gate
+
+
 def get_transcribe_limits(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> TranscribeLimits:

@@ -392,3 +392,33 @@ def test_로그에_URL_서명과_전사문과_키가_없다(
     for secret in ("secret-signature", "첫 발언", "두 번째 발언", "clova-secret", _TOKEN):
         assert secret not in caplog.text
     assert "transcribe_done" in caplog.text
+
+
+# ---------------------------------------------------------------- 수정 라운드 1: 동시 처리 제한
+
+async def test_전사_동시_처리는_세마포어로_제한한다(tmp_path: Path) -> None:
+    running = 0
+    peak = 0
+
+    async def tracking_convert(src: Path, dst: Path, **kwargs: Any) -> None:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0.05)
+        running -= 1
+        await _fake_convert(src, dst, **kwargs)
+
+    gate = asyncio.Semaphore(2)
+    server = _Server()
+    http = server.http()
+
+    async def one() -> Any:
+        return await run_meeting_transcription(
+            http=http, stt=server.stt(http), url=_AUDIO_URL, limits=_LIMITS,
+            work_root=str(tmp_path), convert=tracking_convert, gate=gate,
+        )
+
+    await asyncio.gather(*(one() for _ in range(5)))
+    await http.aclose()
+
+    assert peak == 2

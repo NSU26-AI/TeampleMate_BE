@@ -96,6 +96,8 @@ class LlmDecision(_Model):
     source_utterance_indexes: list[int] = Field(alias="sourceUtteranceIndexes")
 
 
+# dueAt 계약: 항상 YYYY-MM-DD(날짜만) 또는 null이다. Spring이 방 시간대 기준 그날의 끝으로
+# 바꿔 Instant로 만든다. 형식 검증과 정규화는 nodes/meeting_extract.py가 한다
 class LlmTaskCandidate(_Model):
     """회의에서 나온 할 일 후보 한 건."""
 

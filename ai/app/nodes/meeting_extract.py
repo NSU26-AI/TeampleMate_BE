@@ -8,10 +8,11 @@ LLM은 문장(요약, 결정 문구, 할 일 제목)과 "어느 발언이 근거
 
   1. 근거 인덱스: 존재하지 않는 발언 번호는 지운다. 근거가 하나도 안 남은 결정·할 일 후보는
      발언으로 뒷받침되지 않으므로 응답에서 뺀다.
-  2. 동의 표현이 없으면 DEFERRED: DECIDED라고 답해도 근거 발언에 동의 표현이 없으면 보류로
-     내린다. 애매하면 보류가 안전하다(결정을 잘못 확정하는 쪽이 더 해롭다).
-  3. 추정 금지: 마감·예상 시간은 근거 발언에 숫자가 있을 때만, 담당 자원자는 근거 발언을
-     한 화자일 때만 남기고 아니면 null로 바꾼다.
+  2. 동의 표현이 없으면 DEFERRED: DECIDED라고 답해도 제안자와 다른 화자의 (부정이 없는) 동의
+     발언이 근거에 없으면 보류로 내린다. 애매하면 보류가 안전하다(결정을 잘못 확정하는 쪽이 더 해롭다).
+  3. 추정 금지: 마감은 근거 발언의 월·일과 일치할 때만(YYYY-MM-DD, Spring이 방 시간대 기준
+     그날의 끝으로 바꿔 쓴다), 예상 시간은 분·시간 표현이 있을 때만, 담당 자원자는 자원 표현을
+     쓴 화자일 때만 남기고 아니면 null로 바꾼다.
   4. candidateKey는 LLM이 아니라 코드가 순서대로(c1, c2, ...) 붙인다.
 
 전사 원문, 요약, 결정 문구는 로그나 예외 메시지에 넣지 않는다(ai.md 6절).
@@ -19,7 +20,8 @@ LLM은 문장(요약, 결정 문구, 할 일 제목)과 "어느 발언이 근거
 """
 
 import json
-from datetime import date, datetime
+import re
+from datetime import date
 
 from app.llm.client import LLMClient
 from app.prompts import Prompt
@@ -30,28 +32,53 @@ from app.schemas.meeting import (
     ExtractResponse,
     LlmExtraction,
     TaskCandidate,
+    Utterance,
 )
+
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 # 쓰는 프롬프트 파일 번호 (prompts/minutes_extract.v1.md). 지시문을 고치면 새 파일을 만들고 올린다
 MINUTES_EXTRACT_PROMPT_VERSION = 1
 # 실행 기록에 남기는 출력 스키마 버전. LlmExtraction/ExtractResponse 모양을 바꾸면 올린다
 MINUTES_EXTRACT_SCHEMA_VERSION = "minutes_extraction.v1"
 
-# 동의 표현 목록. 근거 발언 중 하나라도 이 표현을 포함해야 DECIDED로 인정한다.
+# 동의 표현 목록. 발언 하나에 이 표현이 있고 부정 표현이 없어야 "동의 발언"이다.
 # 한국어 구어체의 대표 표현만 모은 보수적인 목록이다. "정하자", "결정", "하죠"처럼 보류
 # 발언("나중에 정하자")에도 들어가는 말은 일부러 뺐다. 여기에 없는 표현은 보류가 되므로
 # "결정을 놓치는" 쪽으로만 틀린다. 표현이 부족하면 이 목록을 늘린다
 _AGREEMENT_MARKERS = (
     "좋아", "좋습니다", "좋네", "좋겠", "동의", "찬성", "그렇게 해", "그렇게 하",
-    "그렇게 합", "그렇게 가", "그렇게 진행", "그렇게 하자", "그래요", "그래 ", "그러죠",
-    "그럽시다", "오케이", "ok", "알겠", "네 그렇게", "맞아요", "맞습니다",
+    "그렇게 합", "그렇게 가", "그렇게 진행", "그래요", "그래 ", "그러죠",
+    "그럽시다", "오케이", "알겠", "네 그렇게", "맞아요", "맞습니다",
 )
+# 영어 ok는 부분 문자열로 찾으면 book·look에 걸린다. 앞뒤가 영문자가 아닐 때만 인정한다
+_OK_WORD = re.compile(r"(?<![a-z])ok(?![a-z])")
+# 부정 표현. 같은 발언에 있으면 동의로 치지 않는다("동의하지 않아요", "찬성 못 하겠어요")
+_NEGATION_MARKERS = ("못", "않", "아니", "반대", "싫")
+# 자원 표현. 근거 발언에 있어야 그 화자를 담당 자원자로 인정한다
+_VOLUNTEER_MARKERS = ("제가", "할게", "하겠", "맡을게", "맡겠", "겠습니다", "겠어요", "할래")
+# 예상 시간 단위 표현. "분담", "분야"의 분은 제외한다
+_DURATION = re.compile(r"(\d+|[한두세네]|반)\s*(시간|분)(?!담|야)")
 
 
-def _has_agreement(texts: list[str]) -> bool:
-    """발언들 중에 동의 표현이 있는지 본다. 대소문자는 구분하지 않는다."""
-    joined = " ".join(texts).lower()
-    return any(marker in joined for marker in _AGREEMENT_MARKERS)
+def _is_agreement(text: str) -> bool:
+    """발언 하나가 동의 발언인지 본다. 부정 표현이 함께 있으면 아니다."""
+    lowered = text.lower()
+    if any(marker in lowered for marker in _NEGATION_MARKERS):
+        return False
+    return _OK_WORD.search(lowered) is not None or any(
+        marker in lowered for marker in _AGREEMENT_MARKERS
+    )
+
+
+def _has_agreement(cited: list[Utterance]) -> bool:
+    """근거 발언 중 제안자와 다른 화자의 동의 발언이 있는지 본다.
+
+    제안자는 근거 중 가장 앞선 발언의 화자로 본다. 제안자 본인의 동의 표현만으로는
+    팀의 결정이 아니다.
+    """
+    proposer = cited[0].speaker_key
+    return any(u.speaker_key != proposer and _is_agreement(u.text) for u in cited[1:])
 
 
 def _valid_indexes(indexes: list[int], count: int) -> list[int]:
@@ -59,24 +86,44 @@ def _valid_indexes(indexes: list[int], count: int) -> list[int]:
     return sorted({index for index in indexes if 0 <= index < count})
 
 
-def _has_digit(texts: list[str]) -> bool:
-    """발언에 숫자(날짜·시간 표현)가 있는지 본다."""
-    return any(char.isdigit() for text in texts for char in text)
+def _is_volunteer(speaker_key: str, cited: list[Utterance]) -> bool:
+    """근거 발언 중 그 화자가 자원 표현으로 말한 발언이 있는지 본다(부정 표현이 있으면 제외)."""
+    return any(
+        u.speaker_key == speaker_key
+        and any(m in u.text for m in _VOLUNTEER_MARKERS)
+        and not any(m in u.text for m in _NEGATION_MARKERS)
+        for u in cited
+    )
 
 
-def _valid_due(due_at: str | None) -> str | None:
-    """YYYY-MM-DD 또는 ISO 8601 일시로 읽히는 값만 남긴다. 읽지 못하면 null이다."""
-    if due_at is None:
+def _has_duration(texts: list[str]) -> bool:
+    """발언에 "30분", "두 시간" 같은 시간 단위 표현이 있는지 본다."""
+    return any(_DURATION.search(text) for text in texts)
+
+
+def _valid_due(due_at: str | None, texts: list[str]) -> str | None:
+    """마감을 검증해 YYYY-MM-DD로 돌려준다. 검증에 실패하면 null이다.
+
+    계약: 이 값은 날짜뿐이다. Spring이 방 시간대 기준 그날의 끝으로 바꿔 Instant로 만든다.
+    통과 조건은 두 가지다.
+      1. 정확히 YYYY-MM-DD이고 실제 있는 날짜다(20261220, 2026-W51-1, 일시 문자열은 거부).
+      2. 근거 발언에 같은 월·일이 있다("12월 20일", "12/20", 같은 날짜 문자열).
+    """
+    if due_at is None or not _ISO_DATE.fullmatch(due_at):
         return None
     try:
-        # date.fromisoformat은 날짜만, datetime.fromisoformat은 시각까지 읽는다
-        try:
-            date.fromisoformat(due_at)
-        except ValueError:
-            datetime.fromisoformat(due_at)
+        parsed = date.fromisoformat(due_at)
     except ValueError:
         return None
-    return due_at
+    month, day = parsed.month, parsed.day
+    patterns = (
+        rf"(?<!\d)0?{month}\s*월\s*0?{day}\s*일",
+        rf"(?<!\d)0?{month}\s*[/.\-]\s*0?{day}(?!\d)",
+    )
+    joined = " ".join(texts)
+    if due_at in joined or any(re.search(p, joined) for p in patterns):
+        return due_at
+    return None
 
 
 def _sanitize(extraction: LlmExtraction, request: ExtractRequest) -> ExtractResponse:
@@ -91,7 +138,7 @@ def _sanitize(extraction: LlmExtraction, request: ExtractRequest) -> ExtractResp
             continue  # 규칙 1: 근거가 없으면 뺀다
         status = item.status
         if status == DecisionStatus.DECIDED and not _has_agreement(
-            [utterances[i].text for i in indexes]
+            [utterances[i] for i in indexes]
         ):
             status = DecisionStatus.DEFERRED  # 규칙 2
         decisions.append(
@@ -109,14 +156,14 @@ def _sanitize(extraction: LlmExtraction, request: ExtractRequest) -> ExtractResp
             continue
         cited = [utterances[i] for i in indexes]
         cited_texts = [u.text for u in cited]
-        # 규칙 3: 담당 자원자는 근거 발언을 한 화자 중에서만 인정한다
+        # 규칙 3: 담당 자원자는 근거 발언에서 자원 표현을 쓴 화자만 인정한다(제안만 한 화자는 null)
         volunteer = item.volunteer_speaker_key
-        if volunteer is not None and volunteer not in {u.speaker_key for u in cited}:
+        if volunteer is not None and not _is_volunteer(volunteer, cited):
             volunteer = None
-        # 마감·예상 시간은 근거 발언에 숫자가 없으면 모델이 지어낸 것으로 본다
-        due_at = _valid_due(item.due_at) if _has_digit(cited_texts) else None
+        # 마감은 근거 발언의 월·일과 일치할 때만, 예상 시간은 시간 단위 표현이 있을 때만 남긴다
+        due_at = _valid_due(item.due_at, cited_texts)
         minutes = item.estimated_minutes
-        if minutes is not None and (minutes <= 0 or not _has_digit(cited_texts)):
+        if minutes is not None and (minutes <= 0 or not _has_duration(cited_texts)):
             minutes = None
         candidates.append(
             TaskCandidate(

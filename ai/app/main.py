@@ -31,6 +31,7 @@ Spring의 main 클래스와 컨트롤러를 합친 파일이다. 주소는 아�
 검토·분류·단계 제안 결과의 저장과 게시 판단은 Spring의 일이다. 오류 응답 형식은 errors.py가 맡는다.
 """
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -48,6 +49,7 @@ from app.deps import (
     get_http_client,
     get_llm_client,
     get_stt_client,
+    get_transcribe_gate,
     get_transcribe_limits,
     get_settings,
     get_thread_locks,
@@ -368,6 +370,7 @@ async def transcribe_meeting(
     http: Annotated[httpx.AsyncClient, Depends(get_http_client)],
     stt: Annotated[ClovaSpeechClient, Depends(get_stt_client)],
     limits: Annotated[TranscribeLimits, Depends(get_transcribe_limits)],
+    gate: Annotated[asyncio.Semaphore, Depends(get_transcribe_gate)],
     http_request: Request,
 ) -> TranscribeResponse:
     """회의 녹음(presigned URL)을 내려받아 변환·전사하고 발언 목록을 돌려준다. 저장하지 않는다.
@@ -381,7 +384,7 @@ async def transcribe_meeting(
     request_id = get_request_id(http_request)
     try:
         result = await run_meeting_transcription(
-            http=http, stt=stt, url=request.url, limits=limits
+            http=http, stt=stt, url=request.url, limits=limits, gate=gate
         )
     except audio.MediaError as error:
         logger.warning("transcribe_failed requestId=%s code=%s", request_id, error.code)

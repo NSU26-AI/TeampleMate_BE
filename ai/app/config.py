@@ -49,3 +49,5 @@ class Settings(BaseSettings):
     max_download_bytes: int = 300 * 1024 * 1024
     # FFmpeg 실행 파일 경로. PATH에 있으면 기본값 그대로 쓴다
     ffmpeg_path: str = "ffmpeg"
+    # 동시에 처리할 녹음 전사 수. 넘는 요청은 자리가 날 때까지 기다린다
+    max_concurrent_transcribe: int = Field(default=2, ge=1)
