@@ -22,6 +22,7 @@ public class Room extends BaseEntity {
     @Column(name = "is_demo", nullable = false) private boolean demo;
     @Column(name = "demo_clock_at") private Instant demoClockAt;
     @Version @Column(nullable = false) private int version;
+    @Column(name = "plan_recalc_required", nullable = false) private boolean planRecalcRequired;
 
     protected Room() { }
 
@@ -43,4 +44,13 @@ public class Room extends BaseEntity {
     public int version() { return version; }
     public LocalTime complaintBatchTime() { return complaintBatchTime; }
     public boolean isDemo() { return demo; }
+    public boolean planRecalcRequired() { return planRecalcRequired; }
+    public void updateSettings(String name, Instant deadlineAt, LocalTime complaintBatchTime) {
+        if (name != null) this.name = name;
+        if (deadlineAt != null && !this.deadlineAt.equals(deadlineAt)) {
+            this.deadlineAt = deadlineAt;
+            planRecalcRequired = true;
+        }
+        if (complaintBatchTime != null) this.complaintBatchTime = complaintBatchTime;
+    }
 }

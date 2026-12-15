@@ -57,6 +57,7 @@ from app.deps import (
     require_service_token,
     try_open_checkpointer,
 )
+from app.devil_cards_api import router as devil_cards_router
 from app.errors import ApiError, get_request_id, register_error_handlers
 from app.graphs.locks import ThreadLocks
 from app.graphs.team_manager import RunConflictError, StopReason
@@ -95,6 +96,7 @@ from app.nodes.team_manager import (
     resume_team_manager,
     run_team_manager,
 )
+from app.planning_api import router as planning_router
 from app.prompts import load_prompt
 from app.schemas.classification import ClassificationRequest, ClassificationResponse
 from app.schemas.embedding import EmbeddingRequest, EmbeddingResponse
@@ -107,6 +109,7 @@ from app.schemas.meeting import (
 from app.schemas.review import ReviewRequest, ReviewResponse
 from app.schemas.run import RunRequest, RunResponse
 from app.schemas.step_suggestion import StepSuggestionRequest, StepSuggestionResponse
+from app.timetable_api import router as timetable_router
 from app.tools.client import SpringToolClient
 from app.tools.registry import UnknownTriggerError
 
@@ -196,6 +199,9 @@ def _error_detail(error: Exception) -> str:
     if isinstance(error, genai_errors.APIError) and isinstance(error.code, int):
         detail += f" code={error.code}"
     return detail
+
+
+app.include_router(planning_router)
 
 
 # dependencies에 적은 검사는 다른 주입과 본문 검증 결과보다 먼저 처리된다.
@@ -360,6 +366,9 @@ async def create_step_suggestion(
         modelId=settings.model_id,
         promptVersion=prompt.prompt_version,
     )
+
+
+app.include_router(devil_cards_router)
 
 
 @app.post(
@@ -572,6 +581,9 @@ async def _execute_run(
         modelId=settings.model_id,
         promptVersion=prompt.prompt_version,
     )
+
+
+app.include_router(timetable_router)
 
 
 @app.post("/internal/v1/runs", dependencies=[Depends(require_service_token)])
