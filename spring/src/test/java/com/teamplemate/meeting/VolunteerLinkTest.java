@@ -124,6 +124,23 @@ class VolunteerLinkTest {
         assertThat(jdbc.queryForList("select member_id from task_assignments", Long.class)).containsExactly(mate);
     }
 
+    @Test
+    @DisplayName("담당 후보 포트를 쓸 수 없으면(운영 기본 구성) 자원 화자가 매핑돼 있어도 확정은 200이고 할 일만 생기며 제안은 0건, MINUTES_READY는 1건이다")
+    void unavailablePortConfirmsWithoutProposal() throws Exception {
+        assignees.setUnavailable(true);
+        speaker("SPEAKER_00", mate, "MANUAL");
+        minutes(candidate("c1", "\"SPEAKER_00\""));
+
+        assertThat(confirm("[\"c1\"]").getStatus()).isEqualTo(200);
+
+        assertThat(count("tasks")).isEqualTo(1);
+        assertThat(count("task_assignments")).isZero();
+        assertThat(count("agent_runs where trigger_kind = 'MINUTES_READY'")).isEqualTo(1);
+        // 확정은 롤백되지 않았다(rollback-only 방지가 이 테스트의 목적)
+        assertThat(jdbc.queryForObject("select state from meeting_minutes where meeting_id = ?", String.class,
+                meetingId)).isEqualTo("CONFIRMED");
+    }
+
     // ---------- 도우미 ----------
 
     private void speaker(String key, Long memberId, String source) {

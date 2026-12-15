@@ -33,6 +33,7 @@ import com.teamplemate.shared.idempotency.IdempotencyService;
 import com.teamplemate.shared.idempotency.IdempotentResponse;
 import com.teamplemate.shared.port.CurrentMemberPort.CurrentMember;
 import com.teamplemate.shared.port.RoomClockPort;
+import com.teamplemate.task.service.TaskAssignmentService;
 import com.teamplemate.task.service.TaskCreationService;
 import com.teamplemate.task.service.TaskCreationService.ExistingTaskLink;
 import com.teamplemate.task.service.TaskCreationService.MinutesCandidate;
@@ -74,6 +75,7 @@ public class MinutesConfirmService {
     private final DecisionRepository decisions;
     private final MeetingSpeakerRepository speakers;
     private final TaskCreationService tasks;
+    private final TaskAssignmentService assignments;
     private final RoomClockPort clock;
     private final IdempotencyService idempotency;
     private final ApplicationEventPublisher events;
@@ -81,13 +83,14 @@ public class MinutesConfirmService {
 
     public MinutesConfirmService(MeetingRepository meetings, MeetingMinutesRepository minutes,
             DecisionRepository decisions, MeetingSpeakerRepository speakers, TaskCreationService tasks,
-            RoomClockPort clock, IdempotencyService idempotency, ApplicationEventPublisher events,
+            TaskAssignmentService assignments, RoomClockPort clock, IdempotencyService idempotency, ApplicationEventPublisher events,
             RoomMemberPort roomMembers) {
         this.meetings = meetings;
         this.minutes = minutes;
         this.decisions = decisions;
         this.speakers = speakers;
         this.tasks = tasks;
+        this.assignments = assignments;
         this.clock = clock;
         this.idempotency = idempotency;
         this.events = events;
@@ -143,9 +146,14 @@ public class MinutesConfirmService {
                 memberBySpeaker.put(speaker.getSpeakerKey(), speaker.getMemberId());
             }
         }
+        // 담당 후보 포트(A 도메인)를 못 쓰면 자원자 제안을 만들 수 없다. createFromMinutes 안에서 터지면 확정 전체가
+        // rollback-only가 되므로, 호출 전에 미리 확인해 쓸 수 없으면 모든 후보의 자원자를 비운다(할 일만 만들고 확정은 성공).
+        // 제안이 없는 할 일은 MINUTES_READY 실행이 맡는다. 점검은 트랜잭션 밖 메서드라 예외가 확정을 오염시키지 않는다
+        boolean canPropose = assignments.isCandidateSourceAvailable(roomId);
         List<MinutesCandidate> accepted = new ArrayList<>();
         for (String candidateKey : request.acceptedCandidateKeys()) {
-            accepted.add(toCandidate(byKey.get(candidateKey), meeting, now, zone, roomId, memberBySpeaker));
+            MinutesCandidate candidate = toCandidate(byKey.get(candidateKey), meeting, now, zone, roomId, memberBySpeaker);
+            accepted.add(canPropose ? candidate : withoutVolunteer(candidate));
         }
         List<ExistingTaskLink> links = request.existingTaskLinks().stream()
                 .map(link -> new ExistingTaskLink(link.candidateKey(), Long.parseLong(link.taskId()))).toList();
@@ -157,6 +165,12 @@ public class MinutesConfirmService {
         // 구독자는 아직 없다. 확정된 회의록의 색인(Task 9)이 이 이벤트를 받는다
         events.publishEvent(new MinutesConfirmedEvent(meetingId, roomId));
         return MinutesResponse.of(target, meetingDecisions, speakers.findByMeetingIdOrderById(meetingId));
+    }
+
+    // 자원자만 지운 사본. record는 불변이라 나머지 값을 그대로 옮겨 새로 만든다
+    private static MinutesCandidate withoutVolunteer(MinutesCandidate c) {
+        return new MinutesCandidate(c.candidateKey(), c.title(), c.description(), null, c.dueAt(), c.requiredSkills(),
+                c.estimatedMinutes(), c.stepTexts(), c.rubricItemIds());
     }
 
     // 회의록의 후보를 키로 찾을 수 있게 모은다. 저장된 후보 키는 AI가 정했고 서로 달라야 하지만, 겹치면 앞의 것을 쓴다
