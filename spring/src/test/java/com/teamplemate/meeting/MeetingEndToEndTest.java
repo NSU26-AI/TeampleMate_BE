@@ -350,9 +350,10 @@ class MeetingEndToEndTest {
         assertThat(count("tasks")).isEqualTo(2);
         assertThat(count("agent_runs")).isEqualTo(1);
 
-        // 10단계: 확정 뒤 기억 색인(AFTER_COMMIT) -> 결정 2건과 근거 발언이 이 방·이 회의로 저장된다
-        assertThat(count("memory_chunks where source_type = 'DECISION'")).isEqualTo(2);
-        assertThat(count("memory_chunks where source_type = 'UTTERANCE'")).isEqualTo(3);
+        // 10단계: 확정 뒤 기억 색인(AFTER_COMMIT) -> 결정된(DECIDED) 결정 1건과 그 근거 발언 2개만 이 방·이 회의로 저장된다.
+        // 미결(DEFERRED) 결정과 그 근거 발언은 색인하지 않는다
+        assertThat(count("memory_chunks where source_type = 'DECISION'")).isEqualTo(1);
+        assertThat(count("memory_chunks where source_type = 'UTTERANCE'")).isEqualTo(2);
         assertThat(count("memory_chunks where room_id <> " + roomId + " or meeting_id <> " + meetingId)).isZero();
         // 다른 방에 질문과 똑같은 방향의 청크를 심어 둬도 방 필터가 막아야 한다
         long otherRoom = VoteRows.room(jdbc);
@@ -370,7 +371,7 @@ class MeetingEndToEndTest {
         assertThat(found).extracting(h -> h.get("meetingId")).containsOnly(String.valueOf(meetingId));
         assertThat(hits).doesNotContain("남의 방 결정");
         assertThat(found.stream().filter(h -> "DECISION".equals(h.get("sourceType"))).map(h -> h.get("text")))
-                .containsExactlyInAnyOrder(DECISION_1, DECISION_2);
+                .containsExactly(DECISION_1);
 
         // 출석 통계(A097): 회의 1건, 관측 2명(정시·지각), 미체크 1명은 분모에서 빼고 따로 센다
         Map<String, Object> stats = JsonPath.read(tool("get_attendance_stats", statsBody(runId))
