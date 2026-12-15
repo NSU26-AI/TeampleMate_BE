@@ -91,6 +91,7 @@ class DemoAdvanceApiTest {
         // 같은 방장이 만든 다른 데모 방과 일반 방: 이동의 영향을 받으면 안 된다
         otherDemoRoom = demoRoom(ownerUser);
         normalRoom = room(ownerUser);
+        jdbc.update("UPDATE rooms SET is_demo = false WHERE id = ?", normalRoom);
     }
 
     @Test
@@ -261,6 +262,17 @@ class DemoAdvanceApiTest {
     // ---------------------------------------------------------------------------
     // 거절 경로
     // ---------------------------------------------------------------------------
+
+    @Test
+    @DisplayName("데모 플래그가 켜진 환경에서 새로 만든 방은 시간 이동할 수 있다")
+    void 새_방은_데모_시간_이동이_가능하다() throws Exception {
+        long created = room(ownerUser);
+        assertThat(jdbc.queryForObject("SELECT is_demo FROM rooms WHERE id = ?", Boolean.class, created)).isTrue();
+
+        ok(advance(created, ownerUser, "created-room", 1));
+
+        assertThat(demoClockAt(created)).isNotNull();
+    }
 
     @Test
     @DisplayName("일반 방(is_demo=false)은 방장이어도 404이고 시각·실행에 아무 변화가 없다")

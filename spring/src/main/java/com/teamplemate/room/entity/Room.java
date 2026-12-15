@@ -39,6 +39,10 @@ public class Room extends BaseEntity {
         return room;
     }
 
+    public void enableDemo() {
+        this.demo = true;
+    }
+
     public void transitionTo(Phase target) {
         if (target == null || phase == Phase.CLOSED || target.ordinal() != phase.ordinal() + 1) {
             throw new ApiException(ErrorCode.INVALID_STATE);
