@@ -302,3 +302,22 @@ curl -X PATCH "http://localhost:8080/api/v1/rooms/$ROOM_ID/members/me" \
 ```
 
 자동 검증은 `./gradlew test --tests com.teamplemate.room.RoomMemberNameApiTest`로 실행한다. 실제 JWT·PostgreSQL로 권한·입력·방 격리·중복·동시 요청과 변경 후 B 포트의 표시 이름을 검증한다. 게시 대기 규칙은 실제 이름 조회와 게시 서비스를 거쳐 새 닉네임이 문구·선택지에 있으면 거절하는지 확인한다. 이 테스트의 투표 생성 포트는 Mock이며 실제 투표 엔진은 후속 작업이다. `./scripts/test-auth-integration.sh`에는 Fake 카카오 로그인→방 생성→닉네임 변경→팀원 목록·전역 프로필 확인 흐름이 포함된다.
+
+## 초대 입장
+
+A029 `POST /api/v1/room-memberships`에 access JWT, `Idempotency-Key`, JSON 본문을 보낸다. 토큰은 A026 URL의 마지막 경로이며 A028로 방 정보를 확인할 수 있다. 방 닉네임은 Unicode 코드 포인트 기준 2~10자다. 일정 공유와 기여 안내 동의는 모두 `true`여야 한다.
+
+```bash
+JOIN_KEY=$(uuidgen)
+curl -X POST "http://localhost:8080/api/v1/room-memberships" \\
+  -H "Authorization: Bearer $ACCESS_TOKEN" \\
+  -H "Idempotency-Key: $JOIN_KEY" \\
+  -H 'Content-Type: application/json' \\
+  --data "{\\"token\\":\\"$INVITE_TOKEN\\",\\"nickname\\":\\"팀원별명\\",\\"shareSchedule\\":true,\\"acceptContributionNotice\\":true}"
+```
+
+새 입장은 본인의 CONFIRMED 시간표가 있어야 하며 성공하면 `201 Room`을 반환한다. 시간표가 없으면 `409 TIMETABLE_REQUIRED`, 닉네임 중복은 `409 NICKNAME_TAKEN`, 알 수 없는 토큰은 `404 RESOURCE_NOT_FOUND`, 만료·폐기는 `410 INVITE_EXPIRED`다. 미인증·탈퇴 사용자는 401, 잘못된 요청은 400이다.
+
+이미 ACTIVE인 멤버는 새 키로 요청하면 기존 방을 200으로 반환하고 닉네임·동의를 변경하지 않는다. 같은 키와 같은 본문을 24시간 안에 재요청하면 최초 응답을 반환한다. 재요청 시에도 초대와 현재 멤버 권한을 확인한다. 같은 키의 본문이 달라지면 409다. LEFT 멤버는 유효한 초대와 확정 시간표로 재입장할 수 있다. 기존 멤버 ID와 최초 입장 시각을 유지하고 닉네임·동의 시각을 갱신한다. LEFT 멤버의 닉네임도 해당 방에서 예약된다.
+
+`./gradlew test --tests com.teamplemate.room.RoomJoinApiTest --tests com.teamplemate.room.RoomJoinHttpTest`로 권한·입력·동시 입장·폐기·재요청·롤백과 실제 HTTP 흐름을 검증한다. HTTP 테스트는 카카오 교환을 대체하고 DRAFT를 준비한 뒤 로그인·방 생성·초대 발급·미리보기·시간표 확정·입장·폐기를 실제 서버에 요청한다. 토큰이 웹 로그에 남지 않는지도 확인한다. A029용 새 마이그레이션은 없다.
