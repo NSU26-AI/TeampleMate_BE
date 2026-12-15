@@ -55,7 +55,10 @@ import org.springframework.web.multipart.support.MissingServletRequestPartExcept
         "com.teamplemate.report",
         "com.teamplemate.agentrun",
         "com.teamplemate.meeting"
-})
+}, assignableTypes = com.teamplemate.room.controller.RoomStatusToolController.class)
+// assignableTypes: A090 get_room_status는 room 패키지에 있지만 B 도구 API라 이 처리기를 쓴다.
+// room 패키지 전체를 넣으면 A 컨트롤러 동작이 바뀌고, A의 RoomExceptionHandler는 헤더·본문 검증 실패
+// (HandlerMethodValidationException)를 몰라 500으로 답하기 때문이다.
 // 나중에 전역 처리기가 생겨도 B 컨트롤러에는 이 처리기가 먼저 적용되게 한다
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class BApiExceptionHandler {
