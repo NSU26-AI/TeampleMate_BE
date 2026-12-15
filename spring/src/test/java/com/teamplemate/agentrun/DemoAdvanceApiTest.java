@@ -29,6 +29,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.teamplemate.PostgresTestConfig;
 import com.teamplemate.complaint.service.ComplaintBatchService;
+import com.teamplemate.vote.service.VoteCloser;
 import com.teamplemate.room.dto.RoomInput;
 import com.teamplemate.room.service.RoomCreationService;
 import com.teamplemate.shared.security.AccessTokens;
@@ -74,6 +75,7 @@ class DemoAdvanceApiTest {
     @Autowired AccessTokens tokens;
     @Autowired RoomCreationService creation;
     @MockitoSpyBean ComplaintBatchService batch;
+    @MockitoSpyBean VoteCloser voteCloser;
 
     private long ownerUser;
     private long demoRoom;
@@ -82,7 +84,7 @@ class DemoAdvanceApiTest {
 
     @BeforeEach
     void setup() {
-        reset(batch);
+        reset(batch, voteCloser);
         ownerUser = user();
         demoRoom = demoRoom(ownerUser);
         // 같은 방장이 만든 다른 데모 방과 일반 방: 이동의 영향을 받으면 안 된다
@@ -135,6 +137,15 @@ class DemoAdvanceApiTest {
         // 다른 방에는 실행이 생기지 않는다
         assertThat(jdbc.queryForObject("SELECT count(*) FROM agent_runs WHERE room_id IN (?, ?)", Integer.class,
                 otherDemoRoom, normalRoom)).isZero();
+    }
+
+    @Test
+    @DisplayName("시각을 옮긴 뒤 마감이 지난 투표를 그 방에 대해 처리한다. 같은 키 재요청은 다시 처리하지 않는다")
+    void 이동_뒤에_투표를_마감한다() throws Exception {
+        ok(advance(demoRoom, ownerUser, "k-vote", 2));
+        ok(advance(demoRoom, ownerUser, "k-vote", 2));
+
+        verify(voteCloser, times(1)).process(demoRoom);
     }
 
     @Test
@@ -191,7 +202,7 @@ class DemoAdvanceApiTest {
     @DisplayName("같은 Idempotency-Key와 같은 본문으로 다시 요청하면 같은 응답이고 이중 이동도, 실행·배치 추가도 없다")
     void 같은_키_재요청은_이중_이동이_없다() throws Exception {
         JsonNode first = ok(advance(demoRoom, ownerUser, "same-key", 3));
-        reset(batch);
+        reset(batch, voteCloser);
 
         JsonNode second = ok(advance(demoRoom, ownerUser, "same-key", 3));
 
