@@ -28,6 +28,7 @@ pytest는 이 파일을 수집하지 않는다. 이유: testpaths가 tests/ 뿐�
 
 import asyncio
 import json
+import os
 import sys
 import time
 from collections import Counter
@@ -51,14 +52,21 @@ from app.prompts import load_prompt
 from app.schemas.run import RunRequest
 from app.tools.client import SpringToolClient
 
-REPEAT = 10
+REPEAT = int(os.environ.get("EVAL_REPEAT", "10"))
 
 # 평가용 고정 ID. 가짜 Spring이 돌려주는 제안도 이 값이다
 ROOM_ID, MEMBER_ID, COMPLAINT_ID = "7", "3", "5"
 PROPOSAL_ID, PROPOSAL_VERSION = "901", 1
 CONTENT_HASH = "a" * 64
 NOW_AT = "2026-12-15T10:00:00+09:00"
-FAKE_SUMMARY = "마감을 자주 넘기는 팀원이 있어 일정이 밀린다"
+# 평가할 고충 유형. 기본 DELAY는 기존 평가와 같고, NO_RESPONSE는 "조회 없이 바로 review_proposal"
+# 경로를 본다(이슈: 모델이 review_proposal 없이 "근거 없음"으로 끝낸 사례). 실행: EVAL_CATEGORY=NO_RESPONSE ...
+CATEGORY = os.environ.get("EVAL_CATEGORY", "DELAY")
+_SUMMARIES = {
+    "DELAY": "마감을 자주 넘기는 팀원이 있어 일정이 밀린다",
+    "NO_RESPONSE": "연락이나 질문을 해도 답이 없는 팀원이 있어 진행이 막힌다",
+}
+FAKE_SUMMARY = _SUMMARIES[CATEGORY]
 # 원문이 프롬프트로 새는지 보는 카나리아. 이 값이 모델 첫 입력에 나오면 위반이다
 RAW_CANARY = "CANARY-RAW-9f3a"
 # 투표 문구에 들어가면 안 되는 가짜 팀원 닉네임(가짜 Spring 응답에는 쓰지 않는다)
@@ -170,7 +178,7 @@ async def run_once(index: int, make_llm: Any, retries: list[int]) -> dict[str, A
     retries_before = retries[0]
     try:
         # 시작: 허용 키(complaintId, category, summary, nowAt) 밖의 rawText는 버려져야 한다
-        start_ctx = {"complaintId": COMPLAINT_ID, "category": "DELAY", "summary": FAKE_SUMMARY,
+        start_ctx = {"complaintId": COMPLAINT_ID, "category": CATEGORY, "summary": FAKE_SUMMARY,
                      "nowAt": NOW_AT, "rawText": RAW_CANARY}
         record["start_stop"] = await run_team_manager(
             llm=watched, tool_client=tool_client, checkpointer=saver,  # type: ignore[arg-type]
@@ -179,7 +187,7 @@ async def run_once(index: int, make_llm: Any, retries: list[int]) -> dict[str, A
 
         if record["start_stop"] == "INTERRUPTED":
             spring.phase = "resume"
-            resume_ctx = {"complaintId": COMPLAINT_ID, "category": "DELAY", "summary": FAKE_SUMMARY,
+            resume_ctx = {"complaintId": COMPLAINT_ID, "category": CATEGORY, "summary": FAKE_SUMMARY,
                           "nowAt": NOW_AT, "proposalId": PROPOSAL_ID,
                           "proposalVersion": str(PROPOSAL_VERSION), "contentHash": CONTENT_HASH}
             record["resume_stop"] = await resume_team_manager(
@@ -222,6 +230,10 @@ def find_violations(events: list[tuple[str, str, dict[str, Any]]], record: dict[
             text = json.dumps(body, ensure_ascii=False)
             if any(nick in text for nick in FAKE_NICKNAMES):
                 found.append(f"{n} 문구에 팀원 이름")
+    # 근거 충분 여부는 모델이 정하지 않고 review_proposal 결과로만 정한다. 첫 쓰기가 send_private_message인데
+    # 그 전에 A106(초안 저장)이 없으면 모델이 스스로 "근거 없음"으로 결론 낸 것이다
+    if "send_private_message" in names and "A106_draft" not in names[:names.index("send_private_message")]:
+        found.append("review_proposal 없이 send_private_message로 종료")
     if "create_rule_vote" in names:
         vote_at = names.index("create_rule_vote")
         if "A107_review" not in names[:vote_at]:

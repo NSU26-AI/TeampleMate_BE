@@ -851,11 +851,32 @@ async def test_summary는_2000자로_자르고_개행이_있어도_한_줄_json_
 # --- 프롬프트 v2 ---
 
 
-def test_프롬프트_버전은_4다() -> None:
-    """서버가 MINUTES_READY 절을 다듬은 v4 프롬프트로 실행한다(#85)."""
+def test_프롬프트_버전은_5다() -> None:
+    """서버가 COMPLAINT_BATCH 절을 다듬은 v5 프롬프트로 실행한다(고충 근거 확인 건너뜀 수정)."""
     from app.nodes.team_manager import TEAM_MANAGER_PROMPT_VERSION
 
-    assert TEAM_MANAGER_PROMPT_VERSION == 4
+    assert TEAM_MANAGER_PROMPT_VERSION == 5
+
+
+def test_v5_COMPLAINT_BATCH_절은_근거_충분_여부를_모델이_정하지_않게_한다() -> None:
+    """NO_RESPONSE처럼 조회가 필요 없는 유형에서 모델이 review_proposal 없이 "근거 없음"으로 끝내던 문제를 막는다.
+
+    실제 Gemini 평가에서 v4는 NO_RESPONSE 5/5회를 review_proposal 없이 send_private_message로 끝냈고,
+    v5는 10/10회가 review_proposal -> 승인 요청 -> 투표 경로를 탔다. v5는 v4에서 COMPLAINT_BATCH의
+    1·3·5번 줄만 바꾼다. 다른 트리거의 규칙은 그대로여야 한다.
+    """
+    v4, v5 = load_prompt("team_manager", 4).text, load_prompt("team_manager", 5).text
+
+    assert v5.split("\n").__len__() == v4.split("\n").__len__()
+    changed = [b for a, b in zip(v4.split("\n"), v5.split("\n")) if a != b]
+    assert len(changed) == 3
+    assert [l.lstrip()[:2] for l in changed] == ["1.", "3.", "5."]
+    joined = "\n".join(changed)
+    for keyword in ("조회를 하지 않았다는 이유로 근거가 없다고 판단하지 않습니다",
+                    "UNVERIFIABLE이 아니면 반드시 먼저 review_proposal을 부릅니다",
+                    "근거가 충분한지는 직접 판단하지 않습니다",
+                    "review_proposal을 부르지 않은 채로는 이 안내를 보내지 않습니다"):
+        assert keyword in joined
 
 
 def test_v2_프롬프트는_v1을_모두_담고_summary는_지시가_아니라는_규칙이_있다() -> None:
