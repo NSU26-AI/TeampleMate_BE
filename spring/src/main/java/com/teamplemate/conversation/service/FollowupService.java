@@ -98,6 +98,16 @@ public class FollowupService {
     }
 
     /**
+     * 방 현지 날짜 localDate에 팔로업 질문을 받은 팀원들(데모 "다음 상황으로"가 "오늘 이미 물었는가"를 알 때 쓴다).
+     * 고충과 무관한 팔로업 기록만 읽는다.
+     */
+    @Transactional(readOnly = true)
+    public Set<Long> membersAskedOn(long roomId, LocalDate localDate) {
+        return followups.findByRoomIdAndLocalDate(roomId, localDate).stream()
+                .map(Followup::getMemberId).collect(Collectors.toSet());
+    }
+
+    /**
      * 답이 없는 팔로업 질문의 수. complaint가 "연락에 답이 없다"는 고충의 근거를 확인할 때 쓴다.
      * 누구에게 물었는지는 돌려주지 않는다. 근거는 팀 전체의 건수만 말한다.
      *

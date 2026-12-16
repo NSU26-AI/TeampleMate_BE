@@ -28,6 +28,9 @@ public interface FollowupRepository extends JpaRepository<Followup, Long> {
     /** 이 방에서 이 사람에게 질문한 기록 전부. 하루 1건이라 많지 않다. */
     List<Followup> findByRoomIdAndMemberId(long roomId, long memberId);
 
+    /** 이 방에서 방 현지 날짜 localDate에 질문한 기록. 하루 1회 제한 때문에 사람당 최대 1건이다. */
+    List<Followup> findByRoomIdAndLocalDate(long roomId, LocalDate localDate);
+
     /** 이 방에서 from(포함)부터 before(제외)까지의 날짜에 물었고 아직 답장이 없는 질문의 수. */
     int countByRoomIdAndReplyMessageIdIsNullAndLocalDateGreaterThanEqualAndLocalDateLessThan(long roomId,
             LocalDate from, LocalDate before);
