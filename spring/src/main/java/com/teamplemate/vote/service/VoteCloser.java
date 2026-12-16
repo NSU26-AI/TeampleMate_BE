@@ -1,7 +1,10 @@
 /*
- * 마감 시각이 지난 투표를 닫고, 당선이 정해진 투표를 적용한다.
+ * 투표를 닫고, 당선이 정해진 투표를 적용한다. 닫는 경우는 두 가지다.
+ *  1) 마감 시각이 지났을 때(closeIfDue)
+ *  2) 유권자 전원이 투표했을 때(closeBecauseAllVoted, 이슈 #147). 마감 시각 전이어도 마지막 표를 내는 순간 닫는다.
  *
- * 누가 부르나: VoteCloseScheduler(1분), DemoAdvanceService(시간 이동 직후), VoteResolutionService(닫기만).
+ * 누가 부르나: VoteCloseScheduler(1분), DemoAdvanceService(시간 이동 직후), VoteResolutionService(닫기만),
+ *             BallotService(전원 투표 닫기. 적용은 BallotService가 커밋 뒤에 VoteApplier로 따로 부른다).
  * 무엇을 부르나: TallyPolicy, VoteApplier, RoomClockPort.
  *
  * 닫기와 적용은 서로 다른 트랜잭션이다. 적용이 실패해도 마감은 남아야 한다.
@@ -77,12 +80,28 @@ public class VoteCloser {
             if (vote.getStatus() != VoteStatus.OPEN || vote.isAcceptingAt(now)) {
                 return;
             }
-            vote.close();
-            Long winner = tally(voteId).winnerId();
-            if (winner != null) {
-                vote.decide(winner, VoteResolution.MAJORITY);
-            }
+            closeAndDecide(vote);
         });
+    }
+
+    /**
+     * 유권자 전원이 투표해 마감 시각 전에 닫는다(#147). 호출자의 트랜잭션에서, 행을 잠근 OPEN 투표에 부른다.
+     * 마감 시각 마감과 같은 방식으로 단독 최다면 MAJORITY로 당선을 정하고, 동률이면 CLOSED로 남겨 방장 결정(A069)을 기다린다.
+     * 적용(apply)은 여기서 하지 않는다. 적용은 자체 트랜잭션이라 호출자가 커밋한 뒤에 따로 불러야 한다.
+     */
+    public void closeBecauseAllVoted(Vote vote) {
+        if (vote.getStatus() == VoteStatus.OPEN) {
+            closeAndDecide(vote);
+        }
+    }
+
+    // 닫고 개표해 단독 최다면 당선을 정한다. 마감 시각 마감과 전원 투표 마감이 함께 쓴다
+    private void closeAndDecide(Vote vote) {
+        vote.close();
+        Long winner = tally(vote.getId()).winnerId();
+        if (winner != null) {
+            vote.decide(winner, VoteResolution.MAJORITY);
+        }
     }
 
     /** 현재 표를 센다. 호출자의 트랜잭션에서 부른다. */
