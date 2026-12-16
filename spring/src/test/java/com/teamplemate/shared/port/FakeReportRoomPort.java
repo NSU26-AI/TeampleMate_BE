@@ -37,6 +37,11 @@ public final class FakeReportRoomPort implements ReportRoomPort {
         rooms.put(roomId, new RoomFacts(name, phase, zone));
     }
 
+    /** 데모 방 여부까지 정해서 방을 넣는다(데모 방은 마무리 전에도 리포트를 만들 수 있다). */
+    public void setRoom(long roomId, String name, String phase, ZoneId zone, boolean demo) {
+        rooms.put(roomId, new RoomFacts(name, phase, zone, demo));
+    }
+
     public void setActiveMembers(long roomId, List<Long> memberIds) {
         active.put(roomId, List.copyOf(memberIds));
     }
