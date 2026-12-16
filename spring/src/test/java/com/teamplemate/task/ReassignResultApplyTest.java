@@ -15,6 +15,7 @@ import com.teamplemate.task.service.TaskAssignmentService;
 import com.teamplemate.vote.VoteRows;
 import com.teamplemate.vote.port.ReassignVoteAdapter;
 import com.teamplemate.vote.service.BallotService;
+import com.teamplemate.vote.service.VoteApplier;
 import com.teamplemate.vote.service.VoteCloser;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -46,6 +47,8 @@ class ReassignResultApplyTest {
     private BallotService ballots;
     @Autowired
     private VoteCloser closer;
+    @Autowired
+    private VoteApplier applier;
     @Autowired
     private TaskAssignmentService assignments;
     @Autowired
@@ -140,6 +143,47 @@ class ReassignResultApplyTest {
 
         assertThat(status(vote)).isEqualTo("CANCELLED");
         assertThat(dueAt()).isEqualTo(soon);
+    }
+
+    // ---------------------------------------------------------------- 결과 알림(이슈 #149)
+    // 재배분 투표는 조용히 적용되거나 취소되면 팀이 결과를 알 수 없다. 팀 대화에 SUMMARY 메시지로 남긴다
+
+    @Test
+    @DisplayName("재배분 투표 결과를 적용하면 당선 선택지를 담은 SUMMARY 메시지가 한 건 남고, 다시 적용해도 늘지 않는다")
+    void appliedResultIsAnnouncedOnce() {
+        OpenedVote vote = open();
+        cast(vote, Action.POSTPONE);
+        pass();
+
+        assertThat(summaries()).containsExactly("재배분 투표 결과: '미루기'(으)로 정해서 적용했어요.");
+        assertThat(jdbc.queryForObject("select sender_kind from messages where kind = 'SUMMARY' and room_id = ?",
+                String.class, roomId)).isEqualTo("AGENT");
+
+        // 이미 APPLIED라 다시 불려도 아무 일도 하지 않는다
+        applier.apply(vote.voteId());
+        closer.process(roomId);
+        assertThat(summaries()).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("적용할 수 없어 취소하면 취소 안내 메시지가 한 건 남고(사유 코드 없음), 다시 apply해도 늘지 않는다")
+    void cancelledResultIsAnnouncedOnce() {
+        OpenedVote vote = open();
+        cast(vote, Action.POSTPONE);
+        jdbc.update("update tasks set status = 'DONE' where id = ?", taskId);
+        pass();
+
+        assertThat(status(vote)).isEqualTo("CANCELLED");
+        assertThat(summaries()).containsExactly(
+                "재배분 투표 결과를 적용하지 못해 취소했어요. 투표 사이에 할 일이 바뀌었을 수 있어요.");
+
+        applier.apply(vote.voteId());
+        assertThat(summaries()).hasSize(1);
+    }
+
+    private List<String> summaries() {
+        return jdbc.queryForList("select body from messages where kind = 'SUMMARY' and room_id = ? order by id",
+                String.class, roomId);
     }
 
     private void choose(Action action) {

@@ -148,6 +148,20 @@ class VoteCloseTest {
     }
 
     @Test
+    @DisplayName("회의 시간 투표는 결과를 적용해도 팀 대화에 결과 메시지를 남기지 않는다(재배분 투표만 알린다, 이슈 #149)")
+    void meetingVoteIsNotAnnounced() {
+        OpenedVote vote = open();
+        vote(vote, mate, 1);
+        passDeadline();
+
+        closer.process(roomId);
+
+        assertThat(row(vote)).containsEntry("status", "APPLIED");
+        assertThat(jdbc.queryForObject("select count(*) from messages where room_id = ? and kind = 'SUMMARY'",
+                Integer.class, roomId)).isZero();
+    }
+
+    @Test
     @DisplayName("마감 전에는 아무것도 닫지 않는다")
     void openVoteIsLeftAlone() {
         OpenedVote vote = open();
