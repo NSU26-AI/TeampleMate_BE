@@ -65,4 +65,20 @@ class DemoNextEventPolicyTest {
         assertThat(policy.next(NOW, all.subList(0, 2)).get().kind()).isEqualTo(EventKind.TASK_DUE_SOON);
         assertThat(policy.next(NOW, all.subList(0, 1)).get().kind()).isEqualTo(EventKind.SCHEDULED_CHECK);
     }
+
+    @Test
+    @DisplayName("SCHEDULED_CHECK는 폴백이다: 더 늦더라도 다른 후보가 있으면 그것을 고르고, 다른 후보가 없을 때만 고른다")
+    void 정기_점검은_폴백으로만_쓴다() {
+        var check = new Candidate(Instant.parse("2026-12-14T02:10:00Z"), EventKind.SCHEDULED_CHECK);
+        var task = new Candidate(Instant.parse("2026-12-16T05:00:00Z"), EventKind.TASK_DUE_SOON);
+
+        var withTask = policy.next(NOW, List.of(check, task)).get();
+        assertThat(withTask.kind()).isEqualTo(EventKind.TASK_DUE_SOON);
+        assertThat(withTask.target()).isEqualTo(Instant.parse("2026-12-16T05:00:00Z"));
+
+        assertThat(policy.next(NOW, List.of(check)).get().kind()).isEqualTo(EventKind.SCHEDULED_CHECK);
+        // 지난 비폴백 후보는 없는 것과 같다
+        var pastTask = new Candidate(NOW.minusSeconds(5), EventKind.VOTE_CLOSE);
+        assertThat(policy.next(NOW, List.of(check, pastTask)).get().kind()).isEqualTo(EventKind.SCHEDULED_CHECK);
+    }
 }

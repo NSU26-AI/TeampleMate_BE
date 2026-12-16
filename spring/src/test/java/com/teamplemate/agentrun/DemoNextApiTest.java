@@ -217,6 +217,82 @@ class DemoNextApiTest {
     }
 
     // ---------------------------------------------------------------------------
+    // 에이전트가 말할 상황 우선 규칙(SCHEDULED_CHECK는 폴백, 담당자 있는 할 일만 후보, 위험한 할 일은 TASK_RISKY)
+    // ---------------------------------------------------------------------------
+
+    @Test
+    @DisplayName("담당자 있는 할 일의 마감 48시간 전이 다음 고충 처리 시각보다 늦어도 SCHEDULED_CHECK가 아니라 TASK_DUE_SOON으로 간다")
+    void 담당자_있는_먼_마감은_정기_점검보다_우선한다() throws Exception {
+        assignedTask(room, ownerMemberOf(room), Instant.parse("2026-12-20T00:00:00Z"));
+
+        JsonNode body = ok(next(room, owner, "due-soon"));
+
+        assertThat(body.get("eventKind").asString()).isEqualTo("TASK_DUE_SOON");
+        assertThat(demoClockAt(room)).isEqualTo(Instant.parse("2026-12-18T00:00:00Z"));
+    }
+
+    @Test
+    @DisplayName("담당자 없는 할 일만 있으면 에이전트가 물을 수 없어 후보가 아니고 SCHEDULED_CHECK로 간다")
+    void 담당자_없는_할_일은_후보가_아니다() throws Exception {
+        task(room, Instant.parse("2026-12-20T00:00:00Z"), null);
+
+        assertThat(ok(next(room, owner, "unassigned")).get("eventKind").asString()).isEqualTo("SCHEDULED_CHECK");
+        assertThat(demoClockAt(room)).isEqualTo(Instant.parse("2026-12-14T12:00:00Z"));
+    }
+
+    @Test
+    @DisplayName("이미 위험한 담당 할 일이 있고 오늘 아직 안 물었으면 다음 정각(TASK_RISKY)으로 간다")
+    void 위험하고_오늘_안_물었으면_다음_정각() throws Exception {
+        assignedTask(room, ownerMemberOf(room), Instant.parse("2026-12-14T20:00:00Z"));
+
+        JsonNode body = ok(next(room, owner, "risky-new"));
+
+        assertThat(body.get("eventKind").asString()).isEqualTo("TASK_RISKY");
+        assertThat(demoClockAt(room)).isEqualTo(Instant.parse("2026-12-14T02:00:00Z"));
+    }
+
+    @Test
+    @DisplayName("이미 위험하고 오늘 이미 물었으면 방 현지 다음 날 00:00(서울 12-15 00:00 = 12-14T15:00Z)으로 간다")
+    void 위험하고_오늘_물었으면_다음_날_자정() throws Exception {
+        long member = ownerMemberOf(room);
+        long taskId = assignedTask(room, member, Instant.parse("2026-12-14T20:00:00Z"));
+        long question = jdbc.queryForObject("insert into messages (room_id, visibility, sender_kind, kind, body, "
+                + "sequence, created_at, updated_at) values (?, 'TEAM', 'AGENT', 'FOLLOWUP', '진행 어때요?', "
+                + "(select coalesce(max(sequence), 0) + 1 from messages where room_id = ?), now(), now()) returning id",
+                Long.class, room, room);
+        jdbc.update("insert into followups (room_id, member_id, local_date, task_id, question_message_id, "
+                + "created_at, updated_at) values (?, ?, date '2026-12-14', ?, ?, now(), now())",
+                room, member, taskId, question);
+
+        JsonNode body = ok(next(room, owner, "risky-asked"));
+
+        assertThat(body.get("eventKind").asString()).isEqualTo("TASK_RISKY");
+        assertThat(demoClockAt(room)).isEqualTo(Instant.parse("2026-12-14T15:00:00Z"));
+    }
+
+    @Test
+    @DisplayName("고충이 있는 방과 없는 방에 같은 할 일이 있어도 응답은 같다(폴백 규칙이 익명성을 해치지 않는다)")
+    void 할_일이_있어도_고충_유무와_응답이_무관하다() throws Exception {
+        long other = demoRoom();
+        assignedTask(room, ownerMemberOf(room), Instant.parse("2026-12-20T00:00:00Z"));
+        assignedTask(other, ownerMemberOf(other), Instant.parse("2026-12-20T00:00:00Z"));
+        long member = ownerMemberOf(other);
+        long messageId = jdbc.queryForObject("insert into messages (room_id, sequence, visibility, "
+                + "private_member_id, sender_member_id, sender_kind, kind, body, created_at, updated_at) "
+                + "values (?, 1, 'PRIVATE', ?, ?, 'MEMBER', 'CHAT', '시험용 원문', now(), now()) returning id",
+                Long.class, other, member, member);
+        jdbc.update("insert into complaints (room_id, reporter_member_id, source_message_id, status, created_at, "
+                + "updated_at) values (?, ?, ?, 'RECEIVED', now(), now())", other, member, messageId);
+
+        JsonNode without = ok(next(room, owner, "t-a"));
+        JsonNode with = ok(next(other, owner, "t-b"));
+
+        assertThat(with.get("eventKind")).isEqualTo(without.get("eventKind"));
+        assertThat(with.get("roomNow")).isEqualTo(without.get("roomNow"));
+        assertThat(with.get("triggerCount")).isEqualTo(without.get("triggerCount"));
+    }
+
+    // ---------------------------------------------------------------------------
     // 도우미
     // ---------------------------------------------------------------------------
 
@@ -244,6 +320,28 @@ class DemoNextApiTest {
         return votes.open(new NewVote(roomId, VoteKind.MEETING_TIME, meetingId, null, null, "언제 만날까", closesAt,
                 List.of(new NewVote.NewOption("A", "SELECT_SLOT", Map.of()),
                         new NewVote.NewOption("B", "SELECT_SLOT", Map.of())))).voteId();
+    }
+
+    // 진행률 0%(체크 안 한 단계 1개)인 할 일. 담당자 memberId가 null이면 담당자가 없다
+    private long task(long roomId, Instant dueAt, Long memberId) {
+        long taskId = jdbc.queryForObject("insert into tasks (room_id, title, required_skills, estimated_minutes, "
+                + "due_at, status, source, is_active, version, created_at, updated_at) values (?, '할 일', "
+                + "'[]'::jsonb, 60, ?, 'TODO', 'MANUAL', true, 1, now(), now()) returning id", Long.class,
+                roomId, Timestamp.from(dueAt));
+        jdbc.update("insert into task_steps (task_id, text, position, created_at, updated_at) "
+                + "values (?, '초안', 0, now(), now())", taskId);
+        if (memberId != null) {
+            long assignmentId = jdbc.queryForObject("insert into task_assignments (task_id, member_id, status, "
+                    + "reason, score_snapshot, volunteered, proposed_at, created_at, updated_at) values (?, ?, "
+                    + "'ACCEPTED', '시험', '{\"score\":1.0,\"ruleVersion\":\"test\",\"skillMatch\":1,\"availableMinutes\":60,\"assignedMinutes\":0}'::jsonb, false, now(), now(), now()) returning id", Long.class,
+                    taskId, memberId);
+            jdbc.update("update tasks set current_assignment_id = ? where id = ?", assignmentId, taskId);
+        }
+        return taskId;
+    }
+
+    private long assignedTask(long roomId, long memberId, Instant dueAt) {
+        return task(roomId, dueAt, memberId);
     }
 
     private long ownerMember() {
