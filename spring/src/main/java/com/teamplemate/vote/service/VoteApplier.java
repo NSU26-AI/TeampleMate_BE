@@ -12,6 +12,7 @@ package com.teamplemate.vote.service;
 import com.teamplemate.shared.error.ApiException;
 import com.teamplemate.shared.error.ErrorCode;
 import com.teamplemate.vote.entity.Vote;
+import com.teamplemate.vote.port.VoteResultNoticePort;
 import com.teamplemate.vote.entity.VoteKind;
 import com.teamplemate.vote.entity.VoteOption;
 import com.teamplemate.vote.entity.VoteStatus;
@@ -41,10 +42,12 @@ public class VoteApplier {
     private final VoteOptionRepository options;
     // 처리기가 투표를 만드는 서비스에 의존해도 순환이 생기지 않게 쓸 때 꺼낸다
     private final ObjectProvider<VoteResultHandler> handlers;
+    private final VoteResultNoticePort notices;
     private final TransactionTemplate tx;
 
     public VoteApplier(VoteRepository votes, VoteOptionRepository options, ObjectProvider<VoteResultHandler> handlers,
-            PlatformTransactionManager transactions) {
+            VoteResultNoticePort notices, PlatformTransactionManager transactions) {
+        this.notices = notices;
         this.votes = votes;
         this.options = options;
         this.handlers = handlers;
@@ -58,9 +61,16 @@ public class VoteApplier {
         } catch (ApiException e) {
             if (IMPOSSIBLE.contains(e.code())) {
                 log.warn("투표 결과를 적용할 수 없어 취소: voteId={}, code={}", voteId, e.code());
+                // 상태가 CLOSED일 때만 취소하므로 취소 알림도 한 번만 나간다(다시 불려도 이미 CANCELLED).
+                // 알림은 취소와 같은 트랜잭션이라 둘 중 하나만 남지 않는다(이슈 #149, 재배분 투표만)
                 tx.executeWithoutResult(status -> votes.findByIdForUpdate(voteId)
                         .filter(vote -> vote.getStatus() == VoteStatus.CLOSED)
-                        .ifPresent(Vote::cancel));
+                        .ifPresent(vote -> {
+                            vote.cancel();
+                            if (vote.getKind() == VoteKind.REASSIGN) {
+                                notices.reassignCancelled(vote.getRoomId());
+                            }
+                        }));
             } else {
                 log.warn("투표 결과 적용 실패, 다시 시도: voteId={}, code={}", voteId, e.code());
             }
@@ -84,6 +94,11 @@ public class VoteApplier {
         handler.apply(new VoteOutcome(vote.getId(), vote.getRoomId(), vote.getMeetingId(), vote.getTaskId(), vote.getRuleProposalId(),
                 winner.getAction(), winner.getLabel(), winner.getParameters()));
         vote.applied();
+        // 재배분 투표만 결과를 팀 대화에 알린다(회의·규칙 투표는 각자 흐름이 있다). applied() 전이와 같은
+        // 트랜잭션이고 CLOSED 상태에서만 여기까지 오므로, 같은 투표에 알림은 한 번만 나간다
+        if (vote.getKind() == VoteKind.REASSIGN) {
+            notices.reassignApplied(vote.getRoomId(), winner.getLabel());
+        }
     }
 
     private VoteResultHandler handlerFor(VoteKind kind) {
