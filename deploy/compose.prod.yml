@@ -1,0 +1,75 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-teamplemate}
+      POSTGRES_USER: ${DB_USERNAME:?Set DB_USERNAME in deploy/.env.prod}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in deploy/.env.prod}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks:
+      - backend
+
+  ai:
+    build:
+      context: ..
+      dockerfile: ai/Dockerfile
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://${DB_USERNAME}:${DB_PASSWORD}@postgres:5432/${DB_NAME:-teamplemate}
+      SPRING_INTERNAL_BASE_URL: http://spring:8080
+      SPRING_SERVICE_TOKEN: ${SPRING_SERVICE_TOKEN:?Set SPRING_SERVICE_TOKEN in deploy/.env.prod}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      MODEL_ID: ${MODEL_ID:-gemini-3.5-flash-lite}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
+      CLOVA_SPEECH_INVOKE_URL: ${CLOVA_SPEECH_INVOKE_URL:-}
+      CLOVA_SPEECH_SECRET: ${CLOVA_SPEECH_SECRET:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    networks:
+      - backend
+
+  spring:
+    build:
+      context: ..
+      dockerfile: spring/Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env.prod
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      DB_URL: jdbc:postgresql://postgres:5432/${DB_NAME:-teamplemate}
+      AI_BASE_URL: http://ai:8000
+      SPRING_SERVICE_TOKEN: ${SPRING_SERVICE_TOKEN:?Set SPRING_SERVICE_TOKEN in deploy/.env.prod}
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ai:
+        condition: service_healthy
+    networks:
+      - backend
+
+volumes:
+  postgres-data:
+
+networks:
+  backend:

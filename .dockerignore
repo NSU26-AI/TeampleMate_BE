@@ -1,0 +1,14 @@
+.git
+_workspace
+architecture
+docs
+**/.env
+**/.env.*
+**/.gradle
+**/build
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.local
+AGENTS.md
+teamplemate-before-migration-fix.sql

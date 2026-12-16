@@ -27,7 +27,7 @@ public record AuthProperties(String kakaoClientId, String kakaoClientSecret, URI
             if (ttl == null || ttl.getSeconds() < 1) throw new IllegalArgumentException("토큰 수명은 1초 이상이어야 합니다.");
         }
         for (URI uri : new URI[]{kakaoRedirectUri, frontendOrigin, frontendLoginSuccessUri}) {
-            if (uri == null || uri.getHost() == null || uri.getUserInfo() != null || uri.getFragment() != null
+            if (uri == null || uri.getHost() == null || uri.getUserInfo() != null
                     || !("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))) {
                 throw new IllegalArgumentException("인증 URL 설정을 확인해 주세요.");
             }
@@ -39,7 +39,8 @@ public record AuthProperties(String kakaoClientId, String kakaoClientSecret, URI
             }
         }
         if ((frontendOrigin.getPath() != null && !frontendOrigin.getPath().isEmpty())
-                || frontendOrigin.getQuery() != null || kakaoRedirectUri.getQuery() != null
+                || frontendOrigin.getQuery() != null || frontendOrigin.getFragment() != null
+                || kakaoRedirectUri.getQuery() != null || kakaoRedirectUri.getFragment() != null
                 || !origin(frontendLoginSuccessUri).equals(frontendOrigin.toString())) {
             throw new IllegalArgumentException("프론트 Origin과 리다이렉트 설정을 확인해 주세요.");
         }

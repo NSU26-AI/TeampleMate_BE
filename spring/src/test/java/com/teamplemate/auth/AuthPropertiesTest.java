@@ -13,6 +13,12 @@ class AuthPropertiesTest {
                 URI.create(success), key, p.stateSecret(), p.csrfSecret(), p.issuer(), p.accessTtl(), p.refreshTtl(),
                 p.stateTtl(), secure, sameSite);
     }
+    @Test void acceptsFrontendHashRouteForLoginRedirect() {
+        var p = AuthTestProperties.properties();
+        assertThat(config(true, p.kakaoRedirectUri().toString(), p.frontendOrigin().toString(),
+                "https://app.example.test/#/login", p.jwtSecret(), "Lax")
+                .frontendLoginSuccessUri().getFragment()).isEqualTo("/login");
+    }
     @Test void localHttpRequiresExplicitSecureOffAndLoopbackUrls() {
         var p = config(false, "http://localhost:8080/api/v1/auth/kakao/callback", "http://localhost:5173",
                 "http://localhost:5173/login/complete", AuthTestProperties.properties().jwtSecret(), "Lax");
