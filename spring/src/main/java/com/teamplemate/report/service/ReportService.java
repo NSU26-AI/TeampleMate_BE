@@ -6,7 +6,7 @@
  *   RoomClockPort(방 기준 지금), TaskEventHistoryService(업무 이력), MeetingAttendancePort(회의 참석, A 소유),
  *   ReportAssembler(응답 조립, 닉네임), IdempotencyService(멱등), ContributionAggregator·ReportHasher(순수 정책).
  *
- * 검증 순서: 방장 확인(403) -> 방 단계 확인(409 INVALID_STATE) -> 본문 검증(400) -> 멱등 실행.
+ * 검증 순서: 방장 확인(403) -> 방 단계 확인(409 INVALID_STATE, 데모 방은 건너뜀) -> 본문 검증(400) -> 멱등 실행.
  * 권한이 형식보다 먼저인 이유는 방장이 아닌 사람에게 본문 규칙을 알려 주지 않기 위해서다(DemoAdvanceService 선례).
  *
  * 멱등 콜백 안에서 하는 일(모두 한 트랜잭션이다): 방 단위 잠금 -> 이전 최신 버전 SUPERSEDED -> 이력·참석 읽기 ->
@@ -96,7 +96,10 @@ public class ReportService {
         long memberId = requireOwner(roomId);
         // 주의: 방 단계 확인은 멱등 콜백 밖이라, 같은 키로 다시 보낸 요청은 저장된 응답이 있어도
         // 그 사이 방 단계가 마무리를 벗어났다면 409 INVALID_STATE가 날 수 있다(단계가 먼저라는 검증 순서의 결과)
-        if (!WRAP_UP_PHASES.contains(rooms.room(roomId).phase())) {
+        // 데모 방은 단계 확인을 건너뛴다: 방 단계를 마무리로 올리는 화면이 아직 없어서(PUT /rooms/{id}/phase는 있으나
+        // FE가 부르지 않는다) 시연 때 리포트에 닿을 방법이 없다. 일반 방은 PRD대로 마무리 단계에서만 만든다.
+        ReportRoomPort.RoomFacts room = rooms.room(roomId);
+        if (!room.demo() && !WRAP_UP_PHASES.contains(room.phase())) {
             throw new ApiException(ErrorCode.INVALID_STATE);
         }
         ReportInput input = input(body);

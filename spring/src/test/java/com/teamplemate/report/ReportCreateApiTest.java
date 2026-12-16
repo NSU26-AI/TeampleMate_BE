@@ -356,6 +356,17 @@ class ReportCreateApiTest {
         assertThat(count()).isZero();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"PLANNING", "MEETING_SCHEDULED", "IN_PROGRESS", "REVIEW"})
+    @DisplayName("데모 방은 마무리 전 단계여도 201로 만들 수 있다(방 단계를 올리는 화면이 없어 시연 때 막히던 문제)")
+    void 데모_방은_마무리_전에도_만들_수_있다(String phase) throws Exception {
+        rooms.setRoom(ROOM, "시험팀", phase, ZoneId.of("Asia/Seoul"), true);
+
+        create(ROOM, BODY, key()).andExpect(status().isCreated());
+
+        assertThat(count()).isEqualTo(1);
+    }
+
     @Test
     @DisplayName("마무리 전 상태에서 잘못된 본문을 보내면 400이 아니라 409다(상태 확인이 본문 검증보다 먼저)")
     void 상태_확인이_본문_검증보다_먼저() throws Exception {

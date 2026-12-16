@@ -17,8 +17,15 @@ public interface ReportRoomPort {
      * @param name  방 이름
      * @param phase 방 단계 문자열(예: IN_PROGRESS, CLOSED)
      * @param zone  방의 timezone
+     * @param demo  데모 방이면 true(rooms.is_demo). 데모 방은 방 단계를 마무리로 올리는 화면이 없어서
+     *              시연 때 리포트에 닿을 수 있도록 리포트 생성의 방 단계 확인을 건너뛴다
      */
-    record RoomFacts(String name, String phase, ZoneId zone) {
+    record RoomFacts(String name, String phase, ZoneId zone, boolean demo) {
+
+        /** 일반 방(데모 아님)용 생성자. 기존 호출부와 테스트를 그대로 둔다. */
+        public RoomFacts(String name, String phase, ZoneId zone) {
+            this(name, phase, zone, false);
+        }
     }
 
     /** @throws com.teamplemate.shared.error.ApiException 방이 없으면 RESOURCE_NOT_FOUND */

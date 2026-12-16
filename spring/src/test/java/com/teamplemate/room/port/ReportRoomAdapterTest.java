@@ -63,6 +63,18 @@ class ReportRoomAdapterTest {
     }
 
     @Test
+    @DisplayName("room()은 데모 방 여부(rooms.is_demo)를 demo로 돌려준다")
+    void roomFactsDemo() {
+        long roomId = room("데모 확인 방", "Asia/Seoul", users.signIn("r-" + UUID.randomUUID(), "방장"));
+        jdbc.update("UPDATE rooms SET is_demo = false WHERE id = ?", roomId);
+        assertThat(port.room(roomId).demo()).isFalse();
+
+        jdbc.update("UPDATE rooms SET is_demo = true WHERE id = ?", roomId);
+
+        assertThat(port.room(roomId).demo()).isTrue();
+    }
+
+    @Test
     @DisplayName("없는 방은 기본값 대신 RESOURCE_NOT_FOUND")
     void missingRoomIsNotFound() {
         assertThatThrownBy(() -> port.room(987_654_321L))

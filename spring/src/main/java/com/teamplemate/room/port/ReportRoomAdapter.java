@@ -32,10 +32,10 @@ public class ReportRoomAdapter implements ReportRoomPort {
     @Override
     public RoomFacts room(long roomId) {
         // 없는 방에 기본값을 답하면 엉뚱한 시간대로 집계하게 되므로 404로 끝낸다
-        return jdbc.sql("SELECT name, phase, timezone FROM rooms WHERE id = :id")
+        return jdbc.sql("SELECT name, phase, timezone, is_demo FROM rooms WHERE id = :id")
                 .param("id", roomId)
                 .query((rs, n) -> new RoomFacts(rs.getString("name"), rs.getString("phase"),
-                        ZoneId.of(rs.getString("timezone"))))
+                        ZoneId.of(rs.getString("timezone")), rs.getBoolean("is_demo")))
                 .optional()
                 .orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
     }
