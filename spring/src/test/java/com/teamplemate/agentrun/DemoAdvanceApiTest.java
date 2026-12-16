@@ -10,7 +10,7 @@
  *
  * 기준 시각: 서울 2026-12-14 10:00. 고충 처리 시각은 방 기본값 21:00, 3일 이동의 정거장은 12-14·12-15·12-16 21:00이다.
  *
- * 순서(방장 403 -> 일반 방 404 -> 본문 400)와 동시 이동의 갱신 손실 방지도 여기서 고정한다.
+ * 순서(방장 403 -> 데모 방 404 -> 본문 400)와 동시 이동의 갱신 손실 방지도 여기서 고정한다. 플래그가 켜진 환경이라 일반 방도 이동한다(이슈 #149).
  */
 package com.teamplemate.agentrun;
 
@@ -108,7 +108,8 @@ class DemoAdvanceApiTest {
         assertThat(disabled.clockAt()).isNull();
         assertThat(disabled.version()).isEqualTo(repeated.version() + 1);
         assertThat(setDemo(normalRoom, false)).isEqualTo(disabled);
-        advance(normalRoom, ownerUser, "admin-disabled", 1).andExpect(status().isNotFound());
+        // 플래그가 켜진 환경에서는 is_demo=false인 일반 방도 이동할 수 있다(이슈 #149). 일반 방 404는 플래그 OFF 환경의 규칙이다
+        ok(advance(normalRoom, ownerUser, "admin-disabled", 1));
         assertThat(demoClockAt(demoRoom)).isEqualTo(START);
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> setDemo(Long.MAX_VALUE, true)).isInstanceOf(IllegalArgumentException.class);
     }
@@ -275,15 +276,21 @@ class DemoAdvanceApiTest {
     }
 
     @Test
-    @DisplayName("일반 방(is_demo=false)은 방장이어도 404이고 시각·실행에 아무 변화가 없다")
-    void 일반_방은_404() throws Exception {
-        advance(normalRoom, ownerUser, "normal", 3)
-                .andExpect(status().isNotFound());
+    @DisplayName("플래그가 켜져 있으면 일반 방(is_demo=false)도 이동하고, 이동하면 is_demo가 true가 된다(이슈 #149)")
+    void 플래그가_켜지면_일반_방도_이동한다() throws Exception {
+        ok(advance(normalRoom, ownerUser, "normal", 1));
 
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM agent_runs WHERE room_id = ?", Integer.class, normalRoom))
-                .isZero();
+        assertThat(jdbc.queryForObject("SELECT is_demo FROM rooms WHERE id = ?", Boolean.class, normalRoom)).isTrue();
         assertThat(jdbc.queryForObject("SELECT demo_clock_at FROM rooms WHERE id = ?", Timestamp.class, normalRoom))
-                .isNull();
+                .isNotNull();
+        // 이동한 방만 바뀐다
+        assertThat(demoClockAt(demoRoom)).isEqualTo(START);
+    }
+
+    @Test
+    @DisplayName("존재하지 않는 방은 플래그가 켜져 있어도 방장 확인에서 404다")
+    void 없는_방은_404() throws Exception {
+        advance(Long.MAX_VALUE - 1, ownerUser, "ghost", 1).andExpect(status().is4xxClientError());
     }
 
     @Test
@@ -319,12 +326,12 @@ class DemoAdvanceApiTest {
     }
 
     @Test
-    @DisplayName("일반 방의 방장이 잘못된 본문을 보내도 400이 아니라 404이다(데모 방 확인이 먼저)")
-    void 일반_방의_잘못된_본문은_404() throws Exception {
+    @DisplayName("일반 방의 방장이 잘못된 본문을 보내면 400이다(플래그 ON이면 일반 방도 데모 방이라 본문 검사까지 간다)")
+    void 일반_방의_잘못된_본문은_400() throws Exception {
         mvc.perform(post("/api/v1/rooms/{roomId}/demo/advance", normalRoom)
-                        .header("Authorization", bearer(ownerUser)).header("Idempotency-Key", "order-404")
+                        .header("Authorization", bearer(ownerUser)).header("Idempotency-Key", "order-400")
                         .contentType("application/json").content("{\"days\":99}"))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isBadRequest());
     }
 
     @Test

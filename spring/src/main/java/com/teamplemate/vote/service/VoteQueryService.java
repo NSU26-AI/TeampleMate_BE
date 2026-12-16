@@ -63,6 +63,14 @@ public class VoteQueryService {
     }
 
     /**
+     * 이 방에서 표를 받는 중인 투표들의 마감 시각(데모 "다음 상황으로"의 후보, 이슈 #149). 투표 내용은 내보내지 않는다.
+     */
+    @Transactional(readOnly = true)
+    public List<Instant> openCloseTimes(long roomId) {
+        return votes.findOpenClosesAt(roomId);
+    }
+
+    /**
      * @param cursor 앞 페이지 마지막 투표의 ID. 없으면 처음부터
      * @param limit  1~100. 없으면 20
      */
