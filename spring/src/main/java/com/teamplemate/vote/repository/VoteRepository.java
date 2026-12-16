@@ -2,6 +2,7 @@ package com.teamplemate.vote.repository;
 
 import com.teamplemate.vote.entity.Vote;
 import jakarta.persistence.LockModeType;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.domain.Limit;
@@ -36,4 +37,9 @@ public interface VoteRepository extends JpaRepository<Vote, Long> {
     @Query("select distinct v.roomId from Vote v where v.status = com.teamplemate.vote.entity.VoteStatus.OPEN"
             + " or (v.status = com.teamplemate.vote.entity.VoteStatus.CLOSED and v.winningOptionId is not null)")
     List<Long> findPendingRoomIds();
+
+    /** 방에서 표를 받는 중(OPEN)인 투표의 마감 시각. 데모 "다음 상황으로"가 이동 목표를 고를 때 쓴다. */
+    @Query("select v.closesAt from Vote v where v.roomId = :roomId"
+            + " and v.status = com.teamplemate.vote.entity.VoteStatus.OPEN")
+    List<Instant> findOpenClosesAt(@Param("roomId") long roomId);
 }

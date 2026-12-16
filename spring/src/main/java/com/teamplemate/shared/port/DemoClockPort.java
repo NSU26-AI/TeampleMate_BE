@@ -35,4 +35,12 @@ public interface DemoClockPort {
      * @throws com.teamplemate.shared.error.ApiException RESOURCE_NOT_FOUND: 데모 방이 아니거나 없을 때
      */
     void moveTo(long roomId, Instant to);
+
+    /**
+     * 모든 일반 방을 데모 방(is_demo=true)으로 바꾼다. 데모 플래그가 켜진 채 서버가 뜰 때 한 번 부르며(이슈 #149),
+     * 이미 데모인 방은 건드리지 않는다.
+     *
+     * @return 새로 데모가 된 방 수
+     */
+    int markAllDemo();
 }
